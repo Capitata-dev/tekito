@@ -466,10 +466,13 @@ private:
             return 0;
         case WM_LBUTTONUP:
             if (pressed_) {
-                pressed_ = false;
+                // Read before letting the mouse go: ReleaseCapture sends
+                // WM_CAPTURECHANGED at once, which clears it, so a move
+                // ended as a click and switched the mode.
+                const bool dragged = dragging_;
+                pressed_ = dragging_ = false;
                 ReleaseCapture();
-                if (dragging_) {
-                    dragging_ = false;
+                if (dragged) {
                     if (!KeepOnScreen(place_)) MoveTo(DefaultPlace());
                     SavePlace();
                 } else {
