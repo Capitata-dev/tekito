@@ -166,6 +166,20 @@ HRESULT TextService::InsertPairAtSelection(ITfContext* context, TfEditCookie edi
     hr = insertAtSelection->InsertTextAtSelection(editCookie, 0, text.c_str(), static_cast<LONG>(text.size()),
                                                   inserted.Put());
     if (FAILED(hr) || !inserted) return hr;
+    // The closing bracket, for the caret to step past when the text typed
+    // between them is committed (StepOutOfPair); text typed at its start
+    // goes before it.
+    pairClose_.Reset();
+    pairCloseText_.clear();
+    ComPtr<ITfRange> closing;
+    LONG shifted = 0;
+    if (SUCCEEDED(inserted->Clone(closing.Put())) &&
+        SUCCEEDED(closing->ShiftStart(editCookie, static_cast<LONG>(open.size()), &shifted, nullptr)) &&
+        shifted == static_cast<LONG>(open.size()) &&
+        SUCCEEDED(closing->SetGravity(editCookie, TF_GRAVITY_FORWARD, TF_GRAVITY_FORWARD))) {
+        pairClose_ = std::move(closing);
+        pairCloseText_ = close;
+    }
     // The caret after the opening bracket.
     LONG moved = 0;
     if (FAILED(inserted->Collapse(editCookie, TF_ANCHOR_START)) ||

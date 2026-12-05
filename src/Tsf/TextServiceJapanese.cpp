@@ -534,10 +534,15 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
         rawText_.clear();
         return hr;
     }
-    // An opening bracket with its closing one, the caret between; what was
-    // being typed is committed first.
+    // An opening bracket with its closing one, the caret between. While
+    // typing, both go into the text and nothing is committed; after a
+    // conversion, typing on commits it as any key does.
     if (command.action == Action::Insert && userSettings_.bracketPairs) {
         if (const auto pair = japanese_.BracketPair(command.character)) {
+            if (japanese_.IsComposing() && !japanese_.CommitsBeforeTyping()) {
+                (void)japanese_.InsertBracketPair(command.character);
+                return ShowJapanesePreedit(context, editCookie);
+            }
             if (japanese_.IsComposing()) {
                 const HRESULT hr = CommitJapanese(context, editCookie);
                 if (FAILED(hr)) return hr;
@@ -963,12 +968,44 @@ HRESULT TextService::WriteJapaneseCommit(ITfContext* context, TfEditCookie editC
         TakeBackSpaceBefore(context, editCookie);
     }
     lastJapaneseCommit_ = text;
+    HRESULT hr = S_OK;
     if (!composition_) {
-        return text.empty() ? S_OK : InsertAtSelection(context, editCookie, text);
+        if (!text.empty()) hr = InsertAtSelection(context, editCookie, text);
+    } else {
+        hr = ReplaceComposition(context, editCookie, text);
+        if (SUCCEEDED(hr)) hr = EndComposition(editCookie);
     }
-    const HRESULT hr = ReplaceComposition(context, editCookie, text);
-    if (FAILED(hr)) return hr;
-    return EndComposition(editCookie);
+    // Committed between a bracket pair just put in: the caret past its
+    // closing bracket. Not with the rest still to convert (Shift+Enter).
+    if (SUCCEEDED(hr) && !japanese_.IsComposing()) StepOutOfPair(context, editCookie);
+    return hr;
+}
+
+void TextService::StepOutOfPair(ITfContext* context, TfEditCookie editCookie) {
+    ComPtr<ITfRange> close = std::move(pairClose_);
+    const std::wstring closeText = std::exchange(pairCloseText_, std::wstring{});
+    if (!close || closeText.empty() || ReadRangeText(close.Get(), editCookie) != closeText) return;
+    TF_SELECTION selection{};
+    ULONG fetched = 0;
+    if (FAILED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) || fetched != 1 ||
+        !selection.range) {
+        return;
+    }
+    ComPtr<ITfRange> caret;
+    caret.Attach(selection.range);
+    BOOL empty = FALSE;
+    LONG order = 1;
+    if (FAILED(caret->IsEmpty(editCookie, &empty)) || !empty ||
+        FAILED(caret->CompareStart(editCookie, close.Get(), TF_ANCHOR_START, &order)) || order != 0) {
+        return;
+    }
+    ComPtr<ITfRange> after;
+    if (FAILED(close->Clone(after.Put())) || FAILED(after->Collapse(editCookie, TF_ANCHOR_END))) return;
+    TF_SELECTION moved{};
+    moved.range = after.Get();
+    moved.style.ase = TF_AE_END;
+    moved.style.fInterimChar = FALSE;
+    (void)context->SetSelection(editCookie, 1, &moved);
 }
 
 

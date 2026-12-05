@@ -321,6 +321,11 @@ public:
     // What `key` types when it types an opening bracket on its own (「 for
     // [ , in the width set), with the bracket that closes it.
     [[nodiscard]] std::optional<std::pair<std::wstring, std::wstring>> BracketPair(wchar_t key) const;
+    // While typing: the opening bracket `key` types and its closing one,
+    // both into the text, the caret between them; nothing is committed
+    // (UserSettings::bracketPairs). When no key types the closing one, the
+    // opening one alone. Whether the pair went in.
+    bool InsertBracketPair(wchar_t key);
     // Mixed typing: whether what is typed next starts a sentence, so English
     // there starts with a capital. The text service says so from the text
     // before the caret; committing keeps it up to date.
@@ -701,6 +706,9 @@ private:
     [[nodiscard]] std::wstring KeysFor(std::size_t begin, std::size_t length) const;
     // The punctuation style and the digits' width.
     [[nodiscard]] std::wstring ApplyTypingStyle(std::wstring text) const;
+    // What `key` alone types, in the widths set; empty when it types no
+    // whole character on its own.
+    [[nodiscard]] std::wstring TypedAlone(wchar_t key) const;
     [[nodiscard]] std::wstring RenderTyping(bool includePending) const;
     [[nodiscard]] std::wstring PhraseText(const PhraseState& phrase) const;
     [[nodiscard]] std::wstring FormText(KanaForm form, std::size_t begin, std::size_t length,

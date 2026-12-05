@@ -263,9 +263,14 @@ private:
     // Inserts `open` and `close` at the selection with the caret between.
     HRESULT InsertPairAtSelection(ITfContext* context, TfEditCookie editCookie, const std::wstring& open,
                                   const std::wstring& close);
+    // After a commit: the caret past the closing bracket of the pair just
+    // put in, when it is right before it (Japanese and Mix).
+    void StepOutOfPair(ITfContext* context, TfEditCookie editCookie);
+    // The closing bracket InsertPairAtSelection put in last, and its text.
+    ComPtr<ITfRange> pairClose_;
+    std::wstring pairCloseText_;
     // The text before the composition, or before the caret without one.
     std::wstring CommitContext(ITfContext* context, TfEditCookie editCookie) const;
-    // Mix: the period on Enter after an English sentence.
     // Ctrl+Backspace right after a Japanese commit: the text back in the composition.
     HRESULT UndoJapaneseCommit(ITfContext* context, TfEditCookie editCookie);
     // Henkan with nothing typed: the selection (or the text just committed) converted again.

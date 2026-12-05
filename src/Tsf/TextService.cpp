@@ -202,6 +202,8 @@ HRESULT TextService::Deactivate() {
             session->Release();
         }
     }
+    pairClose_.Reset();
+    pairCloseText_.clear();
     if (settingsLoaded_) SyncRuntimeState();
     if (settingsLoaded_) {
         userdata::UserSettings latestSettings = userSettings_;

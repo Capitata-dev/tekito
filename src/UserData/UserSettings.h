@@ -42,7 +42,7 @@ struct UserSettings {
     // in Settings).
     int candidateWindowScale{100};
     // Rows in the candidate list: 0 = automatic (English shows 5, then 10
-    // once paged; Japanese 9), or a fixed number from kMinCandidateRows to
+    // once paged; Japanese and Mix 12), or a fixed number from kMinCandidateRows to
     // kMaxCandidateRows (Settings offers 5, 7 and 9; the rest by number).
     // The number keys choose the first nine.
     static constexpr int kMinCandidateRows = 3;
@@ -95,7 +95,9 @@ struct UserSettings {
     // English: curly quotes and apostrophes, and "--" as an em dash.
     bool smartPunctuation{false};
     // Both languages: an opening bracket comes with its closing one, the
-    // caret between them (「」, ()).
+    // caret between them (「」, ()). In Japanese and Mix, typed while typing
+    // they go into the text, nothing committed; the text committed between
+    // them puts the caret past the closing one.
     bool bracketPairs{false};
     // The physical keyboard: 0 = as Windows reports it, 1 = Japanese (JIS,
     // 106/109 keys), 2 = US (101/102 keys). Decides the switch keys and the

@@ -1430,6 +1430,18 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         const auto pair = brackets.BracketPair(L'[');
         Require(pair && pair->first == L"「" && pair->second == L"」", "[ opens 「 and is closed by 」");
         Require(!brackets.BracketPair(L'a'), "a letter opens no bracket");
+        // While typing, the pair goes into the text: nothing is committed.
+        for (const int way : {0, 1, 2}) {
+            JapaneseComposer typing(&table);
+            typing.SetConverter(&converter);
+            typing.SetLiveConversion(way == 1);
+            if (way == 2) typing.SetMixedTyping(&judge);
+            Type(typing, L"kaigi");
+            Require(typing.InsertBracketPair(L'['), "the pair goes in while typing");
+            Type(typing, L"naiyou");
+            RequireText(typing.ReportReading(), L"かいぎ「ないよう」", "typed between the brackets, still in the text");
+            Require(typing.IsComposing(), "nothing committed");
+        }
     }
 
     JapaneseComposer composer(&table);
