@@ -1337,29 +1337,15 @@ void CandidateGenerator::ApplyDoubledWord(std::vector<Candidate>& output, std::w
     while (start > 0 && (std::iswalpha(context[start - 1]) || context[start - 1] == L'\'')) --start;
     if (start == end || Lower(context.substr(start, end - start)) != lower) return;
 
-    // Never meant twice; others sometimes are ("that that", "had had").
-    constexpr std::wstring_view kNeverTwice[] = {L"the", L"a",    L"an",  L"of",    L"and", L"for",
-                                                 L"with", L"from", L"by", L"my",    L"your", L"our",
-                                                 L"their", L"its", L"to"};
-    const bool automatic = options.correctionEnabled &&
-                           std::find(std::begin(kNeverTwice), std::end(kNeverTwice), lower) != std::end(kNeverTwice);
+    // Taking it out is offered right after the word; only the user's choice
+    // takes it out, as some are meant twice ("that that", "had had").
     Candidate removal;
     removal.score = 100.0;
     removal.sourceFlags = CandidateSourceDoubledWord;
-    removal.policyFlags = automatic ? Offered(lower, L"", CandidatePolicyNormalize) : CandidatePolicySuggestOnly;
-    if ((removal.policyFlags & CandidatePolicyNormalize) == 0) {
-        const auto at = std::find_if(output.begin(), output.end(),
-                                     [](const Candidate& candidate) { return candidate.isOriginal; });
-        output.insert(at == output.end() ? output.end() : at + 1, std::move(removal));
-        return;
-    }
-    for (auto& other : output) {
-        if (!other.isOriginal && (other.policyFlags & (CandidatePolicyCorrect | CandidatePolicyNormalize)) != 0) {
-            other.policyFlags = (other.policyFlags & ~(CandidatePolicyCorrect | CandidatePolicyNormalize)) |
-                                CandidatePolicySuggestOnly;
-        }
-    }
-    output.insert(output.begin(), std::move(removal));
+    removal.policyFlags = CandidatePolicySuggestOnly;
+    const auto at = std::find_if(output.begin(), output.end(),
+                                 [](const Candidate& candidate) { return candidate.isOriginal; });
+    output.insert(at == output.end() ? output.end() : at + 1, std::move(removal));
     (void)rawText;
 }
 

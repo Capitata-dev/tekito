@@ -1343,16 +1343,20 @@ void TestEnglishWritingOptions() {
         const auto selected = space.SelectCorrection(raw, candidates);
         return selected ? candidates[*selected].text : std::wstring(raw);
     };
-    Require(spaceGives(L"the", L"I saw the ").empty(), "the the: the second one is taken out");
-    Require(spaceGives(L"the", L"I saw the ", false) == L"the", "doubled words can be left alone");
-    Require(spaceGives(L"that", L"I said that ") == L"that", "that that may be meant: kept");
-    const auto thatThat = convert(L"that", L"I said that ");
-    Require(std::any_of(thatThat.begin(), thatThat.end(), [](const tekito::Candidate& candidate) {
-                return candidate.text.empty() && (candidate.sourceFlags & tekito::CandidateSourceDoubledWord) != 0;
-            }),
-            "that that: taking one out is offered");
-    Require(spaceGives(L"the", L"the end. Then the ") .empty(), "doubled across a sentence too");
-    Require(spaceGives(L"the", L"the. ") == L"the", "not doubled across punctuation");
+    // A word typed twice: taking it out is offered, never done by Space.
+    const auto offersRemoval = [&](std::wstring_view raw, std::wstring_view context, bool options = true) {
+        const auto candidates = convert(raw, context, options);
+        return std::any_of(candidates.begin(), candidates.end(), [](const tekito::Candidate& candidate) {
+            return candidate.text.empty() && (candidate.sourceFlags & tekito::CandidateSourceDoubledWord) != 0;
+        });
+    };
+    Require(spaceGives(L"the", L"I saw the ") == L"the" && offersRemoval(L"the", L"I saw the "),
+            "the the: Space keeps it; taking it out is offered");
+    Require(!offersRemoval(L"the", L"I saw the ", false), "the offer can be turned off");
+    Require(spaceGives(L"that", L"I said that ") == L"that" && offersRemoval(L"that", L"I said that "),
+            "that that: kept, taking one out offered");
+    Require(offersRemoval(L"the", L"the end. Then the "), "doubled across a sentence too");
+    Require(!offersRemoval(L"the", L"the. "), "not doubled across punctuation");
 
     const auto next = convert(L"t", L"I want ");
     const auto to = std::find_if(next.begin(), next.end(), [](const tekito::Candidate& candidate) {

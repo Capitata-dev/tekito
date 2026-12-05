@@ -61,7 +61,8 @@ struct UserSettings {
     int toggleKey{1};
     // English: words that often come next, offered while typing one.
     bool nextWordPrediction{true};
-    // English: a word typed twice in a row ("the the") is taken out on Space.
+    // English and Mix: a word typed twice in a row ("the the"): taking it
+    // out is offered as a candidate, never done by itself.
     bool doubledWordCheck{true};
     // English spelling: 0 = either (as typed), 1 = American, 2 = British
     // (tekito::EnglishVariety).
