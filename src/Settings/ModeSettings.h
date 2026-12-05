@@ -1,0 +1,111 @@
+#pragma once
+
+#include "Ai/AiJudge.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Composition/JapaneseKeys.h"
+#include "Settings/UserSettings.h"
+#include "Special/SpecialConversions.h"
+
+#include <algorithm>
+#include <cstddef>
+
+namespace tekito::japanese {
+class JapaneseLearningStore;
+}
+
+namespace tekito::userdata {
+
+// The user's settings as Japanese mode and Mix take them, shared by the
+// text service, the testbed and the tools so all type alike. Each mode
+// reads only its own options (UserSettings::japanese, UserSettings::mix).
+
+// The special conversions the user turned on.
+[[nodiscard]] inline SpecialConversionOptions SpecialOptionsFor(const UserSettings& settings) noexcept {
+    return {settings.dateConversion, settings.numberConversion, settings.symbolConversion,
+            settings.calculatorEnabled};
+}
+
+// Rows a page of the Japanese candidate list shows.
+[[nodiscard]] inline std::size_t JapanesePageSize(const UserSettings& settings) noexcept {
+    const auto rows = static_cast<std::size_t>(settings.candidateRows);
+    return rows ? rows : 12;
+}
+
+// The options of Japanese mode, or Mix's (`mixed`).
+[[nodiscard]] inline const JapaneseOptions& ModeOptions(const UserSettings& settings, bool mixed) noexcept {
+    return mixed ? static_cast<const JapaneseOptions&>(settings.mix) : static_cast<const JapaneseOptions&>(settings.japanese);
+}
+
+// What keys do that depends on the settings (japanese::TranslateKey).
+[[nodiscard]] inline japanese::KeyOptions JapaneseKeyOptions(const UserSettings& settings, bool mixed = false) noexcept {
+    const auto& options = ModeOptions(settings, mixed);
+    japanese::KeyOptions keys;
+    keys.fullWidthSpace = options.spaceWidth != 1;
+    keys.pageSize = JapanesePageSize(settings);
+    keys.shiftEnterToFocus = options.shiftEnterToFocus;
+    return keys;
+}
+
+// What Japanese mode or Mix (`mixed`) chooses for itself, on the composer
+// both type with; set again whenever the mode changes.
+inline void ApplyModeSettings(japanese::JapaneseComposer& composer, const UserSettings& settings, bool mixed) {
+    const auto& options = ModeOptions(settings, mixed);
+    composer.SetPredictionEnabled(options.prediction);
+    composer.SetEmojiOnFirstPage(options.firstPageSymbol);
+    composer.SetPageSize(JapanesePageSize(settings));
+    composer.SetPunctuationStyle(static_cast<japanese::PunctuationStyle>(std::clamp(options.punctuation, 0, 3)));
+    composer.SetHalfWidthDigits(options.digitWidth != 1);
+    composer.SetSingleDigitFullWidth(options.digitWidth == 2);
+    composer.SetKanjiRange(static_cast<japanese::KanjiRange>(std::clamp(options.kanjiRange, 0, 3)),
+                           std::clamp(options.kanjiGrade, 1, 6), options.kanjiNames);
+    composer.SetRoughNumbersInKanji(options.roughNumbersKanji);
+    composer.SetNumberStyle(static_cast<japanese::JapaneseComposer::NumberStyle>(std::clamp(options.numberStyle, 0, 5)));
+    composer.SetHalfWidthSymbols(options.symbolWidth == 1);
+    composer.SetHalfWidthLetters(options.letterWidth == 1);
+    composer.SetSentenceCheck(options.sentenceCheck);
+    composer.SetSlipAutoApply(options.slipAutoApply);
+    // Japanese mode's own: Mix keeps a chunk typed with a capital as typed
+    // anyway.
+    composer.SetCasedWords(!mixed && settings.japanese.casedWords);
+    composer.SetSpacelessEnglish(options.spacelessEnglish);
+    composer.SetEscStepsBack(options.escStepsBack);
+    composer.SetConvertFromEnd(options.convertFromEnd);
+    composer.SetDisplayDelays(static_cast<std::uint32_t>(std::clamp(options.letterDelay, 0, 2000)),
+                              static_cast<std::uint32_t>(std::clamp(options.kanjiDelay, 0, 3000)), options.kanjiMarker);
+    composer.SetTypedForms(options.typedForms);
+    composer.SetChunkCandidates(options.chunkCandidates);
+    composer.SetKanjiVariants(options.kanjiVariants);
+    composer.SetNotationLevel(std::clamp(options.notationLevel, 1, 5));
+    composer.SetLiveRefine(options.liveRefine);
+}
+
+// Japanese is spaced from English next to it when it is committed.
+[[nodiscard]] inline bool SpacesEnglish(const UserSettings& settings, bool mixed) noexcept {
+    return ModeOptions(settings, mixed).englishSpacing;
+}
+
+// The user's settings on `composer`; `learning` is used only while learning
+// is on. `mixed`: for Mix (ApplyModeSettings).
+inline void ApplyJapaneseSettings(japanese::JapaneseComposer& composer, const UserSettings& settings,
+                                  japanese::JapaneseLearningStore* learning, bool mixed = false) {
+    composer.SetLearning(settings.learningEnabled ? learning : nullptr);
+    // Each mode's live conversion: the composer reads Japanese mode's
+    // outside Mix and Mix's in it.
+    composer.SetLiveConversion(settings.japanese.liveConversion);
+    composer.SetMixLiveConversion(settings.mix.liveConversion);
+    // The text service applies the AI's answer once it comes (TakeAiAnswer).
+    composer.SetAiJudge(japanese::ProcessAiJudge(static_cast<japanese::AiModel>(std::clamp(settings.aiModel, 0, 2)),
+                                                 static_cast<japanese::AiDevice>(std::clamp(settings.aiDevice, 0, 3)),
+                                                 static_cast<std::uint32_t>(settings.aiGpu)),
+                        false);
+    // Mix's own.
+    composer.SetSingleVowelKana(settings.mix.singleVowelKana);
+    composer.SetEnglishCorrection(settings.mix.correction);
+    composer.SetDoubledWordOffer(settings.mix.doubledWordCheck);
+    composer.SetMixAi(settings.mix.ai, 2.0);
+    composer.SetSpecialConversions(&SpecialConversions::Installed(), SpecialOptionsFor(settings));
+    ApplyModeSettings(composer, settings, mixed);
+}
+
+}  // namespace tekito::userdata

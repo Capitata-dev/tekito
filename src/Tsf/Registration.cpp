@@ -5,7 +5,7 @@
 #include "Tsf/ComPtr.h"
 #include "UserData/KeyboardLayout.h"
 #include "UserData/UserDataRepository.h"
-#include "UserData/UserSettings.h"
+#include "Settings/UserSettings.h"
 
 #include <msctf.h>
 #include <cwchar>

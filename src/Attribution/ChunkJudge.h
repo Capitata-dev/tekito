@@ -119,7 +119,7 @@ public:
     // (rveiew: review), with `before` the English typed before them;
     // keys a slip correction makes Japanese of stay Japanese.
     // `englishSentences`: an English sentence typed without spaces
-    // (seeyouonmonday) is English with its spaces (UserSettings::
+    // (seeyouonmonday) is English with its spaces (JapaneseOptions::
     // spacelessEnglish).
     [[nodiscard]] Judgement Judge(std::wstring_view keys, std::size_t englishBefore,
                                   bool japaneseInSentence = true, const EnglishSpelling* spelling = nullptr,

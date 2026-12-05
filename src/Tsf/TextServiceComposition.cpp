@@ -47,7 +47,7 @@ HRESULT TextService::ReplaceComposition(ITfContext* context, TfEditCookie editCo
                                         const std::wstring& written) {
     if (!composition_) return E_UNEXPECTED;
     std::wstring text = written;
-    if (userSettings_.smartPunctuation && (!TypesJapanese(mode_) || englishSegment_)) {
+    if (userSettings_.english.smartPunctuation && (!TypesJapanese(mode_) || englishSegment_)) {
         std::replace(text.begin(), text.end(), L'\'', L'\u2019');
     }
     ComPtr<ITfRange> range;

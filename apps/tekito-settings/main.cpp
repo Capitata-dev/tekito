@@ -97,7 +97,7 @@ std::optional<int> InstallAiFromCommandLine() {
     const auto repository = tekito::userdata::CreateDefaultUserDataRepository();
     tekito::userdata::UserSettings settings;
     if (!repository || !repository->Open() || !repository->LoadSettings(settings)) return 4;
-    settings.japaneseSentenceModel = model;
+    settings.aiModel = model;
     return repository->SaveSettings(settings) ? 0 : 4;
 }
 

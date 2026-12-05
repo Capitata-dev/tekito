@@ -7,7 +7,7 @@
 #include "UserData/RuntimeModeState.h"
 #include "UserData/UiLanguage.h"
 #include "UserData/UserDataRepository.h"
-#include "UserData/UserSettings.h"
+#include "Settings/UserSettings.h"
 
 #include <d2d1_1.h>
 #include <ole2.h>
@@ -869,7 +869,11 @@ private:
             bubble_.Hide();
             return;
         }
-        if (first || (shown_ == Shown::Japanese && settings_.japaneseIgnoreCapsLock)) return;
+        // Nothing to say where the mode types letters as if it were off.
+        if (first || (shown_ == Shown::Japanese && settings_.japanese.ignoreCapsLock) ||
+            (shown_ == Shown::Mixed && settings_.mix.ignoreCapsLock)) {
+            return;
+        }
         const bool japanese = tekito::userdata::UseJapaneseUi(settings_.uiLanguage);
         Say(japanese ? L"Caps Lock がオンです" : L"Caps Lock is on",
             japanese ? L"英字が大文字で入力されます" : L"Letters are typed in capitals");

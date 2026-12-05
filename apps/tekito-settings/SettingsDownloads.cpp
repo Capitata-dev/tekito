@@ -112,8 +112,8 @@ bool SettingsApp::HandleDownloadsRequest(const std::wstring& type, const std::ws
             Reply(requestId, false);
             return true;
         }
-        if (settings_.japaneseSentenceModel == model) {
-            settings_.japaneseSentenceModel = 0;
+        if (settings_.aiModel == model) {
+            settings_.aiModel = 0;
             (void)SaveSettings();
         }
         bool removed = tekito::userdata::RemoveAiModelPack(kAiModels[model - 1].pack, AiDataRoot());
@@ -196,7 +196,7 @@ void SettingsApp::FinishJapaneseDataInstall(tekito::userdata::AiModelInstallErro
     if (error == AiModelInstallError::None && japaneseAvailable_) {
         japaneseDataError_.clear();
         if (ChangeKeyboard(kJapaneseTip, false)) (void)ChangeKeyboard(kEnglishTip, true);
-        settings_.japaneseEnabled = true;
+        settings_.japanese.enabled = true;
         (void)SaveSettings();
     } else {
         japaneseDataError_ = error == AiModelInstallError::Download
@@ -216,7 +216,7 @@ void SettingsApp::FinishAiModelInstall(std::unique_ptr<AiModelDownload> download
     using tekito::userdata::AiModelInstallError;
     switch (download->error) {
     case AiModelInstallError::None:
-        settings_.japaneseSentenceModel = download->model;
+        settings_.aiModel = download->model;
         (void)SaveSettings();
         break;
     case AiModelInstallError::Download:
@@ -240,7 +240,7 @@ void SettingsApp::FinishAiModelInstall(std::unique_ptr<AiModelDownload> download
 void SettingsApp::FinishWindowsMlInstall(tekito::userdata::AiModelInstallError error, int device) {
     windowsMlDownloading_ = false;
     if (error == tekito::userdata::AiModelInstallError::None) {
-        settings_.japaneseAiDevice = device;
+        settings_.aiDevice = device;
         (void)SaveSettings();
         if (device == 3 && !npuPreparing_) {
             npuPreparing_ = true;
@@ -263,8 +263,8 @@ void SettingsApp::FinishNpuPrepare(bool ready) {
     if (!ready) {
         npuError_ = Text(L"The NPU could not be prepared. Check the connection and try again.",
                          L"NPU を準備できませんでした。接続を確認して、もう一度お試しください。");
-        if (settings_.japaneseAiDevice == 3) {
-            settings_.japaneseAiDevice = 0;
+        if (settings_.aiDevice == 3) {
+            settings_.aiDevice = 0;
             (void)SaveSettings();
         }
     }

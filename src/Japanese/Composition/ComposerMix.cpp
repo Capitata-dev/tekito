@@ -133,7 +133,7 @@ std::vector<PhraseCandidate> JapaneseComposer::EnglishCandidates(const std::wstr
     // The word typed twice in an English sentence (the the), with nothing
     // after it: taking it out, offered right after it. Not where Japanese
     // is in the sentence.
-    if (spelled && spelled->repeated && !japaneseInSentence_ && !written.empty() &&
+    if (doubledWordOffer_ && spelled && spelled->repeated && !japaneseInSentence_ && !written.empty() &&
         std::all_of(written.begin(), written.end(), [](wchar_t c) { return std::iswalpha(c) != 0 || c == L'\''; })) {
         PhraseCandidate removal{L"", 0, PhraseCandidate::Kind::English, false};
         removal.repeat = true;

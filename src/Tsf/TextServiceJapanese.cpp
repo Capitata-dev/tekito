@@ -479,7 +479,8 @@ bool TextService::TranslateJapaneseKey(WPARAM wParam, KeyInput& input) {
     // the application gets the key, after what is being typed is committed.
     // With the candidate list open its digits still choose.
     const bool keypad = (wParam >= VK_NUMPAD0 && wParam <= VK_DIVIDE) && wParam != VK_SEPARATOR;
-    if (userSettings_.japaneseNumpadDirect && keypad && !HasCommandModifier() && !japanese_.IsCandidateListOpen()) {
+    const auto& modeOptions = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed);
+    if (modeOptions.numpadDirect && keypad && !HasCommandModifier() && !japanese_.IsCandidateListOpen()) {
         if (!japanese_.IsComposing()) return false;
         input.type = KeyInput::Type::EndComposition;
         return true;
@@ -488,8 +489,8 @@ bool TextService::TranslateJapaneseKey(WPARAM wParam, KeyInput& input) {
     options.pageSize = japanesePage_;
     const auto command = japanese::TranslateKey(
         japanese_,
-        JapaneseKeyPressFor(wParam, userSettings_.japaneseIgnoreCapsLock,
-                            userSettings_.japaneseKanaInput && mode_ == InputMode::Japanese),
+        JapaneseKeyPressFor(wParam, modeOptions.ignoreCapsLock,
+                            userSettings_.japanese.kanaInput && mode_ == InputMode::Japanese),
         options);
     if (!command) {
         // Any other key ends the chance to take the last commit back.
@@ -537,7 +538,7 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
     // An opening bracket with its closing one, the caret between. While
     // typing, both go into the text and nothing is committed; after a
     // conversion, typing on commits it as any key does.
-    if (command.action == Action::Insert && userSettings_.bracketPairs) {
+    if (command.action == Action::Insert && userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).bracketPairs) {
         if (const auto pair = japanese_.BracketPair(command.character)) {
             if (japanese_.IsComposing() && !japanese_.CommitsBeforeTyping()) {
                 (void)japanese_.InsertBracketPair(command.character);
@@ -746,7 +747,7 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
             const bool mix = mode_ == InputMode::Mixed && userSettings_.modeUnderlineColors;
             // The held sentence: marked, or (mixSettledMarker off) underlined
             // in light grey.
-            const bool marked = segment.settled && userSettings_.mixSettledMarker;
+            const bool marked = segment.settled && userSettings_.mix.settledMarker;
             auto underline = segment.pending     ? JapaneseUnderline::Pending
                              : marked              ? JapaneseUnderline::Settled
                              : segment.settled  ? JapaneseUnderline::Held
@@ -754,7 +755,7 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
                              : segment.focused  ? (mix ? JapaneseUnderline::MixFocused : JapaneseUnderline::Focused)
                                                 : (mix ? JapaneseUnderline::MixConverted : JapaneseUnderline::Converted);
             // What Mix took as English, in English Auto's colour.
-            if (segment.english && mode_ == InputMode::Mixed && userSettings_.mixEnglishUnderline) {
+            if (segment.english && mode_ == InputMode::Mixed && userSettings_.mix.englishUnderline) {
                 underline = marked            ? JapaneseUnderline::SettledEnglish
                             : segment.focused ? JapaneseUnderline::MixEnglishFocused
                                               : JapaneseUnderline::MixEnglish;
@@ -888,8 +889,8 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
                    japanese_.IsCandidateListOpen() ? 1 : 0, japanese_.Predictions().size());
         Trace(line);
     }
-    // The keys typed, small above the list, or alone (UserSettings::showTypedKeys).
-    const std::wstring caption = userSettings_.showTypedKeys && japanese_.IsComposing() ? japanese_.TypedKeys() : std::wstring{};
+    // The keys typed, small above the list, or alone (JapaneseOptions::showTypedKeys).
+    const std::wstring caption = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).showTypedKeys && japanese_.IsComposing() ? japanese_.TypedKeys() : std::wstring{};
     if (!userSettings_.candidateWindowEnabled || (list.kind == Kind::None && caption.empty())) {
         candidateWindow_.Hide();
         return;

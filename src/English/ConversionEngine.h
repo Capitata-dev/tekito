@@ -52,12 +52,12 @@ struct ConversionOptions {
     bool doubledWords{true};
     // English typed without spaces (seeyouonmonday) is offered with its
     // spaces, and Space puts them in when every word is common
-    // (UserSettings::spacelessEnglish); `spacelessEnglishAlways`: whenever
+    // (AutoSettings::spacelessEnglish); `spacelessEnglishAlways`: whenever
     // the words make it up.
     bool spacelessEnglish{true};
     bool spacelessEnglishAlways{false};
     // American or British spelling: a word typed in the other is put right,
-    // and words are offered in this one (UserSettings::englishSpelling).
+    // and words are offered in this one (AutoSettings::spelling).
     EnglishVariety spelling{EnglishVariety::Either};
     // English uses the dates ("today"); the rest is typed outside words.
     SpecialConversionOptions special;

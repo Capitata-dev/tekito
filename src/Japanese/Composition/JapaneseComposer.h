@@ -41,7 +41,7 @@ enum class KanaForm : std::uint8_t {
     HalfWidthAlphanumeric,  // the keys as typed (F10)
 };
 
-// Which marks the 、 and 。 keys write (UserSettings::japanesePunctuation).
+// Which marks the 、 and 。 keys write (JapaneseOptions::punctuation).
 enum class PunctuationStyle : std::uint8_t {
     ToutenKuten,   // 、。
     CommaPeriod,   // ，．
@@ -159,10 +159,13 @@ public:
     // Mixed typing: English Auto's spelling, so English with a slip in it
     // is put right as in English (rveiew: review). nullptr: as typed.
     void SetEnglishSpelling(const EnglishSpelling* spelling) noexcept { englishSpelling_ = spelling; }
-    // Mix: Space puts a slip in an English word right (UserSettings::mixCorrection).
+    // Mix: Space puts a slip in an English word right (MixSettings::correction).
     void SetEnglishCorrection(bool on) noexcept { englishCorrection_ = on; }
+    // Mix: a word typed twice in an English sentence (the the): taking it
+    // out is offered right after it (MixSettings::doubledWordCheck).
+    void SetDoubledWordOffer(bool on) noexcept { doubledWordOffer_ = on; }
     // An English sentence typed without spaces (seeyouonmonday) is written
-    // as English with its spaces (UserSettings::spacelessEnglish).
+    // as English with its spaces (JapaneseOptions::spacelessEnglish).
     void SetSpacelessEnglish(bool on) noexcept { spacelessEnglish_ = on; }
     // English words typed into Japanese without spaces (reflectsareta:
     // reflectされた), found with `splitter` in Japanese mode too: first when
@@ -246,17 +249,17 @@ public:
     [[nodiscard]] static std::size_t SlipPosition(const std::vector<PhraseCandidate>& candidates, bool likelier) noexcept;
     // Space (and live refine) may undo typing slips in the keys and convert
     // the reading as meant. Off: convert as typed; slip candidates stay in
-    // the list. On by default, as UserSettings::japaneseSlipAutoApply.
+    // the list. On by default, as JapaneseOptions::slipAutoApply.
     void SetSlipAutoApply(bool on) noexcept { slipAutoApply_ = on; }
-    // Esc steps back one stage at a time (UserSettings::escStepsBack): the
+    // Esc steps back one stage at a time (JapaneseOptions::escStepsBack): the
     // conversion, then the kana, then the keys typed, then nothing. Off:
     // Esc goes back to the kana, then drops everything.
     void SetEscStepsBack(bool on) noexcept { escStepsBack_ = on; }
     // The keys typed for what is being composed (Mix: its chunks too, apart),
-    // for showing them small (UserSettings::showTypedKeys).
+    // for showing them small (JapaneseOptions::showTypedKeys).
     [[nodiscard]] std::wstring TypedKeys() const;
     // Space converts with the last phrase chosen, to put right from the end
-    // (UserSettings::convertFromEnd); live conversion always does.
+    // (JapaneseOptions::convertFromEnd); live conversion always does.
     void SetConvertFromEnd(bool on) noexcept { convertFromEnd_ = on; }
     // How long what is typed waits before it is shown changed (0: at once):
     // keys before they show as kana (`letterMs`), and live conversion before
@@ -264,8 +267,8 @@ public:
     // first), counted from the last key. While the conversion waits, the
     // kana that will change are marked (PreeditSegment::pending) when
     // `marker`. Only how the text is shown changes; what Space and Enter do
-    // does not. UserSettings::japaneseLetterDelay, japaneseKanjiDelay,
-    // japaneseKanjiMarker.
+    // does not. JapaneseOptions::letterDelay, kanjiDelay,
+    // kanjiMarker.
     void SetDisplayDelays(std::uint32_t letterMs, std::uint32_t kanjiMs, bool marker) noexcept {
         letterDelayMs_ = letterMs;
         kanjiDelayMs_ = kanjiMs;
@@ -315,7 +318,7 @@ public:
     [[nodiscard]] std::optional<std::pair<std::wstring, std::wstring>> BracketPair(wchar_t key) const;
     // While typing: the opening bracket `key` types and its closing one,
     // both into the text, the caret between them; nothing is committed
-    // (UserSettings::bracketPairs). When no key types the closing one, the
+    // (JapaneseOptions::bracketPairs). When no key types the closing one, the
     // opening one alone. Whether the pair went in.
     bool InsertBracketPair(wchar_t key);
     // Mixed typing: whether what is typed next starts a sentence, so English
@@ -600,7 +603,7 @@ public:
     // The text to commit (pending keys are resolved first, and a chosen
     // prediction replaces what is typed); clears the composition.
     [[nodiscard]] std::wstring Commit();
-    // Shift+Enter (UserSettings::shiftEnterCommitsToFocus): the phrases up to
+    // Shift+Enter (JapaneseOptions::shiftEnterToFocus): the phrases up to
     // the focused one are committed, the rest stays converted as it was.
     [[nodiscard]] bool CanCommitToFocus() const noexcept;
     [[nodiscard]] std::wstring CommitToFocus();
@@ -914,6 +917,7 @@ private:
     const ChunkJudge* chunkJudge_{nullptr};
     const EnglishSpelling* englishSpelling_{nullptr};
     bool englishCorrection_{true};
+    bool doubledWordOffer_{true};
     bool spacelessEnglish_{true};
     const ChunkJudge* splitter_{nullptr};
     // Mixed typing: the sentence's chunks before the one being typed, each

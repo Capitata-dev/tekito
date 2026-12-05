@@ -62,7 +62,7 @@ bool TextService::TranslateEnglishKey(WPARAM wParam, KeyInput& input) {
                                   GetKeyboardLayout(0));
     if (count == 1 && buffer[0] >= 0x20 && buffer[0] != 0x7f) {
         // "--" becomes a dash; a hyphen inside a word still ends it as typed.
-        if (userSettings_.smartPunctuation && buffer[0] == L'-' &&
+        if (userSettings_.english.smartPunctuation && buffer[0] == L'-' &&
             !(state_.IsActive() && state_.State() == CompositionState::Composing)) {
             input.type = KeyInput::Type::SmartPunctuation;
             input.character = buffer[0];
@@ -81,12 +81,12 @@ bool TextService::TranslateEnglishKey(WPARAM wParam, KeyInput& input) {
 }
 
 bool TextService::TranslateEnglishCharacter(wchar_t character, KeyInput& input) const {
-    if (userSettings_.bracketPairs && std::wstring_view(L"([{").find(character) != std::wstring_view::npos) {
+    if (userSettings_.english.bracketPairs && std::wstring_view(L"([{").find(character) != std::wstring_view::npos) {
         input.type = KeyInput::Type::BracketPair;
         input.character = character;
         return true;
     }
-    if (userSettings_.smartPunctuation && (character == L'"' || character == L'\'')) {
+    if (userSettings_.english.smartPunctuation && (character == L'"' || character == L'\'')) {
         const bool inWord = state_.IsActive() && state_.State() == CompositionState::Composing;
         if (inWord && character == L'"') {
             input.type = KeyInput::Type::Punctuation;
@@ -271,7 +271,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
     // Secret mode uses nothing learned before either: no word typed earlier
     // shows among the English candidates while others can see the screen.
     userLearningProvider_.SetEnabled(userSettings_.learningEnabled && !secret);
-    socialLearningProvider_.SetProfile(userSettings_.socialExpressionRange, secret ? 0 : userSettings_.socialPersonalization);
+    socialLearningProvider_.SetProfile(userSettings_.english.socialExpressionRange, secret ? 0 : userSettings_.socialPersonalization);
     if (input.type == KeyInput::Type::ShowModeIndicator) {
         ShowModeBadge(CaretAnchor(context, editCookie));
         return S_OK;

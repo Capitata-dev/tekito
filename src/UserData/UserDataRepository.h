@@ -4,7 +4,7 @@
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
 #include "English/UserDictionary.h"
 #include "English/UserLearning.h"
-#include "UserData/UserSettings.h"
+#include "Settings/UserSettings.h"
 
 #include <cstdint>
 #include <filesystem>

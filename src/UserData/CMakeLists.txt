@@ -18,7 +18,7 @@ tekito_module(tekito_userdata
         UserDataEncryption.cpp
         UserDictionaryFile.cpp
         "${PROJECT_SOURCE_DIR}/third_party/monocypher/monocypher.c"
-    DEPENDS tekito_engine
+    DEPENDS tekito_settings
     LIBS tekito_sqlite bcrypt crypt32
 )
 # Monocypher (CC0 / BSD-2-Clause): Argon2id and XChaCha20-Poly1305 for the

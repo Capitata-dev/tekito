@@ -12,7 +12,7 @@
 #include "Tsf/EditSession.h"
 #include "Tsf/TekitoGuids.h"
 #include "Tsf/ModeLangBarItem.h"
-#include "UserData/JapaneseSettings.h"
+#include "Settings/ModeSettings.h"
 #include "UserData/UserDataRepository.h"
 #include "UserData/RuntimeModeState.h"
 
@@ -218,9 +218,9 @@ private:
     InputMode ToggledMode() const noexcept;
     // Whether Japanese is a mode here: the Japanese profile, with Japanese
     // input turned on in Settings.
-    bool JapaneseModeAvailable() const noexcept { return japaneseProfile_ && userSettings_.japaneseEnabled; }
+    bool JapaneseModeAvailable() const noexcept { return japaneseProfile_ && userSettings_.japanese.enabled; }
     // Whether Mixed is a mode here: Japanese, with mixed typing on in Settings.
-    bool MixedModeAvailable() const noexcept { return japaneseProfile_ && userSettings_.mixedTypingEnabled; }
+    bool MixedModeAvailable() const noexcept { return japaneseProfile_ && userSettings_.mix.enabled; }
     // Japanese is typed in some mode here (Japanese or Mix).
     bool JapaneseTypingAvailable() const noexcept { return JapaneseModeAvailable() || MixedModeAvailable(); }
     // `mode`, or the one that stands in for it when it is off (Japanese and

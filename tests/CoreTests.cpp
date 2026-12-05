@@ -19,6 +19,7 @@
 #include "Dictionary/DictionaryService.h"
 #include "Dictionary/ExternalDictionaryProvider.h"
 #include "Modes/Auto/InputStateMachine.h"
+#include "Settings/SettingsSchema.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
 #include "UserData/UserDataEncryption.h"
 #include "UserData/UserDictionaryFile.h"
@@ -42,6 +43,7 @@
 #include <iterator>
 #include <windows.h>
 #include <fstream>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -2467,23 +2469,23 @@ void TestSqliteUserSettingsRepository() {
     source.lastInputMode = tekito::InputMode::Direct;
     source.startMode = 2;
     source.switchOrder = 3142;
-    source.japaneseKanjiRange = 3;
-    source.japaneseKanjiGrade = 4;
-    source.japaneseKanjiNames = true;
-    source.japaneseNumberStyle = 4;
-    source.japaneseNumpadDirect = false;
-    source.mixCorrection = false;
-    source.spacelessEnglish = false;
-    source.spacelessEnglishAlways = true;
-    source.mixSettledMarker = true;
+    source.japanese.kanjiRange = 3;
+    source.japanese.kanjiGrade = 4;
+    source.japanese.kanjiNames = true;
+    source.japanese.numberStyle = 4;
+    source.japanese.numpadDirect = false;
+    source.mix.correction = false;
+    source.english.spacelessEnglish = false;
+    source.english.spacelessEnglishAlways = true;
+    source.mix.settledMarker = true;
     source.learningEnabled = false;
-    source.correctionEnabled = false;
-    source.commonMisspellingsEnabled = false;
-    source.contextSuggestionsEnabled = false;
-    source.completionEnabled = false;
+    source.english.correction = false;
+    source.english.commonMisspellings = false;
+    source.english.contextSuggestions = false;
+    source.english.completion = false;
     source.candidateWindowEnabled = false;
-    source.japanesePhoneticSuggestionsEnabled = false;
-    source.socialExpressionRange = 4;
+    source.english.phoneticSuggestions = false;
+    source.english.socialExpressionRange = 4;
     source.socialPersonalization = 2;
     source.candidateWindowStyle = 1;
     source.toggleKey = 3;
@@ -2491,18 +2493,17 @@ void TestSqliteUserSettingsRepository() {
     source.keyboardType = 1;
     source.lastJapaneseProfileMode = tekito::InputMode::Convert;
     source.japaneseProfileEnglishMode = tekito::InputMode::Direct;
-    source.japaneseSpaceWidth = 2;
-    source.japanesePunctuation = 3;
-    source.japaneseDigitWidth = 1;
-    source.japaneseSymbolWidth = 1;
+    source.japanese.spaceWidth = 2;
+    source.japanese.punctuation = 3;
+    source.japanese.digitWidth = 1;
+    source.japanese.symbolWidth = 1;
     source.advancedSettings = true;
-    source.japanesePredictionEnabled = false;
+    source.japanese.prediction = false;
     source.candidateRows = 15;
-    source.mixPunctuation = 2;
-    source.mixKanjiVariants = false;
+    source.mix.punctuation = 2;
+    source.mix.kanjiVariants = false;
     source.meaningsEnabled = false;
-    source.japaneseSwitchOrder = 2;
-    source.japaneseEnabled = false;
+    source.japanese.enabled = false;
     source.modeIndicatorEnabled = false;
     source.dateConversion = false;
     source.numberConversion = false;
@@ -2532,9 +2533,9 @@ void TestSqliteUserSettingsRepository() {
                 loaded.lastInputMode == tekito::InputMode::Direct && loaded.startMode == 2 &&
                 loaded.switchOrder == 3142,
             "settings repository restores all input mode settings");
-    Require(loaded.japaneseKanjiRange == 3 && loaded.japaneseKanjiGrade == 4 && loaded.japaneseKanjiNames &&
-                loaded.japaneseNumberStyle == 4 && !loaded.japaneseNumpadDirect && !loaded.mixCorrection && !loaded.spacelessEnglish && loaded.spacelessEnglishAlways &&
-                loaded.mixSettledMarker,
+    Require(loaded.japanese.kanjiRange == 3 && loaded.japanese.kanjiGrade == 4 && loaded.japanese.kanjiNames &&
+                loaded.japanese.numberStyle == 4 && !loaded.japanese.numpadDirect && loaded.mix.numpadDirect && !loaded.mix.correction && !loaded.english.spacelessEnglish && loaded.english.spacelessEnglishAlways &&
+                loaded.mix.settledMarker,
             "settings repository restores kanji, numbers, the keypad and Mix correction");
     {
         const auto modes = tekito::userdata::SwitchOrderModes(3142);
@@ -2545,8 +2546,8 @@ void TestSqliteUserSettingsRepository() {
         // The switch key's next mode, as the companion's click goes too.
         using tekito::InputMode;
         tekito::userdata::UserSettings round;
-        round.japaneseEnabled = true;
-        round.mixedTypingEnabled = true;
+        round.japanese.enabled = true;
+        round.mix.enabled = true;
         round.switchOrder = 1234;
         round.switchModes = 1 | 2 | 4;
         const auto next = [&](InputMode mode, bool japanese = true) {
@@ -2557,7 +2558,7 @@ void TestSqliteUserSettingsRepository() {
                 "the switch key goes round the chosen modes in order");
         Require(next(InputMode::Convert, false) == InputMode::Direct && next(InputMode::Direct, false) == InputMode::Convert,
                 "on the English keyboard, Auto and Direct");
-        round.mixedTypingEnabled = false;
+        round.mix.enabled = false;
         Require(next(InputMode::Japanese) == InputMode::Convert && next(InputMode::Convert) == InputMode::Japanese &&
                     tekito::userdata::AvailableMode(round, true, InputMode::Mixed) == InputMode::Japanese,
                 "a mode turned off is left out, Mix standing for Japanese");
@@ -2565,25 +2566,25 @@ void TestSqliteUserSettingsRepository() {
     {
         // Older values: 常用 and 人名用, and numbers as typed.
         tekito::userdata::UserSettings older;
-        older.japaneseKanjiRange = 1;
-        older.japaneseNumberStyle = 0;
-        older.japaneseDigitWidth = 2;
+        older.japanese.kanjiRange = 1;
+        older.japanese.numberStyle = 0;
+        older.japanese.digitWidth = 2;
         tekito::userdata::UserSettings read;
         {
             tekito::userdata::SqliteUserDictionaryRepository repository(path);
             Require(repository.Open() && repository.SaveSettings(older) && repository.LoadSettings(read),
                     "settings repository saves and loads older values");
         }
-        Require(read.japaneseKanjiRange == 2 && read.japaneseKanjiNames && read.japaneseNumberStyle == 3,
+        Require(read.japanese.kanjiRange == 2 && read.japanese.kanjiNames && read.japanese.numberStyle == 3,
                 "older kanji and number settings are read as the new ones");
         tekito::userdata::SqliteUserDictionaryRepository repository(path);
         Require(repository.Open() && repository.SaveSettings(source), "settings repository saves the settings again");
     }
-    Require(!loaded.learningEnabled && !loaded.correctionEnabled &&
-                !loaded.commonMisspellingsEnabled &&
-                !loaded.contextSuggestionsEnabled && !loaded.completionEnabled &&
-                !loaded.candidateWindowEnabled && !loaded.japanesePhoneticSuggestionsEnabled &&
-                loaded.socialExpressionRange == 4 && loaded.socialPersonalization == 2,
+    Require(!loaded.learningEnabled && !loaded.english.correction &&
+                !loaded.english.commonMisspellings &&
+                !loaded.english.contextSuggestions && !loaded.english.completion &&
+                !loaded.candidateWindowEnabled && !loaded.english.phoneticSuggestions &&
+                loaded.english.socialExpressionRange == 4 && loaded.socialPersonalization == 2,
             "settings repository restores Input and Learning settings");
     Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 3 &&
                 loaded.uiLanguage == 2,
@@ -2591,10 +2592,10 @@ void TestSqliteUserSettingsRepository() {
     Require(loaded.keyboardType == 1 &&
                 loaded.lastJapaneseProfileMode == tekito::InputMode::Convert &&
                 loaded.japaneseProfileEnglishMode == tekito::InputMode::Direct &&
-                loaded.japaneseSpaceWidth == 2 && loaded.japanesePunctuation == 3 && loaded.japaneseDigitWidth == 0 /* as kanji numbers (style 4) start from */ && loaded.japaneseSymbolWidth == 1 && loaded.advancedSettings &&
-                !loaded.japanesePredictionEnabled &&
-                loaded.candidateRows == 15 && loaded.mixPunctuation == 2 && !loaded.mixKanjiVariants && !loaded.meaningsEnabled && loaded.japaneseSwitchOrder == 2 &&
-                    !loaded.japaneseEnabled && !loaded.modeIndicatorEnabled,
+                loaded.japanese.spaceWidth == 2 && loaded.japanese.punctuation == 3 && loaded.japanese.digitWidth == 0 /* as kanji numbers (style 4) start from */ && loaded.japanese.symbolWidth == 1 && loaded.advancedSettings &&
+                !loaded.japanese.prediction &&
+                loaded.candidateRows == 15 && loaded.mix.punctuation == 2 && !loaded.mix.kanjiVariants && !loaded.meaningsEnabled &&
+                    !loaded.japanese.enabled && !loaded.modeIndicatorEnabled,
             "settings repository restores the keyboard and Japanese settings");
     Require(!loaded.dateConversion && !loaded.numberConversion && !loaded.symbolConversion &&
                 !loaded.calculatorEnabled,
@@ -2649,39 +2650,88 @@ void TestSqliteUserSettingsRepository() {
     }
 
     {
-        // Settings saved before Mix had its own ways of writing: Mix takes
-        // Japanese mode's; Japanese mode's or Mix's is what each one uses.
+        // Settings saved by older versions: Mix takes Japanese mode's ways
+        // of writing where it had none of its own, and what the two modes
+        // (and Auto) shared is each one's own now, as it was.
         const auto oldPath = std::filesystem::temp_directory_path() / L"tekito-old-mix-style.db";
         std::filesystem::remove(oldPath);
-        tekito::userdata::UserSettings saved;
-        saved.japanesePunctuation = 3;
-        saved.japaneseKanjiVariants = false;
         {
             tekito::userdata::SqliteUserDictionaryRepository repository(oldPath);
-            Require(repository.Open() && repository.SaveSettings(saved), "settings for the Mix test are saved");
+            Require(repository.Open() && repository.SaveSettings({}), "settings for the older-settings test are saved");
         }
         sqlite3* database = nullptr;
         Require(sqlite3_open16(oldPath.c_str(), &database) == SQLITE_OK &&
-                    sqlite3_exec(database, "DELETE FROM settings WHERE key IN "
-                                           "('mix_punctuation','mix_kanji_variants','mix_digit_width','mix_number_style',"
-                                           "'mix_kanji_range','mix_kanji_grade','mix_symbol_width','mix_letter_width',"
-                                           "'mix_space_width','mix_notation_level','mix_rough_numbers_kanji','mix_kanji_names',"
-                                           "'mix_sentence_check','mix_slip_auto_apply','mix_typed_forms','mix_live_refine',"
-                                           "'mix_english_spacing','mix_chunk_candidates');",
+                    sqlite3_exec(database,
+                                 "DELETE FROM settings;"
+                                 "INSERT INTO settings (key, value) VALUES ('japanese_punctuation', 3),"
+                                 "('japanese_kanji_variants', 0), ('esc_steps_back', 1), ('bracket_pairs', 1),"
+                                 "('spaceless_english', 0), ('shift_enter_commits_to_focus', 1),"
+                                 "('japanese_letter_delay', 500), ('japanese_ignore_caps_lock', 0),"
+                                 "('english_spelling', 2), ('doubled_word_check', 0), ('japanese_switch_order', 2),"
+                                 "('restore_last_input_mode', 0);",
                                  nullptr, nullptr, nullptr) == SQLITE_OK,
-                "Mix's ways of writing are taken out, as before Mix had them");
+                "settings as an older version saved them");
         sqlite3_close(database);
         tekito::userdata::UserSettings migrated;
         {
             tekito::userdata::SqliteUserDictionaryRepository repository(oldPath);
             Require(repository.Open() && repository.LoadSettings(migrated), "the older settings load");
         }
-        Require(migrated.mixPunctuation == 3 && !migrated.mixKanjiVariants, "Mix writes as Japanese mode did");
-        migrated.mixPunctuation = 1;
-        Require(tekito::userdata::StyleFor(migrated, false).japanesePunctuation == 3 &&
-                    tekito::userdata::StyleFor(migrated, true).japanesePunctuation == 1,
-                "Japanese mode and Mix each write their own way");
+        Require(migrated.japanese.punctuation == 3 && migrated.mix.punctuation == 3 && !migrated.japanese.kanjiVariants &&
+                    !migrated.mix.kanjiVariants,
+                "Mix writes as Japanese mode did");
+        Require(migrated.japanese.escStepsBack && migrated.mix.escStepsBack && migrated.english.bracketPairs &&
+                    migrated.japanese.bracketPairs && migrated.mix.bracketPairs && !migrated.english.spacelessEnglish &&
+                    !migrated.japanese.spacelessEnglish && !migrated.mix.spacelessEnglish &&
+                    migrated.japanese.shiftEnterToFocus && migrated.mix.shiftEnterToFocus &&
+                    migrated.japanese.letterDelay == 500 && migrated.mix.letterDelay == 500 &&
+                    !migrated.japanese.ignoreCapsLock && !migrated.mix.ignoreCapsLock,
+                "what the modes shared is each mode's own, as it was");
+        Require(migrated.english.spelling == 2 && migrated.mix.englishSpelling == 2 && !migrated.english.doubledWordCheck &&
+                    !migrated.mix.doubledWordCheck,
+                "English Auto's spelling and repeated words are Mix's too, as they were");
+        Require(migrated.switchModes == (1 | 2 | 4 | 8) && migrated.startMode == 1,
+                "the older switch order and start mode are read as the new ones");
+        // Each mode's own from then on.
+        migrated.mix.punctuation = 1;
+        migrated.mix.escStepsBack = false;
+        {
+            tekito::userdata::SqliteUserDictionaryRepository repository(oldPath);
+            tekito::userdata::UserSettings again;
+            Require(repository.Open() && repository.SaveSettings(migrated) && repository.LoadSettings(again) &&
+                        again.japanese.punctuation == 3 && again.mix.punctuation == 1 && again.japanese.escStepsBack &&
+                        !again.mix.escStepsBack,
+                    "Japanese mode and Mix each keep their own");
+        }
         std::filesystem::remove(oldPath);
+    }
+    {
+        // Every setting defined once: one key and one name each, and what is
+        // set is what is read.
+        std::set<std::string> keys;
+        std::set<std::wstring> names;
+        bool unique = true;
+        bool roundTrips = true;
+        for (const auto& setting : tekito::userdata::AllSettings()) {
+            unique = unique && keys.insert(setting.stored).second && (!setting.name || names.insert(setting.name).second);
+            if (!setting.name) continue;
+            tekito::userdata::UserSettings settings;
+            const int value = setting.isSwitch ? 1 - setting.get(settings) : setting.max;
+            setting.set(settings, value);
+            roundTrips = roundTrips && (setting.max <= setting.min || setting.get(settings) == value ||
+                                        std::wstring_view(setting.name) == L"switchOrder" ||
+                                        std::wstring_view(setting.name) == L"candidateRows");
+            roundTrips = roundTrips && tekito::userdata::FindSetting(setting.name) == &setting;
+        }
+        Require(unique, "each setting has its own key and name");
+        Require(roundTrips, "each setting reads back what is set, by its name");
+        // Japanese mode's and Mix's options are apart: setting one leaves the other.
+        tekito::userdata::UserSettings apart;
+        tekito::userdata::FindSetting(L"mixPunctuation")->set(apart, 2);
+        tekito::userdata::FindSetting(L"japaneseEscStepsBack")->set(apart, 1);
+        Require(apart.mix.punctuation == 2 && apart.japanese.punctuation == 0 && apart.japanese.escStepsBack &&
+                    !apart.mix.escStepsBack,
+                "Japanese mode and Mix are set apart");
     }
 
     tekito::SocialLearningStore sourceSocial;

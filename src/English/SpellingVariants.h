@@ -8,7 +8,7 @@
 
 namespace tekito {
 
-// Which spelling English uses (UserSettings::englishSpelling).
+// Which spelling English uses (AutoSettings::spelling, MixSettings::englishSpelling).
 enum class EnglishVariety {
     // Either: words are kept as typed.
     Either = 0,

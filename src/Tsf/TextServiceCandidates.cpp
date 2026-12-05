@@ -29,19 +29,19 @@ void TextService::RefreshCandidates(ITfContext* context, TfEditCookie editCookie
     request.context = std::move(conversionContext);
     request.context.sentenceStart = sentenceStart_;
     request.capitalization.origin = capitalizationOrigin_;
-    request.options.correctionEnabled = userSettings_.correctionEnabled;
-    request.options.capitalizedCorrection = userSettings_.capitalizedCorrection;
-    request.options.commonMisspellingsEnabled = userSettings_.commonMisspellingsEnabled;
-    request.options.contextSuggestionsEnabled = userSettings_.contextSuggestionsEnabled;
-    request.options.completionEnabled = userSettings_.completionEnabled;
+    request.options.correctionEnabled = userSettings_.english.correction;
+    request.options.capitalizedCorrection = userSettings_.english.capitalizedCorrection;
+    request.options.commonMisspellingsEnabled = userSettings_.english.commonMisspellings;
+    request.options.contextSuggestionsEnabled = userSettings_.english.contextSuggestions;
+    request.options.completionEnabled = userSettings_.english.completion;
     request.options.japanesePhoneticSuggestionsEnabled =
-        userSettings_.japanesePhoneticSuggestionsEnabled;
-    request.options.socialExpressionRange = userSettings_.socialExpressionRange;
-    request.options.nextWordPrediction = userSettings_.nextWordPrediction;
-    request.options.doubledWords = userSettings_.doubledWordCheck;
-    request.options.spacelessEnglish = userSettings_.spacelessEnglish;
-    request.options.spacelessEnglishAlways = userSettings_.spacelessEnglishAlways;
-    request.options.spelling = static_cast<EnglishVariety>(std::clamp(userSettings_.englishSpelling, 0, 2));
+        userSettings_.english.phoneticSuggestions;
+    request.options.socialExpressionRange = userSettings_.english.socialExpressionRange;
+    request.options.nextWordPrediction = userSettings_.english.nextWordPrediction;
+    request.options.doubledWords = userSettings_.english.doubledWordCheck;
+    request.options.spacelessEnglish = userSettings_.english.spacelessEnglish;
+    request.options.spacelessEnglishAlways = userSettings_.english.spacelessEnglishAlways;
+    request.options.spelling = static_cast<EnglishVariety>(std::clamp(userSettings_.english.spelling, 0, 2));
     request.options.special = SpecialOptions();
     {
         ScopedTraceDuration duration(L"Perf CandidateEngine");

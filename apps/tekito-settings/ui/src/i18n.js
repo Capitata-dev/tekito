@@ -10,7 +10,7 @@ const en = {
   settings: "Settings",
   menu: "Show or fold the page list",
   pages: {
-    home: "Home", general: "General", conversion: "Conversion", slips: "Typo fixes", notation: "Formatting", candidates: "Candidate list",
+    home: "Home", general: "General", candidates: "Candidate list",
     keys: "Keys & typing", dictionary: "Dictionary & learning", all: "All settings", about: "About",
     romaji: "Romaji table", japanese: "Japanese", mixed: "Mix", auto: "Auto", ai: "AI",
   },
@@ -42,20 +42,15 @@ const en = {
   keyNames: { hankaku: "Hankaku/Zenkaku", henkan: "Henkan", muhenkan: "Muhenkan", hiragana: "Hiragana" },
 
   groups: {
-    switching: "Switching", display: "While typing", apps: "Apps", general: "General", convert: "Conversion", ai: "AI", common: "All modes",
-    predict: "Predictions", japanese: "Japanese", english: "English", look: "Look", list: "Display", extra: "Extra candidates",
-    keyboard: "Keyboard", typing: "Typing",
+    switching: "Switching", display: "While typing", apps: "Apps", general: "General", convert: "Conversion", ai: "AI",
+    predict: "Predictions", english: "English", look: "Look", list: "Display", extra: "Extra candidates",
+    keyboard: "Keyboard", typing: "Typing", slips: "Typos", notation: "Formatting", keys: "Keys",
   },
   home: {
     openIn: (page) => `Open ${page}`,
     greetings: ["Search settings by name or tag.", "Which setting are you looking for?", "Which setting would you like to change?"],
   },
 
-  linked: {
-    link: (first, second) => `Use the same setting for ${first} and ${second}`,
-    unlink: (first, second) => `Set ${first} and ${second} separately`,
-    whose: "Mode",
-  },
   widths: { title: "Full-width and half-width", description: "e.g. half-width abc!?, full-width ａｂｃ！？", letters: "Letters", symbols: "Symbols", space: "Space" },
   special: { title: "Dates, symbols and sums as candidates", parts: ["Date and time", "Symbols", "Sums"], none: "Off" },
   slips: { capitalizedExample: "e.g. Cjicago → Chicago", spaceless: ["Off", "Common words", "All words"] },
@@ -248,7 +243,6 @@ const en = {
     marker: { title: "Marker on the sentence before Enter", description: "Marks the sentence not yet entered in orange." },
     englishUnderline: { title: "Underline English", description: "Underlines what is taken as English in blue." },
     spaceless: { title: "Spaces in English typed without them", description: "e.g. seeyouonmonday → See you on Monday" },
-    shared: { title: "Other settings", description: "Kanji, numbers, notation and the romaji table follow Japanese mode; spelling follows Auto." },
   },
 
   auto: {
@@ -431,7 +425,7 @@ const ja = {
   settings: "設定",
   menu: "ページ一覧の表示を切り替え",
   pages: {
-    home: "ホーム", general: "一般", conversion: "変換", slips: "入力ミスの修正", notation: "表記", candidates: "候補一覧",
+    home: "ホーム", general: "一般", candidates: "候補一覧",
     keys: "キーと入力", dictionary: "辞書と学習", all: "すべての設定", about: "情報",
     romaji: "ローマ字表", japanese: "日本語", mixed: "まぜ打ち", auto: "Auto", ai: "AI",
   },
@@ -463,20 +457,15 @@ const ja = {
   keyNames: { hankaku: "半角/全角", henkan: "変換", muhenkan: "無変換", hiragana: "ひらがな" },
 
   groups: {
-    switching: "切り替え", display: "入力中の表示", apps: "アプリ", general: "全般", convert: "変換", ai: "AI", common: "共通",
-    predict: "予測と補完", japanese: "日本語", english: "英語", look: "見た目", list: "表示", extra: "追加の候補",
-    keyboard: "キーボード", typing: "入力",
+    switching: "切り替え", display: "入力中の表示", apps: "アプリ", general: "全般", convert: "変換", ai: "AI",
+    predict: "予測と補完", english: "英語", look: "見た目", list: "表示", extra: "追加の候補",
+    keyboard: "キーボード", typing: "入力", slips: "入力ミス", notation: "表記", keys: "キー",
   },
   home: {
     openIn: (page) => `${page}を開く`,
     greetings: ["設定を名前やタグで探せます。", "どの設定をお探しですか？", "変えたい設定はどれですか？"],
   },
 
-  linked: {
-    link: (first, second) => `${first}と${second}で同じ設定にする`,
-    unlink: (first, second) => `${first}と${second}で別々に設定する`,
-    whose: "設定するモード",
-  },
   widths: { title: "全角と半角", description: "例：半角 abc!?、全角 ａｂｃ！？", letters: "英字", symbols: "記号", space: "スペース" },
   special: { title: "日付・記号・計算を候補に表示", parts: ["日付と時刻", "記号", "計算結果"], none: "表示しない" },
   slips: { capitalizedExample: "例：Cjicago → Chicago", spaceless: ["オフ", "よく使う語のみ", "すべての語"] },
@@ -669,7 +658,6 @@ const ja = {
     marker: { title: "確定前の文にマーカー", description: "Enter で確定するまでの文が、オレンジのマーカーで表示されます" },
     englishUnderline: { title: "英語に下線", description: "英語として扱われた部分に、青い下線が表示されます" },
     spaceless: { title: "空白なしの英文に空白を入れる", description: "例：seeyouonmonday → See you on Monday" },
-    shared: { title: "そのほかの設定", description: "漢字・数字・表記・ローマ字表は日本語モード、つづりは Auto の設定が適用されます" },
   },
 
   auto: {

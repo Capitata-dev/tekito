@@ -25,5 +25,5 @@ if(TEKITO_BUILD_EVAL)
     target_link_libraries(tekito_engine_eval PRIVATE tekito_engine)
 
     add_executable(tekito_ja_eval eval/ja/JapaneseEval.cpp eval/ja/JapaneseTypingStudy.cpp)
-    target_link_libraries(tekito_ja_eval PRIVATE tekito_engine)
+    target_link_libraries(tekito_ja_eval PRIVATE tekito_settings)
 endif()

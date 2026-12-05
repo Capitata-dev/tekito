@@ -29,8 +29,8 @@
 #include "Japanese/Romaji/RomajiTable.h"
 #include "English/UserDictionary.h"
 #include "Tsf/CandidateWindow.h"
-#include "UserData/JapaneseSettings.h"
-#include "UserData/UserSettings.h"
+#include "Settings/ModeSettings.h"
+#include "Settings/UserSettings.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -340,8 +340,8 @@ int wmain(int argc, wchar_t** argv) {
         ja::AttachJapaneseData(composer);
         if (!composer.Converter()) return 1;
         tekito::userdata::UserSettings settings;
-        settings.japaneseLiveConversion = live;
-        settings.mixLiveConversion = mixLive;
+        settings.japanese.liveConversion = live;
+        settings.mix.liveConversion = mixLive;
         tekito::userdata::ApplyJapaneseSettings(composer, settings, nullptr, mix);
         ja::AttachMixedTyping(composer, mix);
         // English Auto's spelling for Mix's English, as the text service gives it.
@@ -355,7 +355,7 @@ int wmain(int argc, wchar_t** argv) {
         ja::MeaningDictionary meanings;
         meanings.Open(root);
         g_page.mix = mix;
-        g_page.marker = tekito::userdata::UserSettings{}.mixSettledMarker;
+        g_page.marker = tekito::userdata::UserSettings{}.mix.settledMarker;
 
         constexpr std::size_t kPage = 9;
         const auto render = [&] {

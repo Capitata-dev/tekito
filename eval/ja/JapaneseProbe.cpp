@@ -7,8 +7,10 @@
 //
 // "live" turns live conversion on (the text after a pause is printed too);
 // "mix" types in Mix, "mixlive" with its live conversion; "steps" prints
-// what is shown after each key; "nocheck" turns the sentence check off;
-// "set:<setting>=<value>" sets a setting by its UserSettings name.
+// what is shown after each key; "nocheck" turns the sentence check off
+// (num=, kanji=, grade=: the number style and kanji, the probed mode's);
+// "set:<setting>=<value>" sets a setting by the name Settings knows it by
+// (japaneseSentenceCheck, mixPunctuation: SettingsSchema.cpp).
 //
 // The composer is set up as the text service sets it up: the installed
 // Japanese data and the default settings.
@@ -23,8 +25,9 @@
 #include "English/EnglishSpelling.h"
 #include "Foundation/DataPacks.h"
 #include "Japanese/Dictionary/Meanings.h"
-#include "UserData/JapaneseSettings.h"
-#include "UserData/UserSettings.h"
+#include "Settings/ModeSettings.h"
+#include "Settings/SettingsSchema.h"
+#include "Settings/UserSettings.h"
 
 #include <windows.h>
 
@@ -203,83 +206,33 @@ int main(int argc, char** argv) {
     // one it chose marked.
     bool sentences = false;
     for (int i = 3; i < argc; ++i) {
-        if (std::string(argv[i]) == "mixlive") settings.mixLiveConversion = true;
-        if (std::string(argv[i]) == "steps") steps = true;
-        if (std::string(argv[i]) == "sentences") sentences = true;
-        if (std::string(argv[i]) == "live") settings.japaneseLiveConversion = true;
         if (std::string(argv[i]) == "mix") mix = true;
-        if (std::string(argv[i]) == "nocheck") settings.japaneseSentenceCheck = false;
-        if (std::string(argv[i]).starts_with("num=")) settings.japaneseNumberStyle = std::stoi(argv[i] + 4);
-        if (std::string(argv[i]).starts_with("kanji=")) settings.japaneseKanjiRange = std::stoi(argv[i] + 6);
-        if (std::string(argv[i]).starts_with("grade=")) settings.japaneseKanjiGrade = std::stoi(argv[i] + 6);
-        // "set:<setting>=<value>" sets one of the user's settings by its name.
-        if (std::string(argv[i]).starts_with("set:")) {
-            const std::string arg = argv[i] + 4;
+    }
+    // The mode probed: its own options.
+    auto& options = mix ? static_cast<tekito::userdata::JapaneseOptions&>(settings.mix)
+                        : static_cast<tekito::userdata::JapaneseOptions&>(settings.japanese);
+    for (int i = 3; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "mixlive") settings.mix.liveConversion = true;
+        if (arg == "steps") steps = true;
+        if (arg == "sentences") sentences = true;
+        if (arg == "live") settings.japanese.liveConversion = true;
+        if (arg == "nocheck") options.sentenceCheck = false;
+        if (arg.starts_with("num=")) options.numberStyle = std::stoi(arg.substr(4));
+        if (arg.starts_with("kanji=")) options.kanjiRange = std::stoi(arg.substr(6));
+        if (arg.starts_with("grade=")) options.kanjiGrade = std::stoi(arg.substr(6));
+        // "set:<setting>=<value>" sets one of the user's settings by the name
+        // Settings knows it by (SettingsSchema).
+        if (arg.starts_with("set:")) {
             const auto eq = arg.find('=');
-            const std::string name = arg.substr(0, eq);
+            const std::string name = arg.substr(4, eq == std::string::npos ? std::string::npos : eq - 4);
             const int value = eq == std::string::npos ? 1 : std::stoi(arg.substr(eq + 1));
-            bool found = false;
-            if (name == "learningEnabled") { settings.learningEnabled = value != 0; found = true; }
-            if (name == "japanesePredictionEnabled") { settings.japanesePredictionEnabled = value != 0; found = true; }
-            if (name == "japaneseLiveConversion") { settings.japaneseLiveConversion = value != 0; found = true; }
-            if (name == "japaneseSentenceCheck") { settings.japaneseSentenceCheck = value != 0; found = true; }
-            if (name == "japaneseSlipAutoApply") { settings.japaneseSlipAutoApply = value != 0; found = true; }
-            if (name == "japaneseCasedWords") { settings.japaneseCasedWords = value != 0; found = true; }
-            if (name == "japaneseFirstPageSymbol") { settings.japaneseFirstPageSymbol = value != 0; found = true; }
-            if (name == "japaneseTypedForms") { settings.japaneseTypedForms = value != 0; found = true; }
-            if (name == "japaneseChunkCandidates") { settings.japaneseChunkCandidates = value != 0; found = true; }
-            if (name == "japaneseKanjiVariants") { settings.japaneseKanjiVariants = value != 0; found = true; }
-            if (name == "japaneseLiveRefine") { settings.japaneseLiveRefine = value != 0; found = true; }
-            if (name == "japaneseRoughNumbersKanji") { settings.japaneseRoughNumbersKanji = value != 0; found = true; }
-            if (name == "japaneseKanjiNames") { settings.japaneseKanjiNames = value != 0; found = true; }
-            if (name == "mixLiveConversion") { settings.mixLiveConversion = value != 0; found = true; }
-            if (name == "mixAi") { settings.mixAi = value != 0; found = true; }
-            if (name == "mixPredictionEnabled") { settings.mixPredictionEnabled = value != 0; found = true; }
-            if (name == "mixFirstPageSymbol") { settings.mixFirstPageSymbol = value != 0; found = true; }
-            if (name == "mixRoughNumbersKanji") { settings.mixRoughNumbersKanji = value != 0; found = true; }
-            if (name == "mixKanjiNames") { settings.mixKanjiNames = value != 0; found = true; }
-            if (name == "mixKanjiVariants") { settings.mixKanjiVariants = value != 0; found = true; }
-            if (name == "mixSentenceCheck") { settings.mixSentenceCheck = value != 0; found = true; }
-            if (name == "mixSlipAutoApply") { settings.mixSlipAutoApply = value != 0; found = true; }
-            if (name == "mixTypedForms") { settings.mixTypedForms = value != 0; found = true; }
-            if (name == "mixChunkCandidates") { settings.mixChunkCandidates = value != 0; found = true; }
-            if (name == "mixLiveRefine") { settings.mixLiveRefine = value != 0; found = true; }
-            if (name == "mixSingleVowelKana") { settings.mixSingleVowelKana = value != 0; found = true; }
-            if (name == "mixCorrection") { settings.mixCorrection = value != 0; found = true; }
-            if (name == "escStepsBack") { settings.escStepsBack = value != 0; found = true; }
-            if (name == "convertFromEnd") { settings.convertFromEnd = value != 0; found = true; }
-            if (name == "japaneseLetterDelay") { settings.japaneseLetterDelay = value; found = true; }
-            if (name == "japaneseKanjiDelay") { settings.japaneseKanjiDelay = value; found = true; }
-            if (name == "shiftEnterCommitsToFocus") { settings.shiftEnterCommitsToFocus = value != 0; found = true; }
-            if (name == "spacelessEnglish") { settings.spacelessEnglish = value != 0; found = true; }
-            if (name == "dateConversion") { settings.dateConversion = value != 0; found = true; }
-            if (name == "numberConversion") { settings.numberConversion = value != 0; found = true; }
-            if (name == "symbolConversion") { settings.symbolConversion = value != 0; found = true; }
-            if (name == "calculatorEnabled") { settings.calculatorEnabled = value != 0; found = true; }
-            if (name == "japaneseSpaceWidth") { settings.japaneseSpaceWidth = value; found = true; }
-            if (name == "japanesePunctuation") { settings.japanesePunctuation = value; found = true; }
-            if (name == "japaneseDigitWidth") { settings.japaneseDigitWidth = value; found = true; }
-            if (name == "japaneseNumberStyle") { settings.japaneseNumberStyle = value; found = true; }
-            if (name == "japaneseKanjiRange") { settings.japaneseKanjiRange = value; found = true; }
-            if (name == "japaneseKanjiGrade") { settings.japaneseKanjiGrade = value; found = true; }
-            if (name == "japaneseSymbolWidth") { settings.japaneseSymbolWidth = value; found = true; }
-            if (name == "japaneseLetterWidth") { settings.japaneseLetterWidth = value; found = true; }
-            if (name == "japaneseNotationLevel") { settings.japaneseNotationLevel = value; found = true; }
-            if (name == "japaneseSentenceModel") { settings.japaneseSentenceModel = value; found = true; }
-            if (name == "mixPunctuation") { settings.mixPunctuation = value; found = true; }
-            if (name == "mixDigitWidth") { settings.mixDigitWidth = value; found = true; }
-            if (name == "mixNumberStyle") { settings.mixNumberStyle = value; found = true; }
-            if (name == "mixKanjiRange") { settings.mixKanjiRange = value; found = true; }
-            if (name == "mixKanjiGrade") { settings.mixKanjiGrade = value; found = true; }
-            if (name == "mixSymbolWidth") { settings.mixSymbolWidth = value; found = true; }
-            if (name == "mixLetterWidth") { settings.mixLetterWidth = value; found = true; }
-            if (name == "mixSpaceWidth") { settings.mixSpaceWidth = value; found = true; }
-            if (name == "mixNotationLevel") { settings.mixNotationLevel = value; found = true; }
-            if (name == "candidateRows") { settings.candidateRows = value; found = true; }
-            if (!found) {
+            const auto* setting = tekito::userdata::FindSetting(std::wstring(name.begin(), name.end()));
+            if (!setting) {
                 std::cerr << "no such setting: " << name << "\n";
                 return 2;
             }
+            setting->set(settings, value);
         }
     }
     // Mix with its own ways of writing, as the text service sets it.
@@ -462,7 +415,7 @@ int main(int argc, char** argv) {
         std::string predictions;
         for (const auto& prediction : composer.Predictions()) predictions += " " + Narrow(prediction.text);
         if (!predictions.empty()) std::cout << "\tpredicted:" << predictions;
-        if (settings.japaneseLiveConversion && composer.RefineLive()) std::cout << "\tpaused: " << Narrow(composer.Preedit());
+        if (settings.japanese.liveConversion && composer.RefineLive()) std::cout << "\tpaused: " << Narrow(composer.Preedit());
         composer.Convert();
         std::cout << "\tspace: " << Narrow(composer.Preedit());
         std::wstring phrases;

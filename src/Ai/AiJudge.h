@@ -72,14 +72,14 @@ public:
     virtual void Warm() const {}
 };
 
-// The AI models Settings offers (UserSettings::japaneseSentenceModel), and
+// The AI models Settings offers (UserSettings::aiModel), and
 // Settings' own (settings-ai: reads what the user asks for on Home).
 enum class AiModel : int { None = 0, Light = 1, Strong = 2, Settings = 3 };
-// Where the helper runs a model (UserSettings::japaneseAiDevice): Auto is
+// Where the helper runs a model (UserSettings::aiDevice): Auto is
 // the processor; the GPU or the NPU take over once their graphs are loaded
 // (an NPU compiles them the first time).
 enum class AiDevice : int { Auto = 0, Cpu = 1, Gpu = 2, Npu = 3 };
-// Which GPU (UserSettings::japaneseAiGpu): its PCI vendor and device IDs as
+// Which GPU (UserSettings::aiGpu): its PCI vendor and device IDs as
 // vendor << 16 | device; 0 for the one with the most memory of its own.
 [[nodiscard]] constexpr std::uint32_t GpuId(std::uint32_t vendor, std::uint32_t device) noexcept {
     return (vendor & 0xFFFF) << 16 | (device & 0xFFFF);

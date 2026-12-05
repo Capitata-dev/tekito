@@ -93,7 +93,7 @@ private:
     std::wstring RomajiJson() const;
     std::wstring LearnedJson() const;
     std::wstring RecentJson() const;
-    std::wstring ReportSettings() const;
+    std::wstring ReportSettings(bool mixed) const;
     static std::wstring QueryEncoded(std::wstring_view text);
     std::wstring JapaneseWordsJson() const;
     std::wstring SettingsStateJson();

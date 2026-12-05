@@ -1,7 +1,8 @@
 // Home's tags: what each setting is about, so a few presses find it. A
 // setting has the tags of the modes it works in (a setting for every mode
 // has all three), and of what it is about. Every setting in the catalog
-// (catalog.jsx) and the other pages Home finds is listed here, by id;
+// (catalog.jsx) and the other pages Home finds is listed here, by id (a
+// mode's own setting by the `tag` it shares with the other modes' one);
 // the tags are named in i18n.js (tags).
 
 // The tags in the order Home shows them.
@@ -16,6 +17,14 @@ const M = "mixed";
 const ALL = [J, E, M];
 const JM = [J, M];
 const EM = [E, M];
+
+// A setting's tags; one on a mode's page has that mode's tag alone.
+const modeTags = { japanese: J, mixed: M, auto: E };
+export function tagsOf(entry) {
+  const tags = settingTags[entry.tag || entry.id] || [];
+  if (!entry.mode) return tags;
+  return [modeTags[entry.mode], ...tags.filter((tag) => !ALL.includes(tag))];
+}
 
 export const settingTags = {
   // 一般: switching
@@ -55,7 +64,7 @@ export const settingTags = {
   englishCorrection: [...EM, "slips"],
   spelling: [...EM, "slips", "notation"],
   spaceless: [...EM, "slips"],
-  doubled: [E, "slips"],
+  doubled: [...EM, "slips"],
   // 表記
   punctuation: [...JM, "notation"],
   numbers: [...JM, "notation"],

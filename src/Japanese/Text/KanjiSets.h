@@ -11,7 +11,7 @@
 
 namespace tekito::japanese {
 
-// Which kanji candidates may use (UserSettings::japaneseKanjiRange).
+// Which kanji candidates may use (JapaneseOptions::kanjiRange).
 enum class KanjiRange {
     All = 0,
     // 常用漢字 and 人名用漢字.

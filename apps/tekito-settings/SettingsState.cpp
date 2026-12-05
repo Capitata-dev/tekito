@@ -52,10 +52,10 @@ const wchar_t* SettingsApp::CurrentModeName() {
     if (japaneseAvailable_) {
         const auto mode = runtime_->JapaneseMode();
         if (mode == tekito::InputMode::Mixed) {
-            return settings_.mixedTypingEnabled ? L"mixed" : settings_.japaneseEnabled ? L"japanese" : L"auto";
+            return settings_.mix.enabled ? L"mixed" : settings_.japanese.enabled ? L"japanese" : L"auto";
         }
-        if (mode == tekito::InputMode::Japanese && !settings_.japaneseEnabled) {
-            return settings_.mixedTypingEnabled ? L"mixed" : L"auto";
+        if (mode == tekito::InputMode::Japanese && !settings_.japanese.enabled) {
+            return settings_.mix.enabled ? L"mixed" : L"auto";
         }
         return mode == tekito::InputMode::Japanese ? L"japanese"
                : mode == tekito::InputMode::Direct ? L"direct"
@@ -143,9 +143,9 @@ std::wstring SettingsApp::RecentJson() const {
     return json + L']';
 }
 
-// The settings that change how Japanese converts, one per line, for a
-// report of a wrong conversion.
-std::wstring SettingsApp::ReportSettings() const {
+// The settings that change how Japanese mode or Mix (`mixed`) converts,
+// one per line, for a report of a wrong conversion or a bug.
+std::wstring SettingsApp::ReportSettings(bool mixed) const {
     const auto onOff = [](bool on) { return on ? L"on" : L"off"; };
     const wchar_t* keyboards[] = {L"detect", L"JIS", L"US"};
     const wchar_t* digits[] = {L"half-width", L"full-width", L"one digit full-width"};
@@ -153,24 +153,26 @@ std::wstring SettingsApp::ReportSettings() const {
                                 L"official"};
     const wchar_t* kanji[] = {L"all", L"joyo + jinmei", L"joyo", L"kyoiku"};
     const auto& s = settings_;
+    const auto& o = tekito::userdata::ModeOptions(s, mixed);
     std::wstring text;
-    text += L"Live conversion: " + std::wstring(onOff(s.japaneseLiveConversion)) + L"\n";
-    text += L"Refine on pause: " + std::wstring(onOff(s.japaneseLiveRefine)) + L"\n";
-    text += L"Sentence check: " + std::wstring(onOff(s.japaneseSentenceCheck)) + L"\n";
-    text += L"Slip auto-apply: " + std::wstring(onOff(s.japaneseSlipAutoApply)) + L"\n";
-    text += L"Predictions: " + std::wstring(onOff(s.japanesePredictionEnabled)) + L"\n";
-    text += L"Mix: " + std::wstring(onOff(s.mixedTypingEnabled)) + L"\n";
-    text += L"Mix live conversion: " + std::wstring(onOff(s.mixLiveConversion)) + L"\n";
-    text += L"Mix English correction: " + std::wstring(onOff(s.mixCorrection)) + L"\n";
-    text += L"English without spaces: " + std::wstring(onOff(s.spacelessEnglish)) + L"\n";
-    text += L"English without spaces, always: " + std::wstring(onOff(s.spacelessEnglishAlways)) + L"\n";
-    text += L"Kana input: " + std::wstring(onOff(s.japaneseKanaInput)) + L"\n";
+    text += L"Mode: " + std::wstring(mixed ? L"Mix" : L"Japanese") + L"\n";
+    text += L"Live conversion: " + std::wstring(onOff(o.liveConversion)) + L"\n";
+    text += L"Refine on pause: " + std::wstring(onOff(o.liveRefine)) + L"\n";
+    text += L"Sentence check: " + std::wstring(onOff(o.sentenceCheck)) + L"\n";
+    text += L"Slip auto-apply: " + std::wstring(onOff(o.slipAutoApply)) + L"\n";
+    text += L"Predictions: " + std::wstring(onOff(o.prediction)) + L"\n";
+    text += L"English without spaces: " + std::wstring(onOff(o.spacelessEnglish)) + L"\n";
+    if (mixed) {
+        text += L"Mix English correction: " + std::wstring(onOff(s.mix.correction)) + L"\n";
+    } else {
+        text += L"Kana input: " + std::wstring(onOff(s.japanese.kanaInput)) + L"\n";
+    }
     text += L"Keyboard: " + std::wstring(keyboards[std::clamp(s.keyboardType, 0, 2)]) + L"\n";
-    text += L"Digits: " + std::wstring(digits[std::clamp(s.japaneseDigitWidth, 0, 2)]) + L"\n";
-    text += L"Converted numbers: " + std::wstring(numbers[std::clamp(s.japaneseNumberStyle, 0, 5)]) + L"\n";
-    text += L"Kanji: " + std::wstring(kanji[std::clamp(s.japaneseKanjiRange, 0, 3)]);
-    if (s.japaneseKanjiRange == 3) text += L" (grade " + std::to_wstring(s.japaneseKanjiGrade) + L")";
-    if (s.japaneseKanjiRange != 0 && s.japaneseKanjiNames) text += L" + jinmei";
+    text += L"Digits: " + std::wstring(digits[std::clamp(o.digitWidth, 0, 2)]) + L"\n";
+    text += L"Converted numbers: " + std::wstring(numbers[std::clamp(o.numberStyle, 0, 5)]) + L"\n";
+    text += L"Kanji: " + std::wstring(kanji[std::clamp(o.kanjiRange, 0, 3)]);
+    if (o.kanjiRange == 3) text += L" (grade " + std::to_wstring(o.kanjiGrade) + L")";
+    if (o.kanjiRange != 0 && o.kanjiNames) text += L" + jinmei";
     text += L"\n";
     const auto romaji = tekito::japanese::RomajiTable::ReadChanges(tekito::japanese::UserRomajiFile());
     text += L"Romaji table: " + (romaji.empty() ? std::wstring(L"standard") : std::to_wstring(romaji.size()) + L" changes");
@@ -237,173 +239,20 @@ std::wstring SettingsApp::SettingsStateJson() {
     const auto registeredDll = RegisteredTsfDll();
     const auto tsf = !registeredDll.empty() && std::filesystem::exists(registeredDll) ? L"Loaded" : L"Unavailable";
     const auto packs = DataPacksJson();
-    std::wstring json = L"{\"version\":\"" + std::wstring(kVersion) + L"\",\"settings\":{\"startMode\":" + std::to_wstring(settings_.startMode);
-    json += L",\"switchOrder\":" + std::to_wstring(settings_.switchOrder);
-    json += L",\"japaneseKanjiNames\":";
-    json += settings_.japaneseKanjiNames ? L"true" : L"false";
-    json += L",\"mixSettledMarker\":";
-    json += settings_.mixSettledMarker ? L"true" : L"false";
-    json += L",\"mixEnglishUnderline\":";
-    json += settings_.mixEnglishUnderline ? L"true" : L"false";
-    json += L",\"rainbowAccent\":";
-    json += settings_.rainbowAccent ? L"true" : L"false";
-    json += L",\"catSounds\":";
-    json += settings_.catSounds ? L"true" : L"false";
-    json += L",\"desktopCompanion\":";
-    json += settings_.desktopCompanion ? L"true" : L"false";
-    json += L",\"mixCorrection\":";
-    json += settings_.mixCorrection ? L"true" : L"false";
-    json += L",\"spacelessEnglish\":";
-    json += settings_.spacelessEnglish ? L"true" : L"false";
-    json += L",\"spacelessEnglishAlways\":";
-    json += settings_.spacelessEnglishAlways ? L"true" : L"false";
-    json += L",\"correctionEnabled\":";
-    json += settings_.correctionEnabled ? L"true" : L"false";
-    json += L",\"commonMisspellingsEnabled\":";
-    json += settings_.commonMisspellingsEnabled ? L"true" : L"false";
-    json += L",\"contextSuggestionsEnabled\":";
-    json += settings_.contextSuggestionsEnabled ? L"true" : L"false";
-    json += L",\"completionEnabled\":";
-    json += settings_.completionEnabled ? L"true" : L"false";
-    json += L",\"candidateWindowEnabled\":";
-    json += settings_.candidateWindowEnabled ? L"true" : L"false";
-    json += L",\"learningEnabled\":";
-    json += settings_.learningEnabled ? L"true" : L"false";
+    // Every setting the table names (SettingsSchema), then what is not
+    // one of them.
+    std::wstring json = L"{\"version\":\"" + std::wstring(kVersion) + L"\",\"settings\":{" +
+                        tekito::userdata::SettingsJsonMembers(settings_);
     // Secret mode lives in the session's shared state, never saved.
     json += L",\"secretMode\":";
     json += runtime_ && runtime_->Secret() ? L"true" : L"false";
-    json += L",\"japanesePhoneticSuggestionsEnabled\":";
-    json += settings_.japanesePhoneticSuggestionsEnabled ? L"true" : L"false";
-    json += L",\"socialExpressionRange\":" + std::to_wstring(settings_.socialExpressionRange);
-    json += L",\"socialPersonalization\":" + std::to_wstring(settings_.socialPersonalization);
-    json += L",\"candidateWindowStyle\":" + std::to_wstring(settings_.candidateWindowStyle);
-    json += L",\"candidateWindowScale\":" + std::to_wstring(settings_.candidateWindowScale);
-    json += L",\"candidateRows\":" + std::to_wstring(settings_.candidateRows);
-    json += L",\"japaneseSwitchOrder\":" + std::to_wstring(settings_.japaneseSwitchOrder);
-    json += L",\"switchModes\":" + std::to_wstring(settings_.switchModes);
-    json += L",\"mixPredictionEnabled\":";
-    json += settings_.mixPredictionEnabled ? L"true" : L"false";
-    json += L",\"mixFirstPageSymbol\":";
-    json += settings_.mixFirstPageSymbol ? L"true" : L"false";
-    for (const auto& number : tekito::userdata::kMixStyleNumbers) {
-        json += L",\"" + std::wstring(number.name) + L"\":" + std::to_wstring(settings_.*(number.mix));
-    }
-    for (const auto& on : tekito::userdata::kMixStyleSwitches) {
-        json += L",\"" + std::wstring(on.name) + L"\":" + (settings_.*(on.mix) ? L"true" : L"false");
-    }
-    json += L",\"modeIndicatorEnabled\":";
-    json += settings_.modeIndicatorEnabled ? L"true" : L"false";
-    json += L",\"modeUnderlineColors\":";
-    json += settings_.modeUnderlineColors ? L"true" : L"false";
-    json += L",\"modeBadgeOnFocus\":";
-    json += settings_.modeBadgeOnFocus ? L"true" : L"false";
-    json += L",\"modePerApp\":";
-    json += settings_.modePerApp ? L"true" : L"false";
-    json += L",\"dateConversion\":";
-    json += settings_.dateConversion ? L"true" : L"false";
-    json += L",\"numberConversion\":";
-    json += settings_.numberConversion ? L"true" : L"false";
-    json += L",\"symbolConversion\":";
-    json += settings_.symbolConversion ? L"true" : L"false";
-    json += L",\"calculatorEnabled\":";
-    json += settings_.calculatorEnabled ? L"true" : L"false";
-    json += L",\"japaneseEnabled\":";
-    json += settings_.japaneseEnabled ? L"true" : L"false";
-    json += L",\"meaningsEnabled\":";
-    json += settings_.meaningsEnabled ? L"true" : L"false";
-    json += L",\"meaningsInUiLanguage\":";
-    json += settings_.meaningsInUiLanguage ? L"true" : L"false";
-    json += L",\"toggleKey\":" + std::to_wstring(settings_.toggleKey);
-    json += L",\"altLeftMode\":" + std::to_wstring(settings_.altLeftMode);
-    json += L",\"altRightMode\":" + std::to_wstring(settings_.altRightMode);
-    json += L",\"keyboardType\":" + std::to_wstring(settings_.keyboardType);
-    json += L",\"nextWordPrediction\":";
-    json += settings_.nextWordPrediction ? L"true" : L"false";
-    json += L",\"doubledWordCheck\":";
-    json += settings_.doubledWordCheck ? L"true" : L"false";
-    json += L",\"escStepsBack\":";
-    json += settings_.escStepsBack ? L"true" : L"false";
-    json += L",\"showTypedKeys\":";
-    json += settings_.showTypedKeys ? L"true" : L"false";
-    json += L",\"altSwitches\":";
-    json += settings_.altSwitches ? L"true" : L"false";
-    json += L",\"convertFromEnd\":";
-    json += settings_.convertFromEnd ? L"true" : L"false";
-    json += L",\"japaneseLetterDelay\":" + std::to_wstring(settings_.japaneseLetterDelay);
-    json += L",\"japaneseKanjiDelay\":" + std::to_wstring(settings_.japaneseKanjiDelay);
-    json += L",\"japaneseKanjiMarker\":";
-    json += settings_.japaneseKanjiMarker ? L"true" : L"false";
-    json += L",\"shiftEnterCommitsToFocus\":";
-    json += settings_.shiftEnterCommitsToFocus ? L"true" : L"false";
-    json += L",\"capitalizedCorrection\":";
-    json += settings_.capitalizedCorrection ? L"true" : L"false";
-    json += L",\"doubleSpacePeriod\":";
-    json += settings_.doubleSpacePeriod ? L"true" : L"false";
-    json += L",\"bracketPairs\":";
-    json += settings_.bracketPairs ? L"true" : L"false";
-    json += L",\"smartPunctuation\":";
-    json += settings_.smartPunctuation ? L"true" : L"false";
-    json += L",\"japaneseSpaceWidth\":" + std::to_wstring(settings_.japaneseSpaceWidth);
-    json += L",\"japanesePunctuation\":" + std::to_wstring(settings_.japanesePunctuation);
-    json += L",\"englishSpelling\":" + std::to_wstring(settings_.englishSpelling);
-    json += L",\"japaneseNumberStyle\":" + std::to_wstring(settings_.japaneseNumberStyle);
-    json += L",\"japaneseRoughNumbersKanji\":";
-    json += settings_.japaneseRoughNumbersKanji ? L"true" : L"false";
-    json += L",\"japaneseKanjiRange\":" + std::to_wstring(settings_.japaneseKanjiRange);
-    json += L",\"japaneseKanjiGrade\":" + std::to_wstring(settings_.japaneseKanjiGrade);
-    json += L",\"japaneseDigitWidth\":" + std::to_wstring(settings_.japaneseDigitWidth);
-    json += L",\"japaneseSymbolWidth\":" + std::to_wstring(settings_.japaneseSymbolWidth);
-    json += L",\"japaneseLetterWidth\":" + std::to_wstring(settings_.japaneseLetterWidth);
-    json += L",\"advancedSettings\":";
-    json += settings_.advancedSettings ? L"true" : L"false";
-    json += L",\"keepRecentConversions\":";
-    json += settings_.keepRecentConversions ? L"true" : L"false";
-    json += L",\"japanesePredictionEnabled\":";
-    json += settings_.japanesePredictionEnabled ? L"true" : L"false";
-    json += L",\"japaneseEnglishSpacing\":";
-    json += settings_.japaneseEnglishSpacing ? L"true" : L"false";
-    json += L",\"mixedTypingEnabled\":";
-    json += settings_.mixedTypingEnabled ? L"true" : L"false";
-    json += L",\"japaneseLiveConversion\":";
-    json += settings_.japaneseLiveConversion ? L"true" : L"false";
-    json += L",\"japaneseSentenceCheck\":";
-    json += settings_.japaneseSentenceCheck ? L"true" : L"false";
-    json += L",\"japaneseSentenceModel\":" + std::to_wstring(settings_.japaneseSentenceModel);
-    json += L",\"japaneseAiDevice\":" + std::to_wstring(settings_.japaneseAiDevice);
-    json += L",\"japaneseAiGpu\":" + std::to_wstring(settings_.japaneseAiGpu);
-    json += L",\"japaneseSlipAutoApply\":";
-    json += settings_.japaneseSlipAutoApply ? L"true" : L"false";
-    json += L",\"japaneseFirstPageSymbol\":";
-    json += settings_.japaneseFirstPageSymbol ? L"true" : L"false";
-    json += L",\"japaneseTypedForms\":";
-    json += settings_.japaneseTypedForms ? L"true" : L"false";
-    json += L",\"japaneseChunkCandidates\":";
-    json += settings_.japaneseChunkCandidates ? L"true" : L"false";
-    json += L",\"japaneseKanjiVariants\":";
-    json += settings_.japaneseKanjiVariants ? L"true" : L"false";
-    json += L",\"japaneseLiveRefine\":";
-    json += settings_.japaneseLiveRefine ? L"true" : L"false";
-    json += L",\"japaneseKanaInput\":";
-    json += settings_.japaneseKanaInput ? L"true" : L"false";
-    json += L",\"japaneseKanaInputKey\":";
-    json += settings_.japaneseKanaInputKey ? L"true" : L"false";
-    json += L",\"mixSingleVowelKana\":";
-    json += settings_.mixSingleVowelKana ? L"true" : L"false";
-    json += L",\"mixLiveConversion\":";
-    json += settings_.mixLiveConversion ? L"true" : L"false";
-    json += L",\"noLearningInPrivate\":";
-    json += settings_.noLearningInPrivate ? L"true" : L"false";
-    json += L",\"japaneseIgnoreCapsLock\":";
-    json += settings_.japaneseIgnoreCapsLock ? L"true" : L"false";
-    json += L",\"japaneseNumpadDirect\":";
-    json += settings_.japaneseNumpadDirect ? L"true" : L"false";
-    json += L",\"japaneseCasedWords\":";
-    json += settings_.japaneseCasedWords ? L"true" : L"false";
-    json += L",\"uiLanguage\":" + std::to_wstring(settings_.uiLanguage);
     json += L",\"excludedApps\":" + NameListJson(settings_.excludedApps);
     json += L",\"builtInExcludedApps\":" +
             NameListJson({std::begin(tekito::userdata::kBuiltInExcludedApps),
                           std::end(tekito::userdata::kBuiltInExcludedApps)});
+    // The defaults, for All settings and the settings code.
+    json += L"},\"defaults\":{" + tekito::userdata::SettingsJsonMembers(tekito::userdata::UserSettings{}) +
+            L",\"secretMode\":false,\"excludedApps\":[]";
     json += L"},\"mode\":\"" + std::wstring(mode) + L"\",\"runtime\":{\"tsf\":\"" +
             tsf + L"\",\"dataPacks\":\"" + dataPackSummary_ + L"\",\"japaneseData\":\"" +
             japaneseDataSummary_ + L"\",\"japanese\":" + (japaneseAvailable_ ? L"true" : L"false") +

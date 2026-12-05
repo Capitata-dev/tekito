@@ -22,6 +22,8 @@
 #include "Japanese/Romaji/RomajiTable.h"
 #include "Dictionary/ExternalDictionaryProvider.h"
 #include "apps/tekito-settings/Companion.h"
+#include "Settings/ModeSettings.h"
+#include "Settings/SettingsSchema.h"
 #include "UserData/AiModelInstall.h"
 #include "UserData/DataPackValidation.h"
 #include "UserData/KeyboardLayout.h"

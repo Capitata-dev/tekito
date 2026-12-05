@@ -42,7 +42,7 @@ public:
     // does (enough tim to: time): the word meant, or nothing when it fits.
     [[nodiscard]] std::optional<std::wstring> Recheck(std::wstring_view word, std::wstring_view before,
                                                       std::wstring_view after) const;
-    // American or British, as English Auto spells (UserSettings::englishSpelling).
+    // American or British, as English Auto spells (AutoSettings::spelling, MixSettings::englishSpelling).
     void SetVariety(EnglishVariety variety) noexcept { variety_ = variety; }
 
 private:

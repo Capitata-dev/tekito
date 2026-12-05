@@ -37,10 +37,11 @@
 #include "Tsf/EditSession.h"
 #include "Tsf/EnglishText.h"
 #include "Tsf/JapaneseKeyPress.h"
-#include "UserData/JapaneseSettings.h"
+#include "Settings/ModeSettings.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
 #include "UserData/UiLanguage.h"
-#include "UserData/UserSettings.h"
+#include "Settings/SettingsSchema.h"
+#include "Settings/UserSettings.h"
 
 #include <windows.h>
 #include <imm.h>
@@ -155,20 +156,20 @@ void LoadUserData(Testbed& bed, bool defaults) {
 void ApplyOverrides(Testbed& bed, std::wstring_view commandLine) {
     const auto has = [&](std::wstring_view flag) { return commandLine.find(flag) != std::wstring_view::npos; };
     auto& settings = bed.settings;
-    if (has(L"--smart-punctuation")) settings.smartPunctuation = true;
-    if (has(L"--double-space-period")) settings.doubleSpacePeriod = true;
-    if (has(L"--no-next-words")) settings.nextWordPrediction = false;
-    if (has(L"--no-doubled-words")) settings.doubledWordCheck = false;
-    if (has(L"--spacing")) settings.japaneseEnglishSpacing = true;
+    if (has(L"--smart-punctuation")) settings.english.smartPunctuation = true;
+    if (has(L"--double-space-period")) settings.english.doubleSpacePeriod = true;
+    if (has(L"--no-next-words")) settings.english.nextWordPrediction = false;
+    if (has(L"--no-doubled-words")) settings.english.doubledWordCheck = false;
+    if (has(L"--spacing")) settings.japanese.englishSpacing = settings.mix.englishSpacing = true;
 }
 
 // The English half, as the text service sets it up (ApplySettings).
 void SetUpEnglish(Testbed& bed) {
     bed.englishLearningProvider.SetEnabled(bed.settings.learningEnabled);
-    bed.socialLearningProvider.SetProfile(bed.settings.socialExpressionRange, bed.settings.socialPersonalization);
+    bed.socialLearningProvider.SetProfile(bed.settings.english.socialExpressionRange, bed.settings.socialPersonalization);
     const auto rows = static_cast<std::size_t>(bed.settings.candidateRows);
     bed.en.state.SetPageSizes(rows ? rows : 5, rows ? rows : 10);
-    bed.en.state.SetDoubleSpacePeriod(bed.settings.doubleSpacePeriod);
+    bed.en.state.SetDoubleSpacePeriod(bed.settings.english.doubleSpacePeriod);
 }
 
 // Loads the English Data Packs the first time English is used; this takes a
@@ -190,8 +191,6 @@ void SetUpComposer(Testbed& bed) {
     bed.composer.SetTable(ja::ProcessRomajiTable());
     ja::AttachJapaneseData(bed.composer);
     // Learning is kept for this session only: nothing is written back.
-    // The testbed sets Japanese mode's ways of writing; Mix writes as it does.
-    tekito::userdata::CopyJapaneseStyleToMix(bed.settings);
     tekito::userdata::ApplyJapaneseSettings(bed.composer, bed.settings, &bed.learning);
     bed.composer.SetUserDictionary(bed.userWords.Empty() ? nullptr : &bed.userWords);
     bed.postalCodes = ja::ProcessPostalCodes();
@@ -221,10 +220,10 @@ std::wstring StatusLine(const Testbed& bed) {
     line += bed.userData ? L"your settings, words and learning (read only)" : L"default settings";
     if (bed.english) {
         const auto& settings = bed.settings;
-        line += settings.smartPunctuation ? L"  |  curly quotes on" : L"  |  curly quotes off";
-        line += settings.doubleSpacePeriod ? L"  |  Space twice: period" : L"  |  Space twice: next";
-        line += settings.nextWordPrediction ? L"  |  next words on" : L"  |  next words off";
-        line += settings.doubledWordCheck ? L"  |  repeated words on" : L"  |  repeated words off";
+        line += settings.english.smartPunctuation ? L"  |  curly quotes on" : L"  |  curly quotes off";
+        line += settings.english.doubleSpacePeriod ? L"  |  Space twice: period" : L"  |  Space twice: next";
+        line += settings.english.nextWordPrediction ? L"  |  next words on" : L"  |  next words off";
+        line += settings.english.doubledWordCheck ? L"  |  repeated words on" : L"  |  repeated words off";
         if (!bed.en.engine) line += L"  |  English data not loaded";
         line += L"  |  Japanese (F11)  |  Ctrl+L clears";
         return line;
@@ -250,7 +249,7 @@ std::vector<Cell> Layout(const Testbed& bed, HDC dc, int top, int width, std::si
         for (const wchar_t ch : bed.en.composition) chars.push_back({ch, Style::Input});
     } else {
         for (const auto& segment : bed.composer.Segments()) {
-            const Style style = segment.settled && bed.settings.mixSettledMarker ? Style::Settled
+            const Style style = segment.settled && bed.settings.mix.settledMarker ? Style::Settled
                                 : segment.settled    ? Style::Held
                                 : !segment.converted ? Style::Input
                                 : segment.focused    ? Style::Focused
@@ -507,7 +506,7 @@ void Apply(Testbed& bed, const ja::KeyCommand& command) {
         // Mix: Japanese after English takes back the space after it, unless
         // Settings spaces English from Japanese.
         const bool takeSpace = bed.composer.TakeSpaceBefore();
-        if (bed.settings.japaneseEnglishSpacing && !outcome.committed->empty()) {
+        if (bed.settings.japanese.englishSpacing && !outcome.committed->empty()) {
             bed.text += ja::JapaneseComposer::SpacedEnglish(bed.text, *outcome.committed);
         } else {
             if (takeSpace && !outcome.committed->empty() && bed.text.ends_with(L' ')) bed.text.pop_back();
@@ -595,7 +594,7 @@ std::wstring BeforeComposition(const Testbed& bed) {
 void ReplaceComposition(Testbed& bed, const std::wstring& written) {
     if (!bed.en.composing) return;
     std::wstring text = written;
-    if (bed.settings.smartPunctuation) std::replace(text.begin(), text.end(), L'\'', L'\u2019');
+    if (bed.settings.english.smartPunctuation) std::replace(text.begin(), text.end(), L'\'', L'\u2019');
     bed.en.composition = std::move(text);
 }
 
@@ -616,7 +615,7 @@ void FinishWord(Testbed& bed) {
 
 bool TranslateEnglishCharacter(const Testbed& bed, wchar_t character, KeyInput& input) {
     const auto& state = bed.en.state;
-    if (bed.settings.smartPunctuation && (character == L'"' || character == L'\'')) {
+    if (bed.settings.english.smartPunctuation && (character == L'"' || character == L'\'')) {
         const bool inWord = state.IsActive() && state.State() == tekito::CompositionState::Composing;
         if (inWord && character == L'"') {
             input.type = KeyInput::Type::Punctuation;
@@ -693,7 +692,7 @@ bool TranslateEnglishKey(const Testbed& bed, WPARAM key, wchar_t character, KeyI
         return true;
     }
     if (!character) return false;
-    if (bed.settings.smartPunctuation && character == L'-' &&
+    if (bed.settings.english.smartPunctuation && character == L'-' &&
         !(state.IsActive() && state.State() == tekito::CompositionState::Composing)) {
         input.type = KeyInput::Type::SmartPunctuation;
         input.character = character;
@@ -732,16 +731,16 @@ void RefreshEnglishCandidates(Testbed& bed) {
     request.context.precedingText = BeforeComposition(bed);
     request.context.sentenceStart = en.sentenceStart;
     request.capitalization.origin = en.capitalization;
-    request.options.correctionEnabled = settings.correctionEnabled;
-    request.options.commonMisspellingsEnabled = settings.commonMisspellingsEnabled;
-    request.options.contextSuggestionsEnabled = settings.contextSuggestionsEnabled;
-    request.options.completionEnabled = settings.completionEnabled;
-    request.options.japanesePhoneticSuggestionsEnabled = settings.japanesePhoneticSuggestionsEnabled;
-    request.options.socialExpressionRange = settings.socialExpressionRange;
-    request.options.nextWordPrediction = settings.nextWordPrediction;
-    request.options.doubledWords = settings.doubledWordCheck;
-    request.options.spacelessEnglish = settings.spacelessEnglish;
-    request.options.spacelessEnglishAlways = settings.spacelessEnglishAlways;
+    request.options.correctionEnabled = settings.english.correction;
+    request.options.commonMisspellingsEnabled = settings.english.commonMisspellings;
+    request.options.contextSuggestionsEnabled = settings.english.contextSuggestions;
+    request.options.completionEnabled = settings.english.completion;
+    request.options.japanesePhoneticSuggestionsEnabled = settings.english.phoneticSuggestions;
+    request.options.socialExpressionRange = settings.english.socialExpressionRange;
+    request.options.nextWordPrediction = settings.english.nextWordPrediction;
+    request.options.doubledWords = settings.english.doubledWordCheck;
+    request.options.spacelessEnglish = settings.english.spacelessEnglish;
+    request.options.spacelessEnglishAlways = settings.english.spacelessEnglishAlways;
     request.options.special = SpecialOptions(bed);
     auto result = en.engine->Convert(request);
     en.state.BeginOrUpdate(en.rawText, std::move(result.candidates));
@@ -1044,8 +1043,10 @@ bool OnKey(Testbed& bed, WPARAM key) {
         Refresh(bed);
         return true;
     }
-    const auto command = ja::TranslateKey(bed.composer, tekito::tsf::JapaneseKeyPressFor(key, bed.settings.japaneseIgnoreCapsLock),
-                                          tekito::userdata::JapaneseKeyOptions(bed.settings));
+    const bool mixed = bed.composer.MixedTyping();
+    const auto command = ja::TranslateKey(
+        bed.composer, tekito::tsf::JapaneseKeyPressFor(key, tekito::userdata::ModeOptions(bed.settings, mixed).ignoreCapsLock),
+        tekito::userdata::JapaneseKeyOptions(bed.settings, mixed));
     bool used = true;
     if (!command) {
         bed.composer.ForgetCommit();
@@ -1267,33 +1268,41 @@ int RunScript(Testbed& bed, const std::filesystem::path& script, const std::file
             const auto gap = rest.find(L' ');
             const std::wstring name = command == L"live" ? L"live" : rest.substr(0, gap);
             const bool on = (command == L"live" ? rest : rest.substr(gap == std::wstring::npos ? rest.size() : gap + 1)) == L"on";
-            auto& s = bed.settings;
-            struct Named { std::wstring_view name; bool tekito::userdata::UserSettings::*field; };
-            static constexpr Named kSettings[] = {
-                {L"live", &tekito::userdata::UserSettings::japaneseLiveConversion},
-                {L"refine", &tekito::userdata::UserSettings::japaneseLiveRefine},
-                {L"prediction", &tekito::userdata::UserSettings::japanesePredictionEnabled},
-                {L"kana", &tekito::userdata::UserSettings::japaneseKanaInput},
-                {L"spacing", &tekito::userdata::UserSettings::japaneseEnglishSpacing},
-                {L"mixlive", &tekito::userdata::UserSettings::mixLiveConversion},
-                {L"mixcorrection", &tekito::userdata::UserSettings::mixCorrection},
-                {L"spaceless", &tekito::userdata::UserSettings::spacelessEnglish},
-                {L"spacelessalways", &tekito::userdata::UserSettings::spacelessEnglishAlways},
-                {L"mixprediction", &tekito::userdata::UserSettings::mixPredictionEnabled},
-                {L"marker", &tekito::userdata::UserSettings::mixSettledMarker},
-                {L"vowelkana", &tekito::userdata::UserSettings::mixSingleVowelKana},
-                {L"correction", &tekito::userdata::UserSettings::correctionEnabled},
-                {L"completion", &tekito::userdata::UserSettings::completionEnabled},
-                {L"nextwords", &tekito::userdata::UserSettings::nextWordPrediction},
-                {L"doublespace", &tekito::userdata::UserSettings::doubleSpacePeriod},
+            // Short names the scripts use, each for the settings it turns
+            // (by the names Settings knows them by); any other name is one
+            // of those.
+            struct Named { std::wstring_view name; std::array<const wchar_t*, 3> settings; };
+            static constexpr Named kShort[] = {
+                {L"live", {L"japaneseLiveConversion"}},
+                {L"refine", {L"japaneseLiveRefine", L"mixLiveRefine"}},
+                {L"prediction", {L"japanesePredictionEnabled"}},
+                {L"kana", {L"japaneseKanaInput"}},
+                {L"spacing", {L"japaneseEnglishSpacing", L"mixEnglishSpacing"}},
+                {L"mixlive", {L"mixLiveConversion"}},
+                {L"mixcorrection", {L"mixCorrection"}},
+                {L"spaceless", {L"spacelessEnglish", L"japaneseSpacelessEnglish", L"mixSpacelessEnglish"}},
+                {L"spacelessalways", {L"spacelessEnglishAlways"}},
+                {L"mixprediction", {L"mixPredictionEnabled"}},
+                {L"marker", {L"mixSettledMarker"}},
+                {L"vowelkana", {L"mixSingleVowelKana"}},
+                {L"correction", {L"correctionEnabled"}},
+                {L"completion", {L"completionEnabled"}},
+                {L"nextwords", {L"nextWordPrediction"}},
+                {L"doublespace", {L"doubleSpacePeriod"}},
             };
-            const auto found = std::find_if(std::begin(kSettings), std::end(kSettings),
+            const auto found = std::find_if(std::begin(kShort), std::end(kShort),
                                             [&](const Named& named) { return named.name == name; });
-            if (found == std::end(kSettings)) return 3;
-            s.*(found->field) = on;
-            const bool mixed = bed.composer.MixedTyping();
-            tekito::userdata::CopyJapaneseStyleToMix(s);
-            tekito::userdata::ApplyJapaneseSettings(bed.composer, s, &bed.learning, mixed);
+            std::vector<const tekito::userdata::Setting*> settings;
+            if (found != std::end(kShort)) {
+                for (const auto* setting : found->settings) {
+                    if (setting) settings.push_back(tekito::userdata::FindSetting(setting));
+                }
+            } else {
+                settings.push_back(tekito::userdata::FindSetting(name));
+            }
+            if (std::find(settings.begin(), settings.end(), nullptr) != settings.end()) return 3;
+            for (const auto* setting : settings) setting->set(bed.settings, on ? 1 : 0);
+            tekito::userdata::ApplyJapaneseSettings(bed.composer, bed.settings, &bed.learning, bed.composer.MixedTyping());
         } else if (command == L"speed") {
             speed = std::max(1, _wtoi(rest.c_str()));
         } else if (command == L"hold") {

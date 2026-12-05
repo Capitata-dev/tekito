@@ -34,7 +34,7 @@
 #include "Attribution/LetterOdds.h"
 #include "Japanese/Conversion/EdgeScorer.h"
 #include "Japanese/Text/Notation.h"
-#include "UserData/JapaneseSettings.h"
+#include "Settings/ModeSettings.h"
 #include "Japanese/Text/WrittenForms.h"
 #include "Special/SpecialConversions.h"
 #include "English/ExternalRankingProviders.h"

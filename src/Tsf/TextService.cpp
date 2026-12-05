@@ -161,7 +161,7 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
     }
 
     UpdateToggleKey(userdata::PreservedSwitchKey(userSettings_.toggleKey, userSettings_.keyboardType));
-    UpdateKanaInputKey(userSettings_.japaneseKanaInputKey && JapaneseModeAvailable());
+    UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
     UpdateAltHook(userSettings_.altSwitches);
     AdviseThreadManagerSinks();
     SyncModeCompartments();
@@ -349,8 +349,9 @@ bool TextService::EnsureEngine() {
         Trace(L"Engine creation failed");
         return false;
     }
+    // Mix's English, spelt as Mix's own setting says.
     englishSpelling_ = std::make_unique<EnglishSpelling>(*candidateEngine_);
-    englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.englishSpelling, 0, 2)));
+    englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.mix.englishSpelling, 0, 2)));
     japanese_.SetEnglishSpelling(englishSpelling_.get());
     return true;
 }
@@ -364,7 +365,7 @@ void TextService::ResetEngine() {
 void TextService::ApplySettings() {
     UpdateAltHook(userSettings_.altSwitches);
     userLearningProvider_.SetEnabled(userSettings_.learningEnabled);
-    socialLearningProvider_.SetProfile(userSettings_.socialExpressionRange,
+    socialLearningProvider_.SetProfile(userSettings_.english.socialExpressionRange,
                                        userSettings_.socialPersonalization);
     const bool wasPassingThrough = ProcessPassesThrough();
     processExcludedByUser_ = std::any_of(
@@ -375,15 +376,15 @@ void TextService::ApplySettings() {
     }
     if (threadManager_) {
         UpdateToggleKey(userdata::PreservedSwitchKey(userSettings_.toggleKey, userSettings_.keyboardType));
-        UpdateKanaInputKey(userSettings_.japaneseKanaInputKey && JapaneseModeAvailable());
+        UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
     }
     userdata::ApplyJapaneseSettings(japanese_, userSettings_, &japaneseLearning_, mode_ == InputMode::Mixed);
     if (englishSpelling_) {
-        englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.englishSpelling, 0, 2)));
+        englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.mix.englishSpelling, 0, 2)));
     }
     const auto rows = static_cast<std::size_t>(userSettings_.candidateRows);
     state_.SetPageSizes(rows ? rows : 5, rows ? rows : 10);
-    state_.SetDoubleSpacePeriod(userSettings_.doubleSpacePeriod);
+    state_.SetDoubleSpacePeriod(userSettings_.english.doubleSpacePeriod);
     japanesePage_ = userdata::JapanesePageSize(userSettings_);
 }
 
@@ -469,7 +470,7 @@ void TextService::ToggleKanaInput(ITfContext* context) {
         commit.type = KeyInput::Type::JapaneseCommit;
         [[maybe_unused]] const auto ignored = RequestKeyEditSession(context, commit);
     }
-    userSettings_.japaneseKanaInput = !userSettings_.japaneseKanaInput;
+    userSettings_.japanese.kanaInput = !userSettings_.japanese.kanaInput;
     // Kept, and every app told: they read the settings again.
     if (settingsRepository_ && settingsRepository_->SaveSettings(userSettings_) && runtimeMode_) {
         runtimeMode_->NotifySettingsChanged();

@@ -9,6 +9,7 @@
 #   English, Japanese/Slips <- Attribution
 #   Attribution, Ai, Japanese/Learning <- Japanese/Composition
 #   English <- Modes/Auto
+#   the engine <- Settings
 #
 # Without Windows only these build.
 add_subdirectory(Foundation)
@@ -22,6 +23,9 @@ add_subdirectory(Modes)
 # The engine as the input method, Settings and the tools use it.
 add_library(tekito_engine INTERFACE)
 target_link_libraries(tekito_engine INTERFACE tekito_japanese_composition tekito_mode_auto)
+
+# The user's settings and how each mode takes them.
+add_subdirectory(Settings)
 
 if(WIN32)
     add_subdirectory(UserData)
