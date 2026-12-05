@@ -262,7 +262,7 @@ InputAction InputStateMachine::OnCancel() {
     return {ActionKind::ReplaceComposition, std::move(text), false};
 }
 
-InputAction InputStateMachine::OnEnter(bool addTerminalPeriod, bool asShown) {
+InputAction InputStateMachine::OnEnter() {
     if (!IsActive()) {
         return {};
     }
@@ -273,15 +273,8 @@ InputAction InputStateMachine::OnEnter(bool addTerminalPeriod, bool asShown) {
         return {ActionKind::EndComposition, std::move(text), false};
     }
 
-    const std::optional<std::size_t> explicitSelection =
-        state_ == CompositionState::Cycling ? std::optional(selectedIndex_) : std::nullopt;
     // As shown: what Space chose, or the word as typed.
-    const auto selected = asShown ? explicitSelection
-                                  : autoApplyPolicy_.SelectForBoundary(rawText_, candidates_, explicitSelection);
-    std::wstring text = selected ? candidates_[*selected].text : rawText_;
-    if (addTerminalPeriod && NeedsTerminalPeriod(text)) {
-        text.push_back(L'.');
-    }
+    std::wstring text = state_ == CompositionState::Cycling ? candidates_[selectedIndex_].text : rawText_;
     Reset();
     return {ActionKind::CommitBeforeNewline, std::move(text), false};
 }

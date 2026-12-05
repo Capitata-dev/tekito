@@ -204,11 +204,7 @@ void TestSpaceBoundaryAndAutoApplyPolicy() {
             "punctuation uses the same auto-apply policy");
 
     state.BeginOrUpdate(L"Hallo", correctionCandidates);
-    Require(state.OnEnter().text == L"Hello",
-            "Enter uses the auto-apply policy and adds nothing by default");
-    state.BeginOrUpdate(L"Hallo", correctionCandidates);
-    Require(state.OnEnter(true).text == L"Hello.",
-            "Enter adds a terminal period when that option is on");
+    Require(state.OnEnter().text == L"Hallo", "Enter commits the word as shown and adds nothing");
 
     const std::vector<tekito::Candidate> protectedCandidates{
         {L"Neme", tekito::SemanticLabel::ProperNoun, true, 100.0, true,
@@ -364,9 +360,8 @@ void TestEngineAndAutoApplyPolicyIntegration() {
             "punctuation puts in the correction Space would (neme. is name.)");
 
     state.BeginOrUpdate(L"neme", nemeCandidates);
-    const auto rawEnter = state.OnEnter(true);
-    Require(rawEnter.text == L"neme.",
-            "ambiguous Enter keeps neme raw and adds a terminal period");
+    const auto rawEnter = state.OnEnter();
+    Require(rawEnter.text == L"neme", "Enter keeps neme as typed");
 
     state.BeginOrUpdate(L"neme", nemeCandidates);
     [[maybe_unused]] const auto accepted = state.OnSpace();
@@ -524,7 +519,7 @@ void TestEnterCandidateNavigation() {
     Require(action.text == L"candidate1", "candidate-navigation Enter commits selected candidate only");
     Require(!cycling.IsActive(), "cycling Enter closes candidate session");
 
-    // A sure fix Enter puts in, unless Enter is to keep the word as shown.
+    // Enter keeps the word as shown, even with a sure fix for it.
     std::vector<tekito::Candidate> fixes(2);
     fixes[0].text = L"teh";
     fixes[0].isOriginal = true;
@@ -532,9 +527,7 @@ void TestEnterCandidateNavigation() {
     fixes[1].policyFlags = tekito::CandidatePolicyNormalize;
     tekito::InputStateMachine fixing;
     fixing.BeginOrUpdate(L"teh", fixes);
-    Require(fixing.OnEnter().text == L"the", "Enter puts in a sure fix");
-    fixing.BeginOrUpdate(L"teh", fixes);
-    Require(fixing.OnEnter(false, true).text == L"teh", "Enter as shown keeps the word as typed");
+    Require(fixing.OnEnter().text == L"teh", "Enter keeps the word as typed; the fix stays a candidate");
 }
 
 
@@ -2490,7 +2483,6 @@ void TestSqliteUserSettingsRepository() {
     source.socialPersonalization = 2;
     source.candidateWindowStyle = 1;
     source.toggleKey = 3;
-    source.periodOnEnter = true;
     source.uiLanguage = 2;
     source.keyboardType = 1;
     source.lastJapaneseProfileMode = tekito::InputMode::Convert;
@@ -2589,7 +2581,7 @@ void TestSqliteUserSettingsRepository() {
                 !loaded.candidateWindowEnabled && !loaded.japanesePhoneticSuggestionsEnabled &&
                 loaded.socialExpressionRange == 4 && loaded.socialPersonalization == 2,
             "settings repository restores Input and Learning settings");
-    Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 3 && loaded.periodOnEnter &&
+    Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 3 &&
                 loaded.uiLanguage == 2,
             "settings repository restores the candidate style and toggle key");
     Require(loaded.keyboardType == 1 &&

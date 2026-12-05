@@ -67,11 +67,9 @@ public:
     [[nodiscard]] InputAction OnPrintable();
     [[nodiscard]] InputAction OnPunctuation(wchar_t punctuation, PunctuationRole role);
     [[nodiscard]] InputAction OnCancel();
-    // With addTerminalPeriod, a line that ends without punctuation gets a
-    // period before the newline.
-    // `asShown`: the word as it is shown, no slip put right (UserSettings::
-    // enterCommitsAsShown).
-    [[nodiscard]] InputAction OnEnter(bool addTerminalPeriod = false, bool asShown = false);
+    // Enter commits the word as it is shown: what Space or Tab chose, or the
+    // word as typed; no slip put right, nothing added.
+    [[nodiscard]] InputAction OnEnter();
 
     void Reset() noexcept;
 

@@ -648,80 +648,36 @@ void TestWidthMarks() {
     Require(rows[6].width == Width::None, "another case is no twin");
 }
 
-// Commit at punctuation: the text before the mark commits, the mark stays
-// for its other forms, and goes on with the next key.
-void TestMarkLeft(const RomajiTable& table, const MiniPack& pack) {
+// A punctuation mark is typed like any other key: nothing commits until
+// the user commits (Enter, or typing on after a conversion).
+void TestMarksDoNotCommit(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
-    using Action = KeyCommand::Action;
     using Key = KeyPress::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
-    composer.SetCommitAtPunctuation(true);
     const tekito::japanese::KeyOptions options;
-    const auto press = [](Key key) {
-        KeyPress p;
-        p.key = key;
-        return p;
-    };
-    const auto type = [](wchar_t character) {
+    std::wstring committed;
+    for (const wchar_t key : std::wstring_view(L"watashinonamaehanakanodesu.")) {
         KeyPress p;
         p.key = Key::Character;
-        p.character = character;
-        return p;
-    };
-    std::wstring committed;
-    const auto hit = [&](const KeyPress& key) -> std::optional<KeyCommand> {
-        const auto command = tekito::japanese::TranslateKey(composer, key, options);
-        if (!command) return command;
+        p.character = key;
+        const auto command = tekito::japanese::TranslateKey(composer, p, options);
+        if (!command) continue;
         const auto outcome = tekito::japanese::ApplyKey(composer, *command);
         if (outcome.committed) committed += *outcome.committed;
-        return command;
-    };
-    const auto typeAll = [&](std::wstring_view keys) {
-        for (const wchar_t key : keys) hit(type(key));
-    };
-
-    typeAll(L"watashinonamaehanakanodesu.");
-    RequireText(committed, L"私の名前は中野です", "the text before the mark commits");
-    Require(composer.MarkLeftUntouched(), "the mark stays");
-    RequireText(SegmentsText(composer), L"*。", "converted on its own");
-    typeAll(L"a");
-    RequireText(committed, L"私の名前は中野です。", "the next key commits it first");
-    RequireText(composer.Preedit(), L"あ", "and types on");
-    Require(hit(press(Key::Escape)) && !composer.IsComposing(), "Esc drops what was typed");
-
-    committed.clear();
-    typeAll(L"nakano.");
-    const auto enter = hit(press(Key::Enter));
-    Require(enter && enter->action == Action::Commit && enter->letKeyThrough && !composer.IsComposing(),
-            "Enter commits the mark and goes on to the application");
-    Require(committed.size() > 1 && committed.back() == L'\x3002', "with the mark");
-
-    committed.clear();
-    typeAll(L"nakano.");
-    const auto left = hit(press(Key::Left));
-    Require(left && left->letKeyThrough && !composer.IsComposing(), "so do the arrows");
-
-    committed.clear();
-    typeAll(L"nakano.");
-    Require(hit(press(Key::Backspace)) && !composer.IsComposing(), "Backspace drops the mark in one press");
-    Require(!committed.empty() && committed.back() != L'\x3002', "the text before it stays committed");
-
-    committed.clear();
-    typeAll(L"nakano.");
-    hit(press(Key::Space));
-    Require(composer.IsComposing() && !composer.MarkLeftUntouched(), "Space goes into the mark's forms");
-
-    composer.Clear();
-    composer.SetLiveConversion(true);
-    committed.clear();
-    typeAll(L"nakano.");
-    Require(composer.MarkLeftUntouched() && !committed.empty() && committed.back() != L'\x3002',
-            "with live conversion the mark stays too");
-    typeAll(L"a");
-    Require(!committed.empty() && committed.back() == L'\x3002', "and goes before what is typed next");
+    }
+    Require(committed.empty() && composer.IsComposing() && composer.Preedit().ends_with(L"\x3002"),
+            "。 is typed on; nothing is committed");
+    for (const bool live : {false, true}) {
+        JapaneseComposer typed(&table);
+        typed.SetConverter(&converter);
+        typed.SetLiveConversion(live);
+        Type(typed, L"watashi.ha");
+        Require(typed.IsComposing() && typed.Preedit().find(L'\x3002') != std::wstring::npos,
+                "typing on after 。 keeps it in the text");
+    }
 }
 
 // The list's pages: the first in one column, numbered; the pages after it
@@ -1054,12 +1010,11 @@ void TestAddresses(const RomajiTable& table, const MiniPack& pack) {
         Require(Type(codes, L"1/2") == L"1\x30FB" L"2", "1/2 is no date: 1・2");
         codes.Clear();
     }
-    // Enter as shown: live conversion commits what it shows.
+    // Enter commits what is shown: live conversion as it shows.
     {
         JapaneseComposer shown(&table);
         shown.SetConverter(&converter);
         shown.SetLiveConversion(true);
-        shown.SetEnterAsShown(true);
         for (const wchar_t* keys : {L"watashinonamaehanakanodesu", L"kyouhaamedesu", L"nihongo"}) {
             const std::wstring before = Type(shown, keys);
             RequireText(shown.Commit(), before, "Enter as shown commits the live conversion as it shows");
@@ -1161,22 +1116,6 @@ void TestAddresses(const RomajiTable& table, const MiniPack& pack) {
         Type(typed, keys);
         typed.Convert();
         RequireText(typed.Commit(), keys, "a version or an ordinal as typed");
-    }
-    // A punctuation mark commits the text up to it, converted.
-    {
-        JapaneseComposer marks(&table);
-        marks.SetConverter(&converter);
-        marks.SetCommitAtPunctuation(true);
-        Type(marks, L"watashi.");
-        Require(marks.EndsAtPunctuation(), "。 ends the text");
-        marks.Clear();
-        Type(marks, L"1.");
-        Require(!marks.EndsAtPunctuation(), "not after a digit (1.5)");
-        marks.Clear();
-        marks.SetCommitAtPunctuation(false);
-        Type(marks, L"watashi.");
-        Require(!marks.EndsAtPunctuation(), "off: it waits");
-        marks.Clear();
     }
     // Shift+Enter: up to the focused phrase; the rest stays as converted.
     for (const bool live : {false, true}) {
@@ -1513,7 +1452,7 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     composer.Convert();
     RequireText(composer.Commit(), L" push.", "punctuation after English stays English; English after English is spaced");
     Type(composer, L"push.");
-    RequireText(composer.Commit(), L" Push.", "and so on Enter (a new sentence)");
+    RequireText(composer.Commit(), L" push.", "Enter commits it as shown, spaced after English");
     composer.ForgetContext();
     composer.SetSentenceStart(true);
     Type(composer, L"push");
@@ -1525,8 +1464,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     Require(converted.front().english && !converted.back().english, "the English phrase is marked English, its space not");
     Type(composer, L"kikai");
     const auto held = composer.Segments();
-    Require(held.size() == 2 && held.front().settled && held.front().text == L"Push",
-            "Mix holds the chunks before the one typed until Enter");
+    Require(held.size() == 2 && held.front().settled && held.front().text == L"push",
+            "Mix holds the chunks before the one typed until Enter; with Japanese after it, the sentence's first "
+            "English shows in lower case, as it is committed");
     RequireText(held.back().text, L"きかい",
                 "keys that read clearly as Japanese show as Japanese after English, with no space before them");
     Require(held.front().english && !held.back().english, "the held English chunk is English, the kana typed after it not");
@@ -1552,26 +1492,20 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     }
     composer.Clear();
     {
-        // Mix AI: on Enter, a model trained for conversion chooses among the
-        // sentence's texts, reading the keys and only what came before it.
+        // Mix AI on: Enter still commits the sentence as shown; the model
+        // does not choose another text for it.
         struct PickSecond final : tekito::japanese::AiJudge {
             std::size_t Top() const noexcept override { return 10; }
             double Margin() const noexcept override { return 2.0; }
             bool Writes() const noexcept override { return true; }
-            std::optional<tekito::japanese::AiConversion> Convert(std::wstring_view reading,
-                                                                 std::span<const std::wstring> sentences,
-                                                                 std::wstring_view context, bool write) const override {
-                keys = reading;
-                before = context;
+            std::optional<tekito::japanese::AiConversion> Convert(std::wstring_view, std::span<const std::wstring> sentences,
+                                                                 std::wstring_view, bool) const override {
                 asked.assign(sentences.begin(), sentences.end());
-                wrote = write;
                 tekito::japanese::AiConversion answer;
                 for (std::size_t i = 0; i < sentences.size(); ++i) answer.scores.push_back(i == 1 ? 0.0 : -10.0);
                 return answer;
             }
-            mutable std::wstring keys, before;
             mutable std::vector<std::wstring> asked;
-            mutable bool wrote{true};
         } picker;
         JapaneseComposer mixed(&table);
         mixed.SetConverter(&converter);
@@ -1583,18 +1517,11 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         mixed.Convert();
         Type(mixed, L"wo");
         mixed.Convert();
-        const auto chosen = mixed.Commit();
-        Require(picker.asked.size() >= 2 && chosen == picker.asked[1], "Mix commits the text the model chose on Enter");
-        Require(picker.before == L"前の文。", "the model reads what came before the sentence, not its own chunks");
-        Require(picker.keys == L"take wo" && !picker.wrote, "it reads the keys typed and is asked only for scores");
-        mixed.SetMixAi(false);
-        picker.asked.clear();
-        Type(mixed, L"take");
-        mixed.Convert();
-        Type(mixed, L"wo");
-        mixed.Convert();
-        (void)mixed.Commit();
-        Require(picker.asked.empty(), "with the setting off the model is not asked");
+        std::wstring shown;
+        for (const auto& segment : mixed.Segments()) shown += segment.text;
+        const auto committed = mixed.Commit();
+        Require(picker.asked.empty(), "Enter does not ask the model to judge the sentence again");
+        RequireText(committed, shown, "Mix commits the sentence as shown on Enter");
     }
     composer.ForgetContext();
     composer.SetSentenceStart(false);
@@ -3296,7 +3223,7 @@ int main(int argc, char** argv) {
     TestComposerConversion(*table, *pack);
     TestKeys(*table, *pack);
     TestListColumns(*table, *pack);
-    TestMarkLeft(*table, *pack);
+    TestMarksDoNotCommit(*table, *pack);
     TestWidthMarks();
     TestLiveConversion(*table, *pack);
     TestAddresses(*table, *pack);

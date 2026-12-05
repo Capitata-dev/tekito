@@ -256,10 +256,6 @@ public:
     // the reading as meant. Off: convert as typed; slip candidates stay in
     // the list. On by default, as UserSettings::japaneseSlipAutoApply.
     void SetSlipAutoApply(bool on) noexcept { slipAutoApply_ = on; }
-    // Enter commits what is shown (UserSettings::enterCommitsAsShown): live
-    // conversion is not read again, Mix's English is not put right and its
-    // sentence is not judged again.
-    void SetEnterAsShown(bool on) noexcept { enterAsShown_ = on; }
     // Esc steps back one stage at a time (UserSettings::escStepsBack): the
     // conversion, then the kana, then the keys typed, then nothing. Off:
     // Esc goes back to the kana, then drops everything.
@@ -290,26 +286,6 @@ public:
     // The clock the delays are counted on, in milliseconds (tests set their
     // own; a steady clock otherwise).
     void SetClock(std::function<std::uint64_t()> clock) { clock_ = std::move(clock); }
-    // A punctuation mark typed (、。！？) commits the text up to it,
-    // converted as Space converts it (UserSettings::commitAtPunctuation).
-    void SetCommitAtPunctuation(bool on) noexcept { commitAtPunctuation_ = on; }
-    // The mark just typed ends the text there (SetCommitAtPunctuation):
-    // not after digits or letters (1.5, v1.0) nor in an address.
-    [[nodiscard]] bool EndsAtPunctuation() const;
-    // EndsAtPunctuation: the text before the mark committed, converted as
-    // Space converts it; the mark (typed with `key`) stays, converted on its
-    // own, so Space shows its other forms (．, ., …). What was committed.
-    [[nodiscard]] std::wstring CommitBeforeMark(wchar_t key);
-    // The mark CommitBeforeMark left is all there is; Untouched: as it was
-    // left (its list not opened, nothing else chosen).
-    [[nodiscard]] bool MarkLeft() const noexcept {
-        return markLeft_ && IsConverted() && phrases_.size() == 1;
-    }
-    [[nodiscard]] bool MarkLeftUntouched() const noexcept {
-        return MarkLeft() && !listOpen_ && phrases_.front().selected == 0;
-    }
-    // The mark left, dropped (Backspace takes it in one press).
-    void DropMark() noexcept;
     [[nodiscard]] bool SlipAutoApply() const noexcept { return slipAutoApply_; }
     // The first emoji for a reading shown on the first page of its list
     // (off: with the other symbols, last).
@@ -367,11 +343,6 @@ public:
     // against `before`: 今日は GitHub に push した. Not next to digits alone
     // or punctuation; English sentences stay as they are.
     [[nodiscard]] static std::wstring SpacedEnglish(std::wstring_view before, std::wstring_view text);
-    // Mixed typing: an English sentence is open, its last word committed
-    // with its space (for the period on Enter, as in English Auto).
-    [[nodiscard]] bool EnglishSentenceOpen() const noexcept {
-        return chunkJudge_ && !IsComposing() && spaceAfterEnglish_ && !japaneseInSentence_;
-    }
     // The user's words, for conversion and predictions; null for none.
     void SetUserDictionary(const JapaneseUserDictionary* user) noexcept { userDictionary_ = user; }
     // Dates for "きょう", numbers in kanji, symbols by reading and sums for
@@ -1092,7 +1063,7 @@ private:
     bool sentenceCheck_{true};
     bool chunkCandidates_{true};
     // Mix: letters Enter commits as they showed (CommitChunk, BuildPhrases);
-    // Japanese when what showed was Mix's live conversion (enterAsShown_).
+    // Japanese when what showed was Mix's live conversion.
     std::optional<std::wstring> committedAsShown_;
     bool committedAsShownJapanese_{false};
     bool sentencesByCost_{true};
@@ -1213,7 +1184,6 @@ private:
     std::size_t liveOpenPhrases_{kOpenPhrases};
     // phrases_ is the live conversion shown while typing.
     bool preview_{false};
-    bool enterAsShown_{false};
     bool escStepsBack_{false};
     bool convertFromEnd_{false};
     std::uint32_t letterDelayMs_{0};
@@ -1231,9 +1201,6 @@ private:
     // The text as typed with the fresh units as their keys (RenderTyping
     // with the letter delay).
     [[nodiscard]] std::wstring DisplayTyping() const;
-    bool commitAtPunctuation_{false};
-    // CommitBeforeMark left a mark (MarkLeft).
-    bool markLeft_{false};
     // StepBack showed the keys typed: Esc again drops everything.
     bool keysShown_{false};
     // StepBack showed the kana for Mix's live conversion: typing brings the

@@ -1062,18 +1062,13 @@ std::wstring JapaneseComposer::SettledKeys() const {
 std::wstring JapaneseComposer::CommitSentence() {
     // As the chunks were shown when each settled, before Enter judges them again.
     lastShown_ = SettledText();
-    // As shown (enterAsShown_): the chunks as they were shown, not judged or
-    // converted again.
-    if (!enterAsShown_) {
-        ConvertJapaneseRuns();
-        if (reranker_ && sentenceCheck_) CheckMixedSentence();
-    }
+    // Enter commits the chunks as they were shown, not judged or converted
+    // again.
     LowerSentenceStarts();
     if (keepMixed_ > 0) {
         lastMixed_ = MixedSentences(keepMixed_);
         lastMixedKeys_ = SettledKeys();
     }
-    if (!enterAsShown_) CheckMixedByAi();
     std::wstring text = SettledText();
     const bool firstJapanese = !settled_.front().marksOnly && !settled_.front().isEnglish;
     bool lastEnglish = false;

@@ -59,8 +59,6 @@ struct UserSettings {
     // (Hankaku/Zenkaku on a Japanese keyboard, Alt+` on a US one),
     // 2 = Ctrl+Space, 3 = Ctrl+Shift+Space. Only this key switches.
     int toggleKey{1};
-    // Enter adds a period to a line that ends without punctuation.
-    bool periodOnEnter{false};
     // English: words that often come next, offered while typing one.
     bool nextWordPrediction{true};
     // English: a word typed twice in a row ("the the") is taken out on Space.
@@ -68,14 +66,6 @@ struct UserSettings {
     // English spelling: 0 = either (as typed), 1 = American, 2 = British
     // (tekito::EnglishVariety).
     int englishSpelling{0};
-    // English: a word kept as typed is looked at again once the next word
-    // is typed, and put right when the words around it say it was a slip
-    // (have to urn the: run).
-    bool recheckPreviousWord{true};
-    // Enter commits the text as it is shown, taken as what the user meant:
-    // no slip put right, nothing read again or judged again (English, Japanese
-    // and Mix). Off by default: Enter puts slips right as Space does.
-    bool enterCommitsAsShown{false};
     // Japanese and Mix: Esc steps back one stage at a time (the conversion,
     // the kana, the keys typed, then nothing). Off by default: Esc goes
     // back to the kana, then drops everything.
@@ -96,9 +86,6 @@ struct UserSettings {
     // Japanese and Mix: Shift+Enter commits the phrases up to the one
     // chosen, the rest staying converted. Off by default: as Enter.
     bool shiftEnterCommitsToFocus{false};
-    // Japanese and Mix: a punctuation mark (、。！？) commits the text up
-    // to it, converted. Off by default.
-    bool commitAtPunctuation{false};
     // English: a word typed with a capital mid-sentence is put right too
     // (ConversionOptions::capitalizedCorrection); off keeps it as typed.
     bool capitalizedCorrection{false};

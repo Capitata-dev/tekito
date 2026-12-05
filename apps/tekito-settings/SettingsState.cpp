@@ -317,16 +317,10 @@ std::wstring SettingsApp::SettingsStateJson() {
     json += L",\"altLeftMode\":" + std::to_wstring(settings_.altLeftMode);
     json += L",\"altRightMode\":" + std::to_wstring(settings_.altRightMode);
     json += L",\"keyboardType\":" + std::to_wstring(settings_.keyboardType);
-    json += L",\"periodOnEnter\":";
-    json += settings_.periodOnEnter ? L"true" : L"false";
     json += L",\"nextWordPrediction\":";
     json += settings_.nextWordPrediction ? L"true" : L"false";
     json += L",\"doubledWordCheck\":";
     json += settings_.doubledWordCheck ? L"true" : L"false";
-    json += L",\"recheckPreviousWord\":";
-    json += settings_.recheckPreviousWord ? L"true" : L"false";
-    json += L",\"enterCommitsAsShown\":";
-    json += settings_.enterCommitsAsShown ? L"true" : L"false";
     json += L",\"escStepsBack\":";
     json += settings_.escStepsBack ? L"true" : L"false";
     json += L",\"showTypedKeys\":";
@@ -341,8 +335,6 @@ std::wstring SettingsApp::SettingsStateJson() {
     json += settings_.japaneseKanjiMarker ? L"true" : L"false";
     json += L",\"shiftEnterCommitsToFocus\":";
     json += settings_.shiftEnterCommitsToFocus ? L"true" : L"false";
-    json += L",\"commitAtPunctuation\":";
-    json += settings_.commitAtPunctuation ? L"true" : L"false";
     json += L",\"capitalizedCorrection\":";
     json += settings_.capitalizedCorrection ? L"true" : L"false";
     json += L",\"doubleSpacePeriod\":";

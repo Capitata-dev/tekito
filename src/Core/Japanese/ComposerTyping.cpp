@@ -8,7 +8,6 @@ namespace tekito::japanese {
 
 void JapaneseComposer::Insert(wchar_t key) {
     lastCommit_.reset();
-    markLeft_ = false;
     if (letterDelayMs_ || kanjiDelayMs_) lastKeyAt_ = Now();
     mixKanaShown_ = false;
     if (aiJudge_ && !chunkJudge_ && !Typing()) aiJudge_->Warm();

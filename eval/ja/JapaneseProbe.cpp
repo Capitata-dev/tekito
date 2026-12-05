@@ -246,13 +246,11 @@ int main(int argc, char** argv) {
             if (name == "mixLiveRefine") { settings.mixLiveRefine = value != 0; found = true; }
             if (name == "mixSingleVowelKana") { settings.mixSingleVowelKana = value != 0; found = true; }
             if (name == "mixCorrection") { settings.mixCorrection = value != 0; found = true; }
-            if (name == "enterCommitsAsShown") { settings.enterCommitsAsShown = value != 0; found = true; }
             if (name == "escStepsBack") { settings.escStepsBack = value != 0; found = true; }
             if (name == "convertFromEnd") { settings.convertFromEnd = value != 0; found = true; }
             if (name == "japaneseLetterDelay") { settings.japaneseLetterDelay = value; found = true; }
             if (name == "japaneseKanjiDelay") { settings.japaneseKanjiDelay = value; found = true; }
             if (name == "shiftEnterCommitsToFocus") { settings.shiftEnterCommitsToFocus = value != 0; found = true; }
-            if (name == "commitAtPunctuation") { settings.commitAtPunctuation = value != 0; found = true; }
             if (name == "spacelessEnglish") { settings.spacelessEnglish = value != 0; found = true; }
             if (name == "dateConversion") { settings.dateConversion = value != 0; found = true; }
             if (name == "numberConversion") { settings.numberConversion = value != 0; found = true; }

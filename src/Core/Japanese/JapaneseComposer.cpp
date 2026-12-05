@@ -58,16 +58,40 @@ std::wstring JapaneseComposer::Preedit() const {
 std::vector<PreeditSegment> JapaneseComposer::Segments() const {
     std::vector<PreeditSegment> segments;
     if (!settled_.empty()) {
+        // Japanese next: converted, or typed and shown as kana (このfileを as
+        // it will be committed; while only a key or letters show, the space
+        // stays, so that they do not read as part of the word).
+        const bool kanaTyped = !IsConverted() && !units_.empty() && !TypedLetters();
+        const bool japaneseNext = (IsConverted() && !ChoseEnglish()) || kanaTyped;
+        // Japanese next in the same sentence: English capitalized only for
+        // starting it shows in lower case, as it is committed
+        // (LowerSentenceStarts).
+        std::size_t lowerFrom = settled_.size();
+        if (japaneseNext && !sentenceStart_) {
+            lowerFrom = 0;
+            for (std::size_t i = settled_.size(); i > 0; --i) {
+                if (settled_[i - 1].sentenceStart) {
+                    lowerFrom = i - 1;
+                    break;
+                }
+            }
+        }
         // One segment for each run of English or Japanese chunks, joined as
         // SettledText joins them (English words apart).
         bool englishBefore = false;
-        for (const auto& chunk : settled_) {
+        for (std::size_t i = 0; i < settled_.size(); ++i) {
+            const auto& chunk = settled_[i];
             const bool english = chunk.marksOnly ? englishBefore : chunk.isEnglish;
             // A word taken out (the the) shows nothing.
             if (english && !chunk.marksOnly && chunk.english.empty()) continue;
             std::wstring text;
             if (!segments.empty() && englishBefore && english && !chunk.marksOnly) text.push_back(L' ');
-            text += english ? chunk.english : chunk.japanese;
+            std::wstring written = english ? chunk.english : chunk.japanese;
+            if (i >= lowerFrom && chunk.isEnglish && chunk.capitalized && !written.empty() && written.front() >= L'A' &&
+                written.front() <= L'Z') {
+                written.front() = static_cast<wchar_t>(written.front() - L'A' + L'a');
+            }
+            text += written;
             if (!segments.empty() && segments.back().english == english) {
                 segments.back().text += text;
             } else {
@@ -81,11 +105,6 @@ std::vector<PreeditSegment> JapaneseComposer::Segments() const {
         for (const auto& chunk : settled_) {
             if (!chunk.marksOnly) englishLast = chunk.isEnglish;
         }
-        // Japanese next: converted, or typed and shown as kana (このfileを as
-        // it will be committed; while only a key or letters show, the space
-        // stays, so that they do not read as part of the word).
-        const bool kanaTyped = !IsConverted() && !units_.empty() && !TypedLetters();
-        const bool japaneseNext = (IsConverted() && !ChoseEnglish()) || kanaTyped;
         auto& last = segments.back().text;
         if (englishLast && Typing() && !japaneseNext && !last.empty() && last.back() < 0x3000) last.push_back(L' ');
     }
@@ -194,22 +213,17 @@ std::vector<std::wstring> JapaneseComposer::PhraseKeys() const {
 }
 
 std::wstring JapaneseComposer::Commit() {
-    markLeft_ = false;
     if (!chunkJudge_) return CommitChunk();
     // Enter commits what is shown, and converts nothing: Japanese typed
     // without Space stays kana, unless live conversion shows it converted;
     // English is taken as Space takes it (CommitChunk); a prediction picked
     // with Tab as it is.
     if (Typing() && !IsConverted() && !PredictionChosen()) {
+        // The live conversion as it shows.
         if (const auto live = MixLiveText()) {
-            // As shown (enterAsShown_): the live conversion as it shows.
-            if (enterAsShown_) {
-                committedAsShown_ = *live;
-                committedAsShownJapanese_ = true;
-                BuildPhrases(true);
-            } else {
-                Convert();
-            }
+            committedAsShown_ = *live;
+            committedAsShownJapanese_ = true;
+            BuildPhrases(true);
         }
     }
     std::wstring text;
@@ -238,48 +252,19 @@ std::wstring JapaneseComposer::Commit() {
 
 std::wstring JapaneseComposer::CommitChunk() {
     FlushAll();
-    // Live: Enter converts the whole text again as Space does (slips undone,
-    // the whole input read at once), unless a candidate was picked while
-    // typing; then only the keys that were pending are converted too.
-    if (Live() && preview_ && !LiveRefined()) {
-        const bool picked = std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& phrase) {
-            return phrase.selected != 0 || phrase.form || phrase.address;
-        });
-        // As shown (enterAsShown_): only the keys still pending are read too.
-        if (picked || enterAsShown_) {
-            UpdateLive();
-        } else {
-            ResetLive();
-            BuildPhrases(true);
-        }
-    }
+    // Live: Enter commits the conversion as it shows; only the keys still
+    // pending are read too.
+    if (Live() && preview_ && !LiveRefined()) UpdateLive();
     // A URL, address, path or mention is committed as typed on Enter too.
     if (Typing() && !IsConverted() && !HasAscii() && !chosenPrediction_ && IsAddressTyping(Keys(false))) {
         BuildPhrases(true);
     }
-    // Mixed typing: Enter before Space takes the chunk as Space would.
+    // Mixed typing: Enter before Space commits letters as they are shown,
+    // not put right.
     if (chunkJudge_ && Typing() && !IsConverted() && !HasAscii() && !chosenPrediction_) {
-        const std::wstring keys = Keys(false);
-        std::size_t word = keys.size();
-        while (word > 0 && std::wstring_view(L".,!?").find(keys[word - 1]) != std::wstring_view::npos) --word;
-        const auto chunk = JudgeChunk(std::wstring_view(keys).substr(0, word));
-        const bool capitals = TypedWithCapitals(std::wstring_view(keys).substr(0, word)).has_value();
-        // As shown (enterAsShown_): letters as they are shown, not put right.
-        if (enterAsShown_) {
-            if (const auto letters = LettersShown()) {
-                committedAsShown_ = *letters;
-                BuildPhrases(true);
-            }
-        } else if ((chunk.english || capitals) && word > 0) {
+        if (const auto letters = LettersShown()) {
+            committedAsShown_ = *letters;
             BuildPhrases(true);
-        }
-        // Not English, yet shown as letters (3abc: the b and c no kana
-        // took): committed as it shows.
-        if (!IsConverted() && !Live()) {
-            if (const auto letters = LettersShown()) {
-                committedAsShown_ = *letters;
-                BuildPhrases(true);
-            }
         }
     }
     if (chunkJudge_) {
@@ -376,58 +361,6 @@ std::wstring JapaneseComposer::CommitChunk() {
     ClearChunk();
     keep(text);
     return text;
-}
-
-std::wstring JapaneseComposer::CommitBeforeMark(wchar_t key) {
-    if (!IsConverted()) Convert();
-    std::wstring text = Commit();
-    if (text.empty() || IsComposing()) return text;
-    const wchar_t mark = text.back();
-    if (std::wstring_view(L"\x3001\x3002\xFF0C\xFF0E\xFF01\xFF1F").find(mark) == std::wstring_view::npos) return text;
-    // The mark typed again on its own, converted: it stays when it shows as
-    // it was committed.
-    Insert(key);
-    if (!IsConverted()) Convert();
-    if (!IsConverted() || phrases_.size() != 1 || PhraseText(phrases_.front()) != std::wstring(1, mark)) {
-        ClearChunk();
-        return text;
-    }
-    text.pop_back();
-    markLeft_ = true;
-    return text;
-}
-
-void JapaneseComposer::DropMark() noexcept {
-    if (!MarkLeft()) return;
-    ClearChunk();
-    markLeft_ = false;
-}
-
-bool JapaneseComposer::EndsAtPunctuation() const {
-    if (!commitAtPunctuation_ || !Typing() || !pending_.empty() || caret_ != units_.size() || units_.empty()) return false;
-    if (units_.back().ascii || IsAddressTyping(Keys(false))) return false;
-    const std::wstring reading = Reading();
-    if (reading.empty() || std::wstring_view(L"\x3001\x3002\xFF0C\xFF0E\xFF01\xFF1F").find(reading.back()) == std::wstring_view::npos) {
-        return false;
-    }
-    // After a digit or a letter the mark may be a decimal point or part of
-    // a name (1.5, v1.0, tetr.io): it waits.
-    if (reading.size() >= 2) {
-        const wchar_t before = reading[reading.size() - 2];
-        const bool letter = (before >= L'a' && before <= L'z') || (before >= L'A' && before <= L'Z') ||
-                            (before >= L'\xFF21' && before <= L'\xFF3A') || (before >= L'\xFF41' && before <= L'\xFF5A');
-        if (IsDigit(before) || letter) return false;
-    }
-    // Mix: English (hello,) goes on as a sentence; only Japanese ends here.
-    if (chunkJudge_) {
-        std::wstring keys = Keys(false);
-        while (!keys.empty() && std::wstring_view(L".,!?").find(keys.back()) != std::wstring_view::npos) keys.pop_back();
-        if (!keys.empty()) {
-            const auto judged = JudgeChunk(keys);
-            if (judged.english || judged.either || TypedWithCapitals(keys)) return false;
-        }
-    }
-    return true;
 }
 
 bool JapaneseComposer::CanCommitToFocus() const noexcept {

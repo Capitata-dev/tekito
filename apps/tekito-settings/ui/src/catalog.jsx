@@ -284,8 +284,6 @@ export function catalog(ctx) {
       ),
     },
     toggle("doubled", "slips", "english", "repeat", a.doubled, "doubledWordCheck", { modes: ["auto"], detail: true }),
-    toggle("recheck", "slips", "english", "undo", a.recheck, "recheckPreviousWord", { modes: ["auto"], detail: true }),
-    toggle("enterAsShown", "slips", "common", "keyboard_return", a.enterAsShown, "enterCommitsAsShown", { detail: true }),
 
     // 表記
     styled({
@@ -332,7 +330,6 @@ export function catalog(ctx) {
     }),
     styledToggle("spacing", "notation", "japanese", "format_letter_spacing", j.spacing, "japaneseEnglishSpacing", { detail: true }),
     styledToggle("kanjiVariants", "notation", "japanese", "ink_highlighter", j.kanjiVariants, "japaneseKanjiVariants", { detail: true }),
-    toggle("period", "notation", "english", "keyboard_return", a.period, "periodOnEnter", { modes: en }),
     toggle("doubleSpace", "notation", "english", "space_bar", a.doubleSpace, "doubleSpacePeriod", { modes: ["auto"], detail: true }),
     toggle("smart", "notation", "english", "format_quote", a.smart, "smartPunctuation", { modes: ["auto"], detail: true }),
 
@@ -420,7 +417,6 @@ export function catalog(ctx) {
     toggle("brackets", "keys", "typing", "data_object", g.brackets, "bracketPairs"),
     toggle("escStepsBack", "keys", "typing", "undo", j.escStepsBack, "escStepsBack", { modes: ja, detail: true }),
     toggle("shiftEnter", "keys", "typing", "keyboard_return", j.shiftEnter, "shiftEnterCommitsToFocus", { modes: ja, detail: true }),
-    toggle("punctuationCommit", "keys", "typing", "check", j.punctuationCommit, "commitAtPunctuation", { modes: ja, detail: true }),
     {
       id: "keyList", page: "keys", group: "typing", keys: [], title: t.keysRow,
       render: () => <LinkRow icon="keyboard_command_key" title={t.keysRow} onClick={() => ctx.showKeys("all")} />,

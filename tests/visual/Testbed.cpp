@@ -75,8 +75,6 @@ struct EnglishTyping {
     tekito::InputStateMachine state;
     // The word as typed.
     std::wstring rawText;
-    // The word Space last left as typed (TextService::keptWord_).
-    std::wstring keptWord;
     // The composition as shown after the committed text.
     std::wstring composition;
     bool composing{false};
@@ -159,7 +157,6 @@ void ApplyOverrides(Testbed& bed, std::wstring_view commandLine) {
     auto& settings = bed.settings;
     if (has(L"--smart-punctuation")) settings.smartPunctuation = true;
     if (has(L"--double-space-period")) settings.doubleSpacePeriod = true;
-    if (has(L"--period-on-enter")) settings.periodOnEnter = true;
     if (has(L"--no-next-words")) settings.nextWordPrediction = false;
     if (has(L"--no-doubled-words")) settings.doubledWordCheck = false;
     if (has(L"--spacing")) settings.japaneseEnglishSpacing = true;
@@ -228,7 +225,6 @@ std::wstring StatusLine(const Testbed& bed) {
         line += settings.doubleSpacePeriod ? L"  |  Space twice: period" : L"  |  Space twice: next";
         line += settings.nextWordPrediction ? L"  |  next words on" : L"  |  next words off";
         line += settings.doubledWordCheck ? L"  |  repeated words on" : L"  |  repeated words off";
-        if (settings.periodOnEnter) line += L"  |  period on Enter";
         if (!bed.en.engine) line += L"  |  English data not loaded";
         line += L"  |  Japanese (F11)  |  Ctrl+L clears";
         return line;
@@ -680,7 +676,7 @@ bool TranslateEnglishKey(const Testbed& bed, WPARAM key, wchar_t character, KeyI
         input.type = KeyInput::Type::Cancel;
         return true;
     case VK_RETURN:
-        if (!state.IsActive() && !bed.settings.periodOnEnter) return false;
+        if (!state.IsActive()) return false;
         input.type = KeyInput::Type::Enter;
         return true;
     default:
@@ -870,8 +866,6 @@ bool HandleEnglishKey(Testbed& bed, const KeyInput& input) {
     }
 
     case Type::Space: {
-        const bool firstSpace = state.State() == tekito::CompositionState::Composing;
-        const auto keptBefore = firstSpace ? std::exchange(en.keptWord, std::wstring{}) : std::wstring{};
         const auto rawBefore = en.rawText;
         const auto action = state.OnSpace();
         if (action.kind == ActionKind::CommitAndStartNext) {
@@ -884,19 +878,6 @@ bool HandleEnglishKey(Testbed& bed, const KeyInput& input) {
         if (action.kind != ActionKind::ReplaceComposition) return false;
         ReplaceComposition(bed, action.text);
         en.listShown = action.showCandidates;
-        // The word before looked at again, as TextService::RecheckPreviousWord.
-        if (firstSpace) {
-            std::wstring left = action.text;
-            while (!left.empty() && left.back() == L' ') left.pop_back();
-            if (left == rawBefore) en.keptWord = rawBefore;
-            const std::wstring ending = keptBefore + L" ";
-            if (bed.settings.recheckPreviousWord && !keptBefore.empty() && en.engine && bed.text.ends_with(ending)) {
-                const auto preceding = bed.text.substr(0, bed.text.size() - ending.size());
-                if (const auto meant = en.engine->Recheck(keptBefore, preceding, left)) {
-                    bed.text = preceding + *meant + L" ";
-                }
-            }
-        }
         return true;
     }
 
@@ -965,16 +946,8 @@ bool HandleEnglishKey(Testbed& bed, const KeyInput& input) {
     }
 
     case Type::Enter: {
-        if (!state.IsActive()) {
-            if (!bed.settings.periodOnEnter) return false;
-            const auto preceding = Preceding(bed);
-            if (!tekito::NeedsTerminalPeriod(preceding)) return false;
-            // The period goes in place of any spaces at the end of the line.
-            while (!bed.text.empty() && (bed.text.back() == L' ' || bed.text.back() == L'\t')) bed.text.pop_back();
-            bed.text.push_back(L'.');
-            return true;
-        }
-        const auto action = state.OnEnter(bed.settings.periodOnEnter);
+        if (!state.IsActive()) return false;
+        const auto action = state.OnEnter();
         if (action.kind != ActionKind::CommitBeforeNewline && action.kind != ActionKind::EndComposition) return false;
         ReplaceComposition(bed, action.text);
         EndComposition(bed);
@@ -1312,7 +1285,6 @@ int RunScript(Testbed& bed, const std::filesystem::path& script, const std::file
                 {L"correction", &tekito::userdata::UserSettings::correctionEnabled},
                 {L"completion", &tekito::userdata::UserSettings::completionEnabled},
                 {L"nextwords", &tekito::userdata::UserSettings::nextWordPrediction},
-                {L"period", &tekito::userdata::UserSettings::periodOnEnter},
                 {L"doublespace", &tekito::userdata::UserSettings::doubleSpacePeriod},
             };
             const auto found = std::find_if(std::begin(kSettings), std::end(kSettings),

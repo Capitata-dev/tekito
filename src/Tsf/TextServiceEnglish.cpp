@@ -38,7 +38,7 @@ bool TextService::TranslateEnglishKey(WPARAM wParam, KeyInput& input) {
         return true;
     }
     if (wParam == VK_RETURN) {
-        if (!state_.IsActive() && !userSettings_.periodOnEnter) return false;
+        if (!state_.IsActive()) return false;
         input.type = KeyInput::Type::Enter;
         return true;
     }
@@ -488,11 +488,6 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
 
     case KeyInput::Type::Space: {
         const auto rawBefore = rawText_;
-        // The word before this one, when Space left it as typed; only on
-        // this word's first Space.
-        const bool firstSpace = state_.State() == CompositionState::Composing;
-        const auto keptBefore = firstSpace ? std::exchange(keptWord_, std::wstring{}) : std::wstring{};
-        const auto typedBefore = firstSpace ? std::exchange(keptTyped_, std::wstring{}) : std::wstring{};
         const auto selectedBefore = state_.SelectedIndex();
         const auto candidateBefore = selectedBefore < state_.Candidates().size()
                                          ? state_.Candidates()[selectedBefore].text
@@ -530,15 +525,6 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
                 ShowCandidates(context, editCookie);
             } else {
                 candidateWindow_.Hide();
-            }
-            if (firstSpace) {
-                std::wstring left = action.text;
-                while (!left.empty() && left.back() == L' ') left.pop_back();
-                keptWord_ = left;
-                keptTyped_ = rawBefore;
-                if (userSettings_.recheckPreviousWord && !keptBefore.empty()) {
-                    RecheckPreviousWord(context, editCookie, keptBefore, typedBefore, left);
-                }
             }
         }
         return hr;
@@ -612,9 +598,6 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
 
     case KeyInput::Type::Punctuation: {
         const auto rawBefore = rawText_;
-        const bool firstMark = state_.State() == CompositionState::Composing;
-        const auto keptBefore = firstMark ? std::exchange(keptWord_, std::wstring{}) : std::wstring{};
-        const auto typedBefore = firstMark ? std::exchange(keptTyped_, std::wstring{}) : std::wstring{};
         const auto selectedBefore = state_.SelectedIndex();
         const auto candidateBefore = selectedBefore < state_.Candidates().size()
                                          ? state_.Candidates()[selectedBefore].text
@@ -632,22 +615,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         }
         HRESULT hr = ReplaceComposition(context, editCookie, action.text);
         if (FAILED(hr)) return hr;
-        std::wstring shown = action.text;
-        if (firstMark && userSettings_.recheckPreviousWord && candidateEngine_ && !action.text.empty()) {
-            const std::wstring left = action.text.substr(0, action.text.size() - 1);
-            const std::wstring mark = action.text.substr(action.text.size() - 1);
-            // The word before this one, as Space does, now this one is done.
-            if (!keptBefore.empty()) RecheckPreviousWord(context, editCookie, keptBefore, typedBefore, left);
-            // This word, kept as typed, when the mark ends the sentence: it
-            // has only the words before it to go by.
-            if (left == rawBefore && (mark == L"." || mark == L"!" || mark == L"?")) {
-                if (const auto meant = candidateEngine_->Recheck(left, CommitContext(context, editCookie), mark)) {
-                    shown = *meant + mark;
-                    hr = ReplaceComposition(context, editCookie, shown);
-                    if (FAILED(hr)) return hr;
-                }
-            }
-        }
+        const std::wstring& shown = action.text;
         hr = EndComposition(editCookie);
         if (FAILED(hr)) return hr;
         candidateWindow_.Hide();
@@ -687,21 +655,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
     }
 
     case KeyInput::Type::Enter: {
-        if (!state_.IsActive()) {
-            if (!userSettings_.periodOnEnter) return S_FALSE;
-            const auto preceding = ReadSelectionContext(context, editCookie);
-            if (!NeedsTerminalPeriod(preceding)) return S_FALSE;
-            std::size_t trailingWhitespace = 0;
-            while (trailingWhitespace < preceding.size()) {
-                const auto ch = preceding[preceding.size() - trailingWhitespace - 1];
-                if (ch != L' ' && ch != L'\t') break;
-                ++trailingWhitespace;
-            }
-            return trailingWhitespace == 0
-                       ? InsertAtSelection(context, editCookie, L".")
-                       : ReplaceTrailingWhitespaceAtSelection(context, editCookie,
-                                                              trailingWhitespace, L".");
-        }
+        if (!state_.IsActive()) return S_FALSE;
         const auto rawBefore = rawText_;
         const auto selectedBefore = state_.SelectedIndex();
         const auto candidateBefore = selectedBefore < state_.Candidates().size()
@@ -711,7 +665,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         if (selectedBefore < state_.Candidates().size()) {
             recordLearningDecision(rawBefore, state_.Candidates(), selectedBefore, explicitSelection);
         }
-        const auto action = state_.OnEnter(userSettings_.periodOnEnter, userSettings_.enterCommitsAsShown);
+        const auto action = state_.OnEnter();
         if (action.kind != ActionKind::CommitBeforeNewline &&
             action.kind != ActionKind::EndComposition) return S_FALSE;
         if (!candidateBefore.empty() && candidateBefore != rawBefore) {
@@ -741,47 +695,12 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
     return E_UNEXPECTED;
 }
 
-HRESULT TextService::PutEnglishPeriod(ITfContext* context, TfEditCookie editCookie) {
-    const auto preceding = ReadSelectionContext(context, editCookie);
-    japanese_.ForgetContext();
-    japanese_.SetSentenceStart(true);
-    if (!NeedsTerminalPeriod(preceding)) return S_OK;
-    // Mix leaves no space after the sentence; a space typed after it goes.
-    if (!preceding.ends_with(L' ')) return InsertAtSelection(context, editCookie, L".");
-    return ReplaceTrailingWhitespaceAtSelection(context, editCookie, 1, L".");
-}
-
 std::wstring TextService::CommitContext(ITfContext* context, TfEditCookie editCookie) const {
     if (!composition_) return ReadSelectionContext(context, editCookie);
     std::wstring preceding;
     std::wstring following;
     ReadCompositionContext(composition_, editCookie, preceding, following);
     return preceding;
-}
-
-void TextService::RecheckPreviousWord(ITfContext* context, TfEditCookie editCookie, const std::wstring& word,
-                                      const std::wstring& typed, const std::wstring& following) {
-    if (!candidateEngine_ || !composition_) return;
-    // The text before the composition ends with the word and its space.
-    const std::wstring before = CommitContext(context, editCookie);
-    const std::wstring ending = word + L" ";
-    if (!before.ends_with(ending)) return;
-    const std::wstring preceding = before.substr(0, before.size() - ending.size());
-    const auto meant = typed.empty() || typed == word ? candidateEngine_->Recheck(word, preceding, following)
-                                                      : candidateEngine_->Revise(typed, word, preceding, following);
-    if (!meant) return;
-    ComPtr<ITfRange> range;
-    ComPtr<ITfRange> previous;
-    if (FAILED(composition_->GetRange(range.Put())) || FAILED(range->Clone(previous.Put()))) return;
-    LONG moved = 0;
-    const LONG length = static_cast<LONG>(ending.size());
-    if (FAILED(previous->Collapse(editCookie, TF_ANCHOR_START)) ||
-        FAILED(previous->ShiftStart(editCookie, -length, &moved, nullptr)) || moved != -length ||
-        ReadRangeText(previous.Get(), editCookie) != ending) {
-        return;
-    }
-    const std::wstring text = *meant + L" ";
-    (void)previous->SetText(editCookie, 0, text.c_str(), static_cast<LONG>(text.size()));
 }
 
 void TextService::ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCookie, const std::wstring& shown,

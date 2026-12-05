@@ -54,18 +54,14 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
         else if (key == L"candidateRows") {
             settings_.candidateRows = tekito::userdata::UserSettings::ValidCandidateRows(integerValue);
         }
-        else if (key == L"periodOnEnter") settings_.periodOnEnter = value;
         else if (key == L"nextWordPrediction") settings_.nextWordPrediction = value;
         else if (key == L"doubledWordCheck") settings_.doubledWordCheck = value;
-        else if (key == L"recheckPreviousWord") settings_.recheckPreviousWord = value;
-        else if (key == L"enterCommitsAsShown") settings_.enterCommitsAsShown = value;
         else if (key == L"escStepsBack") settings_.escStepsBack = value;
         else if (key == L"showTypedKeys") settings_.showTypedKeys = value;
         else if (key == L"altSwitches") settings_.altSwitches = value;
         else if (key == L"convertFromEnd") settings_.convertFromEnd = value;
         else if (key == L"japaneseKanjiMarker") settings_.japaneseKanjiMarker = value;
         else if (key == L"shiftEnterCommitsToFocus") settings_.shiftEnterCommitsToFocus = value;
-        else if (key == L"commitAtPunctuation") settings_.commitAtPunctuation = value;
         else if (key == L"capitalizedCorrection") settings_.capitalizedCorrection = value;
         else if (key == L"doubleSpacePeriod") settings_.doubleSpacePeriod = value;
         else if (key == L"smartPunctuation") settings_.smartPunctuation = value;

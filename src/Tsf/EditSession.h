@@ -61,9 +61,6 @@ struct KeyInput {
         // English: `character` opens a bracket that comes with its closing
         // one (UserSettings::bracketPairs).
         BracketPair,
-        // Mix: Enter after an English sentence with the period on Enter on:
-        // the period goes in place of its space, and Enter goes on.
-        MixedEnterPeriod,
     } type;
     wchar_t character{0};
     japanese::KeyCommand japaneseKey;

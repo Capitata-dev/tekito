@@ -170,7 +170,6 @@ const en = {
     input: "Typing",
     kanaInput: { title: "Kana input", description: "Types the kana printed on the keys.", key: "Turn on or off with Alt + Katakana/Hiragana" },
     capsLock: { title: "Type kana while Caps Lock is on" },
-    punctuationCommit: { title: "Enter the text at 、 and 。", description: "Typing 、。！？ converts the text up to it and enters it." },
     shiftEnter: { title: "Shift + Enter enters up to the chosen part", description: "After converting, the parts up to the one chosen are entered; the rest stays to convert." },
     letterDelay: { title: "Time before kana", description: "The keys typed show as letters for a moment, then turn into kana." },
     kanjiDelay: { title: "Time before kanji", description: "Live conversion shows its kanji once typing stops for this long.", marker: "Mark in light grey what will become kanji" },
@@ -249,7 +248,7 @@ const en = {
     marker: { title: "Marker on the sentence before Enter", description: "Marks the sentence not yet entered in orange." },
     englishUnderline: { title: "Underline English", description: "Underlines what is taken as English in blue." },
     spaceless: { title: "Spaces in English typed without them", description: "e.g. seeyouonmonday → See you on Monday" },
-    shared: { title: "Other settings", description: "Kanji, numbers, notation and the romaji table follow Japanese mode; spelling and the period on Enter follow Auto." },
+    shared: { title: "Other settings", description: "Kanji, numbers, notation and the romaji table follow Japanese mode; spelling follows Auto." },
   },
 
   auto: {
@@ -261,14 +260,11 @@ const en = {
     next: { title: "Next words", description: "Predicts the word that follows (e.g. I want t → to)." },
     casual: { title: "Casual expressions", description: "How many words like gonna and lol are offered.", stops: ["None", "Common", "Standard", "Broad", "All"] },
     doubled: { title: "Fix repeated words", description: "e.g. the the → the" },
-    recheck: { title: "Fix the word before too", description: "Fixes a typo in the previous word when the next one is typed (e.g. have to urn → run)." },
-    enterAsShown: { title: "Enter keeps the text as shown", description: "Enter enters the text just as it is shown, without fixing typos or converting it again." },
     spaceless: { title: "Spaces in English typed without them", description: "e.g. seeyouonmonday → See you on Monday" },
     spacelessAlways: { title: "Always add the spaces", description: "Adds them even when the words are less common. Otherwise they are suggested." },
     capitalized: { title: "Fix words typed with a capital", description: "Also fixes words that start with a capital mid-sentence (e.g. Cjicago → Chicago). Off keeps them as typed, as they may be names." },
     phonetic: { title: "English from Japanese readings", description: "e.g. konpyuta → computer" },
     punctuation: "Punctuation",
-    period: { title: "Period on Enter", description: "Ends the sentence with a period on a new line (e.g. Thanks → Thanks.)." },
     doubleSpace: { title: "Period with two spaces", description: "Pressing Space twice types a period and a space." },
     smart: { title: "Curly quotes and dashes", description: "e.g. \"\" → “”, -- → —" },
     keys: {
@@ -595,7 +591,6 @@ const ja = {
     input: "入力",
     kanaInput: { title: "かな入力", description: "キーに印字されたかなを入力できます", key: "Alt + カタカナひらがな でオン／オフ" },
     capsLock: { title: "Caps Lock がオンでもかなを入力" },
-    punctuationCommit: { title: "句読点で確定", description: "、。！？ を入力すると、そこまでが変換されて確定されます" },
     shiftEnter: { title: "Shift + Enter で選んでいる文節まで確定", description: "変換中に、選んでいる文節までが確定され、残りは変換したまま続けられます" },
     letterDelay: { title: "かなになるまでの時間", description: "打ったキーが少しの間英字で表示されてから、かなになります" },
     kanjiDelay: { title: "漢字になるまでの時間", description: "ライブ変換で、打つのを止めてからこの時間が経つと漢字で表示されます", marker: "漢字になる部分を薄いグレーで示す" },
@@ -674,7 +669,7 @@ const ja = {
     marker: { title: "確定前の文にマーカー", description: "Enter で確定するまでの文が、オレンジのマーカーで表示されます" },
     englishUnderline: { title: "英語に下線", description: "英語として扱われた部分に、青い下線が表示されます" },
     spaceless: { title: "空白なしの英文に空白を入れる", description: "例：seeyouonmonday → See you on Monday" },
-    shared: { title: "そのほかの設定", description: "漢字・数字・表記・ローマ字表は日本語モード、つづりと Enter のピリオドは Auto の設定が適用されます" },
+    shared: { title: "そのほかの設定", description: "漢字・数字・表記・ローマ字表は日本語モード、つづりは Auto の設定が適用されます" },
   },
 
   auto: {
@@ -686,14 +681,11 @@ const ja = {
     next: { title: "次の単語の候補", description: "前の語句に続く単語が候補に表示されます（例：I want t → to）" },
     casual: { title: "口語表現の候補", description: "gonna、lol などを候補に表示する範囲", stops: ["表示しない", "一般的", "標準", "広め", "すべて"] },
     doubled: { title: "同じ単語の連続を修正", description: "例：the the → the" },
-    recheck: { title: "前の単語も修正", description: "次の単語を入力したときに、前の単語の入力ミスが修正されます（例：have to urn → run）" },
-    enterAsShown: { title: "Enter は表示どおりに確定", description: "Enter を押すと、入力ミスの修正や変換の見直しをせず、表示されているとおりに確定されます" },
     spaceless: { title: "空白なしの英文に空白を入れる", description: "例：seeyouonmonday → See you on Monday" },
     spacelessAlways: { title: "いつも空白を入れる", description: "あまり使わない単語でも空白が挿入されます。オフのときは候補に表示されます" },
     capitalized: { title: "大文字で始まる単語も修正", description: "文の途中で大文字から始まる単語の入力ミスも修正されます（例：Cjicago → Chicago）。オフにすると、名前の可能性があるため入力どおりになります" },
     phonetic: { title: "日本語の読みから英単語", description: "例：konpyuta → computer" },
     punctuation: "句読点",
-    period: { title: "Enter で文末にピリオド", description: "改行時、文末にピリオドが入力されます（例：Thanks → Thanks.）" },
     doubleSpace: { title: "Space 2回でピリオド", description: "Space を続けて2回押すと、ピリオドとスペースが入力されます" },
     smart: { title: "引用符とダッシュを変換", description: "例：\"\" → “”、-- → —" },
     keys: {

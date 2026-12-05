@@ -11,7 +11,7 @@ namespace tekito::tsf {
 bool TextService::LetsKeyThrough(const KeyInput& input) const noexcept {
     // In Japanese, Enter only commits the text, as in Microsoft IME.
     if (TypesJapanese(mode_)) {
-        return input.type == KeyInput::Type::EndComposition || input.type == KeyInput::Type::MixedEnterPeriod;
+        return input.type == KeyInput::Type::EndComposition;
     }
     return input.type == KeyInput::Type::EndComposition ||
            (input.type == KeyInput::Type::Enter && !state_.IsCandidateNavigationActive());

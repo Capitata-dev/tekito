@@ -266,7 +266,6 @@ private:
     // The text before the composition, or before the caret without one.
     std::wstring CommitContext(ITfContext* context, TfEditCookie editCookie) const;
     // Mix: the period on Enter after an English sentence.
-    HRESULT PutEnglishPeriod(ITfContext* context, TfEditCookie editCookie);
     // Ctrl+Backspace right after a Japanese commit: the text back in the composition.
     HRESULT UndoJapaneseCommit(ITfContext* context, TfEditCookie editCookie);
     // Henkan with nothing typed: the selection (or the text just committed) converted again.
@@ -311,22 +310,12 @@ private:
     DWORD activateFlags_{0};
 
     std::wstring rawText_;
-    // English: the word Space last left, as written and as typed (the same
-    // when kept as typed), to look at again once the next word is typed
-    // (UserSettings::recheckPreviousWord).
-    std::wstring keptWord_;
-    std::wstring keptTyped_;
     // English: a word a period or colon put right, with the mark, as shown
     // and as typed (haruka. for hanuka.): a letter or digit typed right
     // after it makes it part of an address or a name (haruka.sato@), and it
     // goes back as typed.
     std::wstring markFixShown_;
     std::wstring markFixTyped_;
-    // Puts the word before the composition (`word`, typed as `typed`) right
-    // when the word after it (`following`) shows it was a slip, or another
-    // fix than the one Space made.
-    void RecheckPreviousWord(ITfContext* context, TfEditCookie editCookie, const std::wstring& word,
-                             const std::wstring& typed, const std::wstring& following);
     CapitalizationOrigin capitalizationOrigin_{CapitalizationOrigin::Unknown};
     bool sentenceStart_{false};
     // What the composition shows now, and the end of what was typed here

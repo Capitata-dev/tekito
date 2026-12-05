@@ -56,8 +56,6 @@ export const settingTags = {
   spelling: [...EM, "slips", "notation"],
   spaceless: [...EM, "slips"],
   doubled: [E, "slips"],
-  recheck: [E, "slips"],
-  enterAsShown: [...ALL, "slips", "convert", "keys"],
   // 表記
   punctuation: [...JM, "notation"],
   numbers: [...JM, "notation"],
@@ -65,7 +63,6 @@ export const settingTags = {
   kanji: [...JM, "notation", "convert"],
   spacing: [...JM, "notation"],
   kanjiVariants: [...JM, "notation", "list"],
-  period: [...EM, "notation", "keys"],
   doubleSpace: [E, "notation", "keys"],
   smart: [E, "notation"],
   // 候補一覧
@@ -94,7 +91,6 @@ export const settingTags = {
   brackets: [...ALL, "keys"],
   escStepsBack: [...JM, "keys", "convert"],
   shiftEnter: [...JM, "keys", "convert"],
-  punctuationCommit: [...JM, "keys", "convert"],
   keyList: [...ALL, "keys"],
   // Pages Home finds besides the settings.
   japaneseWords: [...JM, "dictionary"],

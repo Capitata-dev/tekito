@@ -455,16 +455,10 @@ bool SqliteUserDictionaryRepository::LoadSettings(UserSettings& settings) const 
             loaded.altLeftMode = std::clamp(value, 0, 4);
         } else if (std::strcmp(key, "alt_right_mode") == 0) {
             loaded.altRightMode = std::clamp(value, 0, 4);
-        } else if (std::strcmp(key, "period_on_enter") == 0) {
-            loaded.periodOnEnter = value != 0;
         } else if (std::strcmp(key, "next_word_prediction") == 0) {
             loaded.nextWordPrediction = value != 0;
         } else if (std::strcmp(key, "doubled_word_check") == 0) {
             loaded.doubledWordCheck = value != 0;
-        } else if (std::strcmp(key, "recheck_previous_word") == 0) {
-            loaded.recheckPreviousWord = value != 0;
-        } else if (std::strcmp(key, "enter_commits_as_shown") == 0) {
-            loaded.enterCommitsAsShown = value != 0;
         } else if (std::strcmp(key, "esc_steps_back") == 0) {
             loaded.escStepsBack = value != 0;
         } else if (std::strcmp(key, "show_typed_keys") == 0) {
@@ -481,8 +475,6 @@ bool SqliteUserDictionaryRepository::LoadSettings(UserSettings& settings) const 
             loaded.japaneseKanjiMarker = value != 0;
         } else if (std::strcmp(key, "shift_enter_commits_to_focus") == 0) {
             loaded.shiftEnterCommitsToFocus = value != 0;
-        } else if (std::strcmp(key, "commit_at_punctuation") == 0) {
-            loaded.commitAtPunctuation = value != 0;
         } else if (std::strcmp(key, "capitalized_correction") == 0) {
             loaded.capitalizedCorrection = value != 0;
         } else if (std::strcmp(key, "double_space_period") == 0) {
@@ -689,11 +681,8 @@ bool SqliteUserDictionaryRepository::SaveSettings(const UserSettings& settings) 
     saveValue("toggle_key", std::clamp(settings.toggleKey, 0, 3));
     saveValue("alt_left_mode", std::clamp(settings.altLeftMode, 0, 4));
     saveValue("alt_right_mode", std::clamp(settings.altRightMode, 0, 4));
-    saveValue("period_on_enter", settings.periodOnEnter ? 1 : 0);
     saveValue("next_word_prediction", settings.nextWordPrediction ? 1 : 0);
     saveValue("doubled_word_check", settings.doubledWordCheck ? 1 : 0);
-    saveValue("recheck_previous_word", settings.recheckPreviousWord ? 1 : 0);
-    saveValue("enter_commits_as_shown", settings.enterCommitsAsShown ? 1 : 0);
     saveValue("esc_steps_back", settings.escStepsBack ? 1 : 0);
     saveValue("show_typed_keys", settings.showTypedKeys ? 1 : 0);
     saveValue("alt_switches", settings.altSwitches ? 1 : 0);
@@ -702,7 +691,6 @@ bool SqliteUserDictionaryRepository::SaveSettings(const UserSettings& settings) 
     saveValue("japanese_kanji_delay", std::clamp(settings.japaneseKanjiDelay, 0, 3000));
     saveValue("japanese_kanji_marker", settings.japaneseKanjiMarker ? 1 : 0);
     saveValue("shift_enter_commits_to_focus", settings.shiftEnterCommitsToFocus ? 1 : 0);
-    saveValue("commit_at_punctuation", settings.commitAtPunctuation ? 1 : 0);
     saveValue("capitalized_correction", settings.capitalizedCorrection ? 1 : 0);
     saveValue("double_space_period", settings.doubleSpacePeriod ? 1 : 0);
     saveValue("smart_punctuation", settings.smartPunctuation ? 1 : 0);
