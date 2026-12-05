@@ -770,15 +770,17 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     Require(list.pageStart == 2 && list.columnRows == 2 && list.count == std::min<std::size_t>(6, size - 2) &&
                 list.rows[2].number == 0 && list.rows[0].number == 1,
             "the columns unnumbered, the first page numbered");
-    Require(hit(press(Key::Right)) && composer.FocusedSelection() == 4, "Right goes a column across");
-    Require(hit(press(Key::Left)) && composer.FocusedSelection() == 2, "Left a column back");
-    Require(hit(press(Key::Left)) && composer.FocusedSelection() == 0, "and from the first column, the first page");
-    Require(hit(press(Key::Left)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == 0,
-            "Left on the first page stays in the list");
-    Require(hit(press(Key::Down)) && hit(press(Key::Right)) && composer.IsCandidateListOpen() &&
-                composer.FocusedSelection() == 3,
-            "Right from the first page: the first column, the same row");
-    Require(hit(press(Key::Left)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "and back");
+    // Left and Right are the phrases' even with the list open (Shift
+    // resizes); the columns are Tab's and PageDown's.
+    const auto actionOf = [&](const KeyPress& key) {
+        const auto command = tekito::japanese::TranslateKey(composer, key, options);
+        return command ? command->action : tekito::japanese::KeyCommand::Action::Nothing;
+    };
+    using Action = tekito::japanese::KeyCommand::Action;
+    Require(actionOf(press(Key::Right)) == Action::MoveFocus && actionOf(press(Key::Left)) == Action::MoveFocus &&
+                actionOf(press(Key::Right, true)) == Action::Resize,
+            "with the list open, Left and Right move between the phrases and Shift resizes");
+    Require(hit(press(Key::Up)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "Up back to the top");
     KeyPress digit;
     digit.key = Key::Character;
     digit.character = L'2';
@@ -795,8 +797,8 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     // The ends of the list go round, as Space does, and the text stays.
     Require(hit(press(Key::End)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == size - 1,
             "End: the last candidate");
-    Require(hit(press(Key::Right)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == 0,
-            "Right with no column on the right: round to the first page, not down the column");
+    Require(hit(press(Key::Tab)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == 0,
+            "Tab from the last candidate: round to the first");
     Require(hit(press(Key::Home)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == 0,
             "Home: the first candidate");
     const auto lastPage = tekito::japanese::ListPageOf(size - 1, size, options.pageSize);
