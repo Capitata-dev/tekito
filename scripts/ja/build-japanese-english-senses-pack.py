@@ -1,7 +1,7 @@
 """Builds the japanese-english-senses data pack: the everyday English words
 each Japanese word is glossed with (直す: repair, fix, correct; 治す: cure,
 heal), from JMdict, for reading Japanese candidates through English with
-the english-pairs pack (src/Core/Japanese/EnglishTies.cpp). JMdict glosses
+the english-pairs pack (src/Japanese/Conversion/EnglishTies.cpp). JMdict glosses
 put the common senses first and in plain words, as WordNet's synonym sets
 do not (it has no "fix" for 直す).
 

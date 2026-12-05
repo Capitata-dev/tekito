@@ -1,26 +1,26 @@
-#include "Core/DataPacks.h"
-#include "Core/Japanese/Notation.h"
-#include "Core/Japanese/JapaneseComposer.h"
-#include "Core/Japanese/JapaneseConverter.h"
-#include "Core/Japanese/JapaneseKeys.h"
-#include "Core/Japanese/JapaneseDictionary.h"
-#include "Core/Japanese/JapaneseLearning.h"
-#include "Core/Japanese/JapaneseUserDictionary.h"
-#include "Core/Japanese/KeyConverter.h"
-#include "Core/Japanese/LanguageModel.h"
-#include "Core/Japanese/Loanwords.h"
-#include "Core/Japanese/AiJudge.h"
-#include "Core/Japanese/ChunkJudge.h"
-#include "Core/RankingData.h"
-#include "Core/Japanese/KanaText.h"
-#include "Core/Japanese/KanjiSets.h"
-#include "Core/Japanese/Meanings.h"
-#include "Core/Japanese/PostalCodes.h"
-#include "Core/Japanese/RomajiTable.h"
-#include "Core/Japanese/SentenceReranker.h"
-#include "Core/Japanese/KanaSlips.h"
-#include "Core/Japanese/SortedTsv.h"
-#include "Core/SpecialConversions.h"
+#include "Foundation/DataPacks.h"
+#include "Japanese/Text/Notation.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Composition/JapaneseKeys.h"
+#include "Japanese/Dictionary/JapaneseDictionary.h"
+#include "Japanese/Learning/JapaneseLearning.h"
+#include "Japanese/Dictionary/JapaneseUserDictionary.h"
+#include "Japanese/Slips/KeyConverter.h"
+#include "Japanese/Conversion/LanguageModel.h"
+#include "Japanese/Dictionary/Loanwords.h"
+#include "Ai/AiJudge.h"
+#include "Attribution/ChunkJudge.h"
+#include "English/RankingData.h"
+#include "Japanese/Text/KanaText.h"
+#include "Japanese/Text/KanjiSets.h"
+#include "Japanese/Dictionary/Meanings.h"
+#include "Japanese/Dictionary/PostalCodes.h"
+#include "Japanese/Romaji/RomajiTable.h"
+#include "Japanese/Conversion/SentenceReranker.h"
+#include "Japanese/Slips/KanaSlips.h"
+#include "Foundation/SortedTsv.h"
+#include "Special/SpecialConversions.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,12 +34,12 @@
 #include <string>
 #include <string_view>
 
-#include "Core/ConversionEngine.h"
-#include "Core/EnglishSpelling.h"
-#include "Core/ExternalRankingProviders.h"
-#include "Core/Japanese/WrittenForms.h"
-#include "Core/Japanese/UnusualReadings.h"
-#include "Core/Utf8.h"
+#include "English/ConversionEngine.h"
+#include "English/EnglishSpelling.h"
+#include "English/ExternalRankingProviders.h"
+#include "Japanese/Text/WrittenForms.h"
+#include "Japanese/Dictionary/UnusualReadings.h"
+#include "Foundation/Utf8.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -2764,7 +2764,7 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
     std::size_t rows = 0;
     for (std::string line; std::getline(expected, line); ++rows) {
         const std::size_t tab = line.find('\t'), second = line.find('\t', tab + 1);
-        const std::wstring text = tekito::japanese::FromUtf8(std::string_view(line).substr(0, tab));
+        const std::wstring text = tekito::FromUtf8(std::string_view(line).substr(0, tab));
         std::vector<std::uint32_t> ids;
         std::istringstream pieces(line.substr(tab + 1, second - tab - 1));
         for (std::uint32_t id = 0; pieces >> id;) ids.push_back(id);
@@ -2849,7 +2849,7 @@ void TestKanaSlips(const RomajiTable& table, const MiniPack& pack) {
     for (std::string line; std::getline(expected, line); ++rows) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const std::size_t tab = line.find('\t'), second = line.find('\t', tab + 1);
-        const std::wstring kana = tekito::japanese::FromUtf8(std::string_view(line).substr(0, tab));
+        const std::wstring kana = tekito::FromUtf8(std::string_view(line).substr(0, tab));
         const double ngram = std::stod(line.substr(tab + 1, second - tab - 1));
         const double neural = std::stod(line.substr(second + 1));
         Require(std::abs(slips.NgramLogProbability(kana) - ngram) < 0.01, ("n-gram ln p of " + Utf8(kana)).c_str());

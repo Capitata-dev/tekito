@@ -10,7 +10,7 @@ probability over the whole lattice (a CRF).
 
   prepare  lattices (tekito_ja_eval --dump-lattices) into one file of arrays
   train    train, checking on the lines kept apart
-  export   a trained model for the C++ EdgeScorer (Core/Japanese/EdgeScorer)
+  export   a trained model for the C++ EdgeScorer (src/Japanese/Conversion/EdgeScorer)
 
   python train-japanese-edges.py prepare --lattices <dir> --contexts <id, text tsv> --out <data.pt>
   python train-japanese-edges.py train --data <data.pt> --matrix <japanese-core/connection.bin>

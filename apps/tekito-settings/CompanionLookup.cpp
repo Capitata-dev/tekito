@@ -1,8 +1,8 @@
 #include "apps/tekito-settings/CompanionLookup.h"
 
-#include "Core/Japanese/JapaneseConverter.h"
-#include "Core/Japanese/JapaneseData.h"
-#include "Core/Japanese/Meanings.h"
+#include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Dictionary/Meanings.h"
 
 #include <algorithm>
 #include <cwctype>

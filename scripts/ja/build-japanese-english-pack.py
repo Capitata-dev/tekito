@@ -55,7 +55,7 @@ VOWELS = {
 
 
 def loanword_key(kana: str) -> str:
-    """LoanwordKey in src/Core/Japanese/Loanwords.cpp, with ・ dropped."""
+    """LoanwordKey in src/Japanese/Dictionary/Loanwords.cpp, with ・ dropped."""
     text = "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in kana.replace("・", ""))
     for spelled, sound in (("てぃ", "ち"), ("でぃ", "じ"), ("ぢ", "じ"), ("づ", "ず"), ("ゔ", "ぶ")):
         text = text.replace(spelled, sound)

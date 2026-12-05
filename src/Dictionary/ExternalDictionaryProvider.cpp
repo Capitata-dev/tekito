@@ -1,6 +1,6 @@
 #include "Dictionary/ExternalDictionaryProvider.h"
 
-#include "Core/DataPacks.h"
+#include "Foundation/DataPacks.h"
 
 #include <algorithm>
 #include <cctype>

@@ -480,7 +480,7 @@ Every entry is a suggestion only; TEKITO never replaces a word with one.
 
 
 # Hiragana by the vowel they end in, for the long-vowel mark (as in
-# src/Core/Japanese/Loanwords.cpp).
+# src/Japanese/Dictionary/Loanwords.cpp).
 KANA_BY_VOWEL = {
     "あ": "あかさたなはまやらわがざだばぱぁゃゎ",
     "い": "いきしちにひみりぎじぢびぴぃ",
@@ -491,7 +491,7 @@ KANA_BY_VOWEL = {
 
 
 def loanword_key(kana: str) -> str:
-    """LoanwordKey in src/Core/Japanese/Loanwords.cpp: how katakana sounds,
+    """LoanwordKey in src/Japanese/Dictionary/Loanwords.cpp: how katakana sounds,
     loosely, so ミーティング and the romaji "miitingu" meet."""
     text = "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in kana)
     for spelled, sound in (("てぃ", "ち"), ("でぃ", "じ"), ("ぢ", "じ"), ("づ", "ず"), ("ゔ", "ぶ")):

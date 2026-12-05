@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/UserDictionary.h"
+#include "English/UserDictionary.h"
 
 #include <filesystem>
 

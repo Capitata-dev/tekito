@@ -12,17 +12,17 @@
 //
 // The composer is set up as the text service sets it up: the installed
 // Japanese data and the default settings.
-#include "Core/Japanese/JapaneseComposer.h"
-#include "Core/Japanese/JapaneseData.h"
-#include "Core/Japanese/JapaneseKeys.h"
-#include "Core/Japanese/JapaneseLearning.h"
-#include "Core/Japanese/KanaText.h"
-#include "Core/Japanese/LanguageModel.h"
-#include "Core/Japanese/SentenceReranker.h"
-#include "Core/ConversionEngine.h"
-#include "Core/EnglishSpelling.h"
-#include "Core/DataPacks.h"
-#include "Core/Japanese/Meanings.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Composition/JapaneseKeys.h"
+#include "Japanese/Learning/JapaneseLearning.h"
+#include "Japanese/Text/KanaText.h"
+#include "Japanese/Conversion/LanguageModel.h"
+#include "Japanese/Conversion/SentenceReranker.h"
+#include "English/ConversionEngine.h"
+#include "English/EnglishSpelling.h"
+#include "Foundation/DataPacks.h"
+#include "Japanese/Dictionary/Meanings.h"
 #include "UserData/JapaneseSettings.h"
 #include "UserData/UserSettings.h"
 

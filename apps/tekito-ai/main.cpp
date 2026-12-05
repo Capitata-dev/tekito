@@ -13,8 +13,8 @@
 //   TekitoAI.exe --convert <model> <device> <file>
 //                       for each line "reading<TAB>sentence...": the model's
 //                       scores and writings, and how long they took
-#include "Core/DataPacks.h"
-#include "Core/Japanese/AiJudge.h"
+#include "Foundation/DataPacks.h"
+#include "Ai/AiJudge.h"
 
 #include "ByteBpe.h"
 

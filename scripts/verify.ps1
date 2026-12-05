@@ -95,7 +95,7 @@ Assert-Absent "no keyboard hooks or synthesized input" `
 # Typing is processed offline; nothing in the input path talks to a network.
 Assert-Absent "no network access in the input method or its data" `
     "WinHttp|WinINet|InternetOpen|URLDownloadToFile|curl_easy|HttpClient" `
-    @("src\Core", "src\Tsf", "src\UserData", "src\Dictionary")
+    @("src")
 
 # Diagnostics may name events and timings, never what the user typed.
 Assert-Absent "no typed text in trace output" `
@@ -104,7 +104,61 @@ Assert-Absent "no typed text in trace output" `
 
 # Vocabulary lives in Data Packs, not in if-statements.
 Assert-Absent "no word-specific special cases in the engine" `
-    '(lower|rawText|word)\s*==\s*L?"' @("src\Core")
+    '(lower|rawText|word)\s*==\s*L?"' `
+    @("src\Foundation", "src\English", "src\Japanese", "src\Special", "src\Ai", "src\Attribution", "src\Modes")
+
+# Each module under src (a directory whose CMakeLists.txt makes it a
+# library) includes only its own headers and those of the modules it
+# stands on, as its DEPENDS name them, directly or through them: a fix is
+# read in one module, and nothing reaches up.
+function Assert-ModuleBoundaries {
+    $src = Join-Path $repoRoot "src"
+    $dirOf = @{}
+    $below = @{}
+    foreach ($list in Get-ChildItem $src -Recurse -File -Filter CMakeLists.txt) {
+        $dir = [IO.Path]::GetRelativePath($src, $list.DirectoryName).Replace('\', '/')
+        $text = Get-Content $list.FullName -Raw
+        foreach ($match in [regex]::Matches($text, '(?:tekito_module|add_library)\(\s*([\w.]+)\b([^()]*)\)')) {
+            $name = $match.Groups[1].Value
+            if ($match.Groups[2].Value -notmatch 'INTERFACE') { $dirOf[$name] = $dir }
+            $depends = [regex]::Match($match.Groups[2].Value, 'DEPENDS ([\w ]+)')
+            $below[$name] = @(if ($depends.Success) { $depends.Groups[1].Value.Trim() -split '\s+' })
+        }
+        foreach ($match in [regex]::Matches($text, 'target_link_libraries\(([\w.]+) (?:PRIVATE|PUBLIC|INTERFACE)\s+([^)]*)\)')) {
+            $name = $match.Groups[1].Value
+            $below[$name] = @($below[$name] | Where-Object { $_ }) + @($match.Groups[2].Value.Trim() -split '\s+')
+        }
+    }
+    $moduleOfDir = @{}
+    # A directory may hold more than one library (UserData's SQLite).
+    foreach ($name in $dirOf.Keys) { $moduleOfDir[$dirOf[$name]] = @($moduleOfDir[$dirOf[$name]] | Where-Object { $_ }) + $name }
+    $broken = foreach ($dir in $moduleOfDir.Keys) {
+        # This module and every module under it.
+        $seen = [Collections.Generic.HashSet[string]]::new()
+        $todo = [Collections.Generic.Stack[string]]::new()
+        foreach ($name in $moduleOfDir[$dir]) { $todo.Push($name) }
+        while ($todo.Count) {
+            $name = $todo.Pop()
+            if (-not $seen.Add($name)) { continue }
+            foreach ($next in $below[$name]) { if ($below.ContainsKey($next)) { $todo.Push($next) } }
+        }
+        $allowed = @($seen | Where-Object { $dirOf.ContainsKey($_) } | ForEach-Object { $dirOf[$_] })
+        foreach ($file in Get-ChildItem (Join-Path $src $dir) -File | Where-Object { $_.Extension -in ".cpp", ".h" }) {
+            foreach ($include in Select-String -Path $file.FullName -Pattern '^#include "(.+)/[^/"]+\.h"') {
+                $target = $include.Matches[0].Groups[1].Value
+                if ($moduleOfDir.ContainsKey($target) -and $allowed -notcontains $target) {
+                    "  $($file.FullName):$($include.LineNumber): includes $target"
+                }
+            }
+        }
+    }
+    if ($broken) {
+        $broken | ForEach-Object { Write-Host $_ }
+        throw "Rule broken: modules include only the modules they stand on"
+    }
+    Write-Host "ok  modules include only the modules they stand on"
+}
+Assert-ModuleBoundaries
 
 # Fails when any file under $Paths (of the kinds in $Include) contains
 # $Pattern; for text that is not code.

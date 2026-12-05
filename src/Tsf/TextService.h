@@ -1,9 +1,9 @@
 #pragma once
 
-#include "Core/ConversionEngine.h"
-#include "Core/EnglishSpelling.h"
-#include "Core/InputStateMachine.h"
-#include "Core/UserLearning.h"
+#include "English/ConversionEngine.h"
+#include "English/EnglishSpelling.h"
+#include "Modes/Auto/InputStateMachine.h"
+#include "English/UserLearning.h"
 #include "Tsf/CandidateListElement.h"
 #include "Tsf/CandidateWindow.h"
 #include "Tsf/CatSounds.h"

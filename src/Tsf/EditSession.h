@@ -1,7 +1,7 @@
 #pragma once
 
-#include "Core/InputStateMachine.h"
-#include "Core/Japanese/JapaneseKeys.h"
+#include "Modes/Auto/InputStateMachine.h"
+#include "Japanese/Composition/JapaneseKeys.h"
 
 #include <msctf.h>
 #include <windows.h>

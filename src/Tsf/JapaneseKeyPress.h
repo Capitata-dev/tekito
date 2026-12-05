@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/Japanese/JapaneseKeys.h"
+#include "Japanese/Composition/JapaneseKeys.h"
 
 #include <windows.h>
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/InputMode.h"
+#include "Foundation/InputMode.h"
 
 #include <ctfutb.h>
 #include <windows.h>

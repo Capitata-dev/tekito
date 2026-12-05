@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/Japanese/JapaneseUserDictionary.h"
+#include "Japanese/Dictionary/JapaneseUserDictionary.h"
 
 #include <cstddef>
 #include <filesystem>

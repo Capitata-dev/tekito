@@ -273,8 +273,12 @@ making a release.
 
 | Path | Contents |
 | --- | --- |
-| `src/Core` | English candidates, ranking and the typing state machine. No Windows code. |
-| `src/Core/Japanese` | Romaji, kana-kanji conversion, slips, predictions and meanings. No Windows code. |
+| `src/Foundation` | UTF-8, Data Pack lookup, data files and keyboard geometry. |
+| `src/English` | English candidates, spelling, typos and ranking. |
+| `src/Japanese` | Japanese text, romaji, dictionaries, conversion, slips, learning and composition. |
+| `src/Special` | Dates, numbers, symbols and sums, for both languages. |
+| `src/Attribution` | Mix: whether each chunk is Japanese or English. |
+| `src/Ai`, `src/Modes` | The optional AI judge; the English Auto state machine. |
 | `src/Tsf` | The TSF text service, the candidate window and the taskbar menu. |
 | `src/UserData` | Settings, the user dictionary and learning, in SQLite. |
 | `apps/tekito-settings` | The Settings window: a Win32 host and a React page in WebView2. |

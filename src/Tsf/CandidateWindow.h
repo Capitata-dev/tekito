@@ -1,7 +1,7 @@
 #pragma once
 
-#include "Core/Candidate.h"
-#include "Core/InputMode.h"
+#include "English/Candidate.h"
+#include "Foundation/InputMode.h"
 
 #include <windows.h>
 #include <cstddef>

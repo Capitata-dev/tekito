@@ -4,7 +4,7 @@
 // TextService*.cpp files); private to them.
 
 #include "Tsf/TextService.h"
-#include "Core/Japanese/JapaneseData.h"
+#include "Japanese/Composition/JapaneseData.h"
 #include "Tsf/ComPtr.h"
 #include "Tsf/Compartments.h"
 #include "Tsf/DisplayAttributes.h"

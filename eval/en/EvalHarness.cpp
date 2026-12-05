@@ -1,13 +1,13 @@
 // Offline accuracy/safety/latency evaluation against the real CandidateEngine.
 // Reads the flat TSV produced by scripts/en/prepare-eval-corpus.py; does not modify
 // runtime candidate generation or ranking.
-#include "Core/AutoApplyPolicy.h"
-#include "Core/ConversionEngine.h"
-#include "Core/CandidateEngine.h"
-#include "Core/DataPacks.h"
+#include "English/AutoApplyPolicy.h"
+#include "English/ConversionEngine.h"
+#include "English/CandidateEngine.h"
+#include "Foundation/DataPacks.h"
 #include "EnglishTypingStudy.h"
 
-#include "Core/Utf8.h"
+#include "Foundation/Utf8.h"
 
 #include <algorithm>
 #include <cmath>

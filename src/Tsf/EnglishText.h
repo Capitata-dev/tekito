@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/InputStateMachine.h"
+#include "Modes/Auto/InputStateMachine.h"
 
 #include <cwchar>
 #include <cwctype>

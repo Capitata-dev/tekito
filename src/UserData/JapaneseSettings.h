@@ -1,10 +1,10 @@
 #pragma once
 
-#include "Core/Japanese/AiJudge.h"
-#include "Core/Japanese/JapaneseComposer.h"
-#include "Core/Japanese/JapaneseData.h"
-#include "Core/Japanese/JapaneseKeys.h"
-#include "Core/SpecialConversions.h"
+#include "Ai/AiJudge.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Composition/JapaneseKeys.h"
+#include "Special/SpecialConversions.h"
 #include "UserData/UserSettings.h"
 
 #include <algorithm>

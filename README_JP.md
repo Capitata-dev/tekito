@@ -192,8 +192,12 @@ cmake --build --preset windows-x64-debug
 
 | パス | 内容 |
 | --- | --- |
-| `src/Core` | 英語の候補・順位付けと入力の状態遷移。Windows に依存しません。 |
-| `src/Core/Japanese` | ローマ字、かな漢字変換、入力ミス、予測、意味。Windows に依存しません。 |
+| `src/Foundation` | UTF-8、データパックの場所、データファイル、キー配列。 |
+| `src/English` | 英語の候補、つづり、入力ミス、順位付け。 |
+| `src/Japanese` | 日本語の文字、ローマ字、辞書、変換、入力ミス、学習、入力中の文字の扱い。 |
+| `src/Special` | 日付・数字・記号・計算。英語と日本語の両方で使います。 |
+| `src/Attribution` | Mix で、まとまりごとに日本語か英語かを決めます。 |
+| `src/Ai`、`src/Modes` | AI による判定（任意）と、英語 Auto の入力の状態遷移。 |
 | `src/Tsf` | TSF テキストサービス、候補ウィンドウ、タスクバーのメニュー。 |
 | `src/UserData` | 設定、ユーザー辞書、学習データ（SQLite）。 |
 | `apps/tekito-settings` | 設定画面。Win32 のホストと WebView2 上の React。 |

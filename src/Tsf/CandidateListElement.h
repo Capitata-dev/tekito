@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/Candidate.h"
+#include "English/Candidate.h"
 
 #include <msctf.h>
 #include <windows.h>

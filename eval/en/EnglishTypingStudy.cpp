@@ -1,9 +1,9 @@
 #include "EnglishTypingStudy.h"
 
-#include "Core/ConversionEngine.h"
-#include "Core/InputStateMachine.h"
-#include "Core/UserDictionary.h"
-#include "Core/UserLearning.h"
+#include "English/ConversionEngine.h"
+#include "Modes/Auto/InputStateMachine.h"
+#include "English/UserDictionary.h"
+#include "English/UserLearning.h"
 
 #include <algorithm>
 #include <chrono>
@@ -19,7 +19,7 @@
 #include <string_view>
 #include <vector>
 
-#include "Core/Utf8.h"
+#include "Foundation/Utf8.h"
 
 #if defined(_WIN32)
 #include <windows.h>
