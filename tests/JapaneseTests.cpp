@@ -2682,6 +2682,19 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
         Require(kana && std::any_of(kana->begin(), kana->end(), [](const auto& c) { return c.text == L"\x2169\x2164"; }) &&
                     std::any_of(kana->begin(), kana->end(), [](const auto& c) { return c.text == L"\x246E"; }),
                 "a number read in kana has its Roman and circled forms");
+        half.Clear();
+        // 兆 is a unit as 万 and 億 are, larger first (さんちょうごせんおく).
+        const auto readsAs = [&](const wchar_t* keys, std::wstring_view text) {
+            Type(half, keys);
+            half.Convert();
+            const auto* list = half.FocusedCandidates();
+            const bool found = list && std::any_of(list->begin(), list->end(), [&](const auto& c) { return c.text == text; });
+            half.Clear();
+            return found;
+        };
+        Require(readsAs(L"ittyou", L"一兆") && readsAs(L"zyuttyou", L"十兆") &&
+                    readsAs(L"santyougosennoku", L"三兆五千億") && readsAs(L"ittyou", L"1000000000000"),
+                "兆 reads as a number unit");
     }
     {
         // Letters read by their names are offered as the letters.

@@ -126,7 +126,7 @@ std::vector<std::pair<std::size_t, std::uint64_t>> KanaNumbers(std::wstring_view
     struct Token {
         std::wstring_view kana;
         std::uint64_t value;
-        int rank;  // 0 a digit, 1 十, 2 百, 3 千, 4 万, 8 億
+        int rank;  // 0 a digit, 1 十, 2 百, 3 千, 4 万, 8 億, 12 兆
     };
     // Digits as read before a unit too (いっ, ろっ, はっ: いっせん, ろっぴゃく).
     static constexpr Token kTokens[] = {
@@ -134,11 +134,12 @@ std::vector<std::pair<std::size_t, std::uint64_t>> KanaNumbers(std::wstring_view
         {L"ご", 5, 0}, {L"ろく", 6, 0}, {L"ろっ", 6, 0}, {L"なな", 7, 0}, {L"しち", 7, 0}, {L"はち", 8, 0},
         {L"はっ", 8, 0}, {L"きゅう", 9, 0}, {L"じゅう", 10, 1}, {L"じゅっ", 10, 1}, {L"ひゃく", 100, 2}, {L"びゃく", 100, 2},
         {L"ぴゃく", 100, 2}, {L"せん", 1000, 3}, {L"ぜん", 1000, 3}, {L"まん", 10000, 4}, {L"おく", 100000000, 8},
+        {L"ちょう", 1000000000000, 12},
     };
     std::vector<std::pair<std::size_t, std::uint64_t>> found;
     // `group`: the part below 万 so far; `rank`: the smallest unit in it;
     // `digit`: a digit read and not yet multiplied (0 none); `sokuon`: it
-    // was read with っ and needs a unit after it; `big`: the last 万 or 億.
+    // was read with っ and needs a unit after it; `big`: the last 万, 億 or 兆.
     const auto step = [&](auto&& self, std::size_t at, std::uint64_t total, std::uint64_t group, int rank,
                           std::uint64_t digit, bool sokuon, int big, int parts) -> void {
         // Read with っ (さんじゅっ, にじゅういっ): only right before a counter
@@ -151,7 +152,8 @@ std::vector<std::pair<std::size_t, std::uint64_t>> KanaNumbers(std::wstring_view
         if (parts >= 2 && counted && (group > 0 || digit > 0 || total > 0)) {
             found.emplace_back(at, total + group + digit);
         }
-        if (sokuon && digit == 0) return;  // nothing follows じゅっ but its counter
+        // Nothing follows じゅっ but its counter or 兆 (じゅっちょう).
+        if (sokuon && digit == 0 && !reading.substr(at).starts_with(L"ちょう")) return;
         constexpr int kMostParts = 12;
         if (parts >= kMostParts) return;
         for (const auto& token : kTokens) {
@@ -184,12 +186,13 @@ std::vector<std::pair<std::size_t, std::uint64_t>> KanaNumbers(std::wstring_view
                 self(self, next, total, group + times * token.value, token.rank, 0, token.kana.back() == L'っ', big, parts + 1);
                 continue;
             }
-            // 万, 億: a part before it, and each only once, larger first.
-            if (sokuon || (group == 0 && digit == 0) || token.rank >= big) continue;
+            // 万, 億, 兆: a part before it, and each only once, larger first.
+            // Only 兆 is read after っ (いっちょう, はっちょう, じゅっちょう).
+            if ((sokuon && (token.rank != 12 || digit == 6)) || (group == 0 && digit == 0) || token.rank >= big) continue;
             self(self, next, total + (group + digit) * token.value, 0, 4, 0, false, token.rank, parts + 1);
         }
     };
-    step(step, 0, 0, 0, 4, 0, false, 9, 0);
+    step(step, 0, 0, 0, 4, 0, false, 13, 0);
     return found;
 }
 

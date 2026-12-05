@@ -16,7 +16,7 @@ std::wstring JapaneseComposer::ForSentenceModel(std::wstring text) {
     }
     const auto digit = [](wchar_t c) { return c >= L'0' && c <= L'9'; };
     for (std::size_t i = 1; i + 1 < text.size();) {
-        if ((text[i] == L',' || text[i] == L'ÿ0C') && digit(text[i - 1]) && digit(text[i + 1])) {
+        if ((text[i] == L',' || text[i] == L'\xFF0C') && digit(text[i - 1]) && digit(text[i + 1])) {
             text.erase(i, 1);
         } else {
             ++i;
@@ -142,7 +142,7 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
         const auto shape = [](const std::wstring& text) {
             std::wstring out;
             for (const wchar_t c : text) {
-                const bool numeral = IsDigit(c) || std::wstring_view(L"〇一二三四五六七八九十百千万億").find(c) != std::wstring_view::npos;
+                const bool numeral = IsDigit(c) || std::wstring_view(L"〇一二三四五六七八九十百千万億兆").find(c) != std::wstring_view::npos;
                 if (!numeral) out += c;
                 else if (out.empty() || out.back() != L'#') out += L'#';
             }
