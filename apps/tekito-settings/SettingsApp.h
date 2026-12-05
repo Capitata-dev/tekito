@@ -51,9 +51,9 @@ private:
     };
 
     static std::filesystem::path PostalCodeDirectory() {
-        return tekito::ExternalLexiconProvider::PackDirectory(L"japanese-zipcode");
+        return tekito::PackDirectory(L"japanese-zipcode");
     }
-    static std::filesystem::path AiDataRoot() { return tekito::ExternalLexiconProvider::DataPackRoot(); }
+    static std::filesystem::path AiDataRoot() { return tekito::DataPackRoot(); }
     // Messages shown to the user follow UserSettings::uiLanguage.
     bool Japanese() const { return tekito::userdata::UseJapaneseUi(settings_.uiLanguage); }
     const wchar_t* Text(const wchar_t* english, const wchar_t* japanese) const {

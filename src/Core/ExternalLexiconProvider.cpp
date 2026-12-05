@@ -1,6 +1,6 @@
 #include "Core/ExternalLexiconProvider.h"
 
-#include "Core/DataPackPath.h"
+#include "Core/DataPacks.h"
 
 #include <algorithm>
 #include <array>
@@ -12,15 +12,6 @@
 #include <sstream>
 #include <string_view>
 #include <utility>
-
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <userenv.h>
-#pragma comment(lib, "userenv.lib")
-#endif
 
 namespace tekito {
 namespace {
@@ -95,86 +86,9 @@ std::string ToAscii(std::wstring_view value) {
     return LowerAsciiString(result);
 }
 
-std::filesystem::path AbsoluteFrom(std::filesystem::path path,
-                                   const std::filesystem::path& relativeBase) {
-    if (path.empty()) return {};
-    if (path.is_relative() && !relativeBase.empty()) path = relativeBase / path;
-    std::error_code error;
-    const auto absolute = std::filesystem::absolute(path, error);
-    return error ? std::filesystem::path{} : absolute;
-}
-
-std::filesystem::path WindowsEnvironmentPath(const wchar_t* name) {
-#if defined(_WIN32)
-    wchar_t* value = nullptr;
-    std::size_t length = 0;
-    if (_wdupenv_s(&value, &length, name) == 0 && value && *value) {
-        const std::filesystem::path path(value);
-        std::free(value);
-        return path;
-    }
-    std::free(value);
-#else
-    (void)name;
-#endif
-    return {};
-}
-
-#if defined(_WIN32)
-// In an app container (the Start menu's search, Store apps) LOCALAPPDATA
-// is the app's own folder: the user's is found from the profile instead.
-std::filesystem::path AppContainerLocalAppData() {
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return {};
-    std::filesystem::path result;
-    DWORD inContainer = 0;
-    DWORD size = 0;
-    if (GetTokenInformation(token, TokenIsAppContainer, &inContainer, sizeof(inContainer), &size) && inContainer) {
-        wchar_t profile[MAX_PATH]{};
-        DWORD length = MAX_PATH;
-        if (GetUserProfileDirectoryW(token, profile, &length)) {
-            result = std::filesystem::path(profile) / L"AppData" / L"Local";
-        }
-    }
-    CloseHandle(token);
-    return result;
-}
-#endif
-
-std::filesystem::path ResolveDataPackRoot() {
-#if defined(_WIN32)
-    const auto configured = WindowsEnvironmentPath(L"TEKITO_DATA_PACK_DIR");
-    if (!configured.empty()) return AbsoluteFrom(configured, {});
-    static const auto user = AppContainerLocalAppData();
-    if (!user.empty()) {
-        return AbsoluteFrom(user / L"TEKITO" / L"data", {});
-    }
-    const auto localAppData = WindowsEnvironmentPath(L"LOCALAPPDATA");
-    if (localAppData.empty()) return {};
-    return AbsoluteFrom(localAppData / L"TEKITO" / L"data", {});
-#else
-    if (const auto* configured = std::getenv("TEKITO_DATA_PACK_DIR"); configured && *configured) {
-        return AbsoluteFrom(configured, {});
-    }
-    if (const auto* home = std::getenv("HOME"); home && *home) {
-        return AbsoluteFrom(std::filesystem::path(home) / ".local" / "share" / "TEKITO" /
-                                "data",
-                            {});
-    }
-    return {};
-#endif
-}
-
-std::filesystem::path ReadConfiguredLexiconPath(const std::filesystem::path& root) {
-#if defined(_WIN32)
-    const auto configured = WindowsEnvironmentPath(L"TEKITO_LEXICON_PATH");
-    if (!configured.empty()) return AbsoluteFrom(configured, root);
-#else
-    if (const auto* configured = std::getenv("TEKITO_LEXICON_PATH"); configured && *configured) {
-        return AbsoluteFrom(configured, root);
-    }
-#endif
-    return {};
+std::filesystem::path ConfiguredLexiconPath(const std::filesystem::path& root) {
+    const auto configured = EnvironmentPath("TEKITO_LEXICON_PATH");
+    return configured.empty() ? std::filesystem::path{} : AbsolutePath(configured, root);
 }
 
 bool StartsWith(std::string_view value, std::string_view prefix) {
@@ -190,7 +104,7 @@ bool Near(std::string_view left, std::string_view right, std::size_t limit) {
 }  // namespace
 
 ExternalLexiconProvider::ExternalLexiconProvider(std::filesystem::path path)
-    : path_(AbsoluteFrom(std::move(path), ResolveDataPackRoot())), indexPath_(IndexPath(path_)) {
+    : path_(AbsolutePath(std::move(path), DataPackRoot())), indexPath_(IndexPath(path_)) {
     if (path_.empty() || indexPath_.empty()) return;
 
     dataFile_.open(path_, std::ios::binary);
@@ -217,17 +131,9 @@ void ExternalLexiconProvider::BuildSymSpellIndex() noexcept {
     }
 }
 
-std::filesystem::path ExternalLexiconProvider::DataPackRoot() {
-    return ResolveDataPackRoot();
-}
-
-std::filesystem::path ExternalLexiconProvider::PackDirectory(std::wstring_view packId) {
-    return FindDataPack(ResolveDataPackRoot(), packId);
-}
-
 std::filesystem::path ExternalLexiconProvider::DefaultPath() {
-    const auto root = ResolveDataPackRoot();
-    const auto configured = ReadConfiguredLexiconPath(root);
+    const auto root = DataPackRoot();
+    const auto configured = ConfiguredLexiconPath(root);
     if (!configured.empty()) return configured;
     if (root.empty()) return {};
     return FindDataPack(root, L"standard-english") / L"lexicon.txt";
@@ -247,10 +153,10 @@ bool ExternalLexiconProvider::BuildIndex(const std::filesystem::path& wordListPa
     if (wordListPath.empty() || stride == 0) return false;
 
     try {
-        const auto absoluteWordList = AbsoluteFrom(wordListPath, {});
+        const auto absoluteWordList = AbsolutePath(wordListPath, {});
         const auto indexPath = requestedIndexPath.empty()
                                    ? IndexPath(absoluteWordList)
-                                   : AbsoluteFrom(requestedIndexPath, {});
+                                   : AbsolutePath(requestedIndexPath, {});
         if (absoluteWordList.empty() || indexPath.empty()) return false;
 
         std::ifstream input(absoluteWordList, std::ios::binary);

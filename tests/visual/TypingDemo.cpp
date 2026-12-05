@@ -15,7 +15,7 @@
 //
 // Needs the Data Packs (TEKITO_DATA_PACK_DIR) and a visible desktop.
 #include "Core/ConversionEngine.h"
-#include "Core/DataPackPath.h"
+#include "Core/DataPacks.h"
 #include "Core/EnglishSpelling.h"
 #include "Core/InputStateMachine.h"
 #include "Core/Japanese/JapaneseComposer.h"

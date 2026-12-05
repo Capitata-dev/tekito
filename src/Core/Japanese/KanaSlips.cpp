@@ -1,9 +1,10 @@
 #include "Core/Japanese/KanaSlips.h"
 
-#include "Core/Japanese/JapaneseComposer.h"
 #include "Core/Japanese/NeuralMath.h"
+#include "Core/Japanese/RomajiReader.h"
 #include "Core/Japanese/RomajiTable.h"
 #include "Core/Japanese/SortedTsv.h"
+#include "Core/KeyboardGeometry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -55,19 +56,6 @@ float Half(std::uint16_t h) noexcept {
     return out;
 }
 
-const char* kQwertyRows[] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
-
-bool Neighbors(wchar_t a, wchar_t b) noexcept {
-    int ra = -1, ca = 0, rb = -1, cb = 0;
-    for (int r = 0; r < 3; ++r) {
-        for (int c = 0; kQwertyRows[r][c]; ++c) {
-            if (kQwertyRows[r][c] == a) ra = r, ca = c;
-            if (kQwertyRows[r][c] == b) rb = r, cb = c;
-        }
-    }
-    return ra >= 0 && rb >= 0 && a != b && std::abs(ra - rb) <= 1 && std::abs(ca - cb) <= 1;
-}
-
 bool IsLetter(wchar_t c) noexcept { return c >= L'a' && c <= L'z'; }
 
 struct Span {
@@ -76,7 +64,7 @@ struct Span {
     double cost;
 };
 
-// Every single edit of `keys` (as JapaneseComposer would take them back).
+// Every single edit of `keys` (as the composer would take them back).
 std::vector<Span> Edits(std::wstring_view keys) {
     std::vector<Span> out;
     for (std::size_t i = 0; i <= keys.size(); ++i) {
@@ -85,7 +73,7 @@ std::vector<Span> Edits(std::wstring_view keys) {
         if (!IsLetter(keys[i])) continue;
         out.push_back({i, i + 1, L"", kDropCost});
         for (wchar_t c = L'a'; c <= L'z'; ++c) {
-            if (c != keys[i]) out.push_back({i, i + 1, std::wstring(1, c), Neighbors(keys[i], c) ? kNearCost : kOtherCost});
+            if (c != keys[i]) out.push_back({i, i + 1, std::wstring(1, c), AreQwertyNeighbors(keys[i], c) ? kNearCost : kOtherCost});
         }
         if (i + 1 < keys.size() && IsLetter(keys[i + 1]) && keys[i] != keys[i + 1]) {
             out.push_back({i, i + 2, std::wstring{keys[i + 1], keys[i]}, kSwapCost});
@@ -107,66 +95,14 @@ std::wstring Applied(std::wstring_view keys, std::vector<const Span*> spans) {
     return out;
 }
 
-// Keys read as JapaneseComposer reads them (Feed, FlushOnce, FlushAll),
-// kana appended as the models know them: full-width letters, digits and
-// marks half-width (NFKC does that and nothing else to the table's kana).
-class Reader {
-public:
-    explicit Reader(const RomajiTable& table) : table_(table) {}
-    void Feed(wchar_t key) {
-        for (int guard = 0; guard < 64; ++guard) {
-            pending_ += key;
-            if (table_.HasLongerInput(pending_)) return;
-            pending_.pop_back();
-            std::wstring keys = pending_ + key;
-            if (const RomajiRule* rule = table_.Find(keys)) {
-                Emit(rule->output);
-                pending_ = rule->pending;
-                return;
-            }
-            if (pending_.empty()) {
-                Emit(std::wstring_view(&key, 1));
-                return;
-            }
-            FlushOnce();
-        }
-        Emit(std::wstring_view(&key, 1));
-    }
-    std::wstring& Finish() {
-        for (int guard = 0; guard < 64 && !pending_.empty(); ++guard) FlushOnce();
-        Emit(pending_);
-        pending_.clear();
-        return out_;
-    }
-
-private:
-    void Emit(std::wstring_view kana) {
-        for (wchar_t c : kana) out_ += c >= 0xFF01 && c <= 0xFF5E ? static_cast<wchar_t>(c - 0xFEE0) : c;
-    }
-    void FlushOnce() {
-        if (pending_.empty()) return;
-        const std::wstring pending = std::move(pending_);
-        pending_.clear();
-        for (std::size_t length = pending.size(); length > 0; --length) {
-            const RomajiRule* rule = table_.Find(std::wstring_view(pending.data(), length));
-            if (!rule || !rule->pending.empty()) continue;
-            Emit(rule->output);
-            for (wchar_t rest : std::wstring_view(pending).substr(length)) Feed(rest);
-            return;
-        }
-        Emit(std::wstring_view(pending.data(), 1));
-        for (wchar_t rest : std::wstring_view(pending).substr(1)) Feed(rest);
-    }
-
-    const RomajiTable& table_;
-    std::wstring out_;
-    std::wstring pending_;
-};
-
+// The kana of `keys` as the models know them: full-width letters, digits
+// and marks half-width (NFKC does that and nothing else to the table's kana).
 std::wstring KanaOf(const RomajiTable& table, std::wstring_view keys) {
-    Reader reader(table);
-    for (const wchar_t key : keys) reader.Feed(key);
-    return std::move(reader.Finish());
+    std::wstring out;
+    for (const auto& token : ReadRomaji(table, keys)) {
+        for (const wchar_t c : token.kana) out += c >= 0xFF01 && c <= 0xFF5E ? static_cast<wchar_t>(c - 0xFEE0) : c;
+    }
+    return out;
 }
 
 }  // namespace
@@ -376,7 +312,7 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
     std::wstring typedKana;
     {
         std::size_t key = 0;
-        for (const auto& token : JapaneseComposer::ParseRomaji(table, keys)) {
+        for (const auto& token : ReadRomaji(table, keys)) {
             const wchar_t last = token.keys ? keys[key + token.keys - 1] : L'a';
             units.push_back({key, typedKana.size(), !IsLetter(last) || std::wstring_view(L"aiueo").find(last) != std::wstring_view::npos});
             for (wchar_t c : token.kana) typedKana += c >= 0xFF01 && c <= 0xFF5E ? static_cast<wchar_t>(c - 0xFEE0) : c;

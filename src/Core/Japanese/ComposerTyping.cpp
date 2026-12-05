@@ -112,7 +112,7 @@ void JapaneseComposer::SplitAfterCapitals() {
     // What follows reads as kana, a whole syllable at least (no, not n).
     const std::wstring rest = typed.substr(end);
     if (!std::all_of(rest.begin(), rest.end(), lowerCase)) return;
-    const auto tokens = ParseRomaji(*table_, rest);
+    const auto tokens = ReadRomaji(*table_, rest);
     if (tokens.empty() || std::any_of(tokens.begin(), tokens.end(), [](const RomajiToken& t) { return t.leftover; })) return;
     // The English a chunk of its own, as Space settles it; the rest typed
     // again as the next chunk.
@@ -274,59 +274,15 @@ void JapaneseComposer::TakeCasedWord() {
 }
 
 void JapaneseComposer::Feed(wchar_t key) {
-    if (!table_) {
-        Emit(std::wstring(1, key), std::wstring(1, key));
-        return;
-    }
-    // Each pass either settles the key or shortens the pending keys, so this
-    // ends; the bound only guards against a malformed table.
-    for (int guard = 0; guard < 64; ++guard) {
-        std::wstring keys = pending_ + key;
-        if (table_->HasLongerInput(keys)) {
-            pending_ = std::move(keys);
-            return;
-        }
-        if (const RomajiRule* rule = table_->Find(keys)) {
-            const std::size_t kept = keys.ends_with(rule->pending) ? rule->pending.size() : 0;
-            Emit(keys.substr(0, keys.size() - kept), rule->output);
-            pending_ = rule->pending;
-            return;
-        }
-        if (pending_.empty()) {
-            // Not in the table at all (a capital letter, say): as typed.
-            Emit(std::wstring(1, key), std::wstring(1, key));
-            return;
-        }
-        FlushOnce();
-    }
-    Emit(std::wstring(1, key), std::wstring(1, key));
-}
-
-// Settles the pending keys as far as the table allows: the longest leading
-// run that is a row becomes its kana, and the rest is typed again.
-void JapaneseComposer::FlushOnce() {
-    if (pending_.empty()) return;
-    const std::wstring pending = std::move(pending_);
-    pending_.clear();
-    for (std::size_t length = pending.size(); length > 0; --length) {
-        const std::wstring_view head(pending.data(), length);
-        const RomajiRule* rule = table_ ? table_->Find(head) : nullptr;
-        // A rule that leaves keys pending cannot settle anything here.
-        if (!rule || !rule->pending.empty()) continue;
-        Emit(std::wstring(head), rule->output);
-        for (wchar_t rest : std::wstring_view(pending).substr(length)) Feed(rest);
-        return;
-    }
-    Emit(pending.substr(0, 1), pending.substr(0, 1));
-    for (wchar_t rest : std::wstring_view(pending).substr(1)) Feed(rest);
+    std::vector<RomajiUnit> read;
+    ReadRomajiKey(table_, pending_, key, read);
+    for (auto& unit : read) Emit(std::move(unit.keys), std::move(unit.kana));
 }
 
 void JapaneseComposer::FlushAll() {
-    for (int guard = 0; guard < 64 && !pending_.empty(); ++guard) FlushOnce();
-    if (!pending_.empty()) {
-        Emit(pending_, pending_);
-        pending_.clear();
-    }
+    std::vector<RomajiUnit> read;
+    FlushRomaji(table_, pending_, read);
+    for (auto& unit : read) Emit(std::move(unit.keys), std::move(unit.kana));
 }
 
 void JapaneseComposer::Emit(std::wstring keys, std::wstring kana) {
@@ -594,7 +550,7 @@ std::wstring JapaneseComposer::ReportReading() const {
     for (const auto& chunk : settled_) {
         std::wstring kana;
         if (!chunk.isEnglish && table_) {
-            for (const auto& token : ParseRomaji(*table_, chunk.keys)) kana += token.kana;
+            for (const auto& token : ReadRomaji(*table_, chunk.keys)) kana += token.kana;
         }
         reading += (kana.empty() ? chunk.typed : ToHiragana(kana)) + L" ";
     }
@@ -625,7 +581,7 @@ std::wstring JapaneseComposer::PendingText() const {
 std::wstring JapaneseComposer::TypedAlone(wchar_t key) const {
     if (!table_) return {};
     std::wstring typed;
-    for (const auto& token : ParseRomaji(*table_, std::wstring(1, key))) {
+    for (const auto& token : ReadRomaji(*table_, std::wstring(1, key))) {
         if (token.leftover) return {};
         typed += token.kana;
     }
@@ -656,19 +612,6 @@ bool JapaneseComposer::InsertBracketPair(wchar_t key) {
     Insert(*closeKey);
     MoveCaret(-1);
     return true;
-}
-
-std::vector<RomajiToken> JapaneseComposer::ParseRomaji(const RomajiTable& table, std::wstring_view keys) {
-    JapaneseComposer typing(&table);
-    for (const wchar_t key : keys) typing.Feed(key);
-    typing.FlushAll();
-    std::vector<RomajiToken> tokens;
-    tokens.reserve(typing.units_.size());
-    for (auto& unit : typing.units_) {
-        const bool leftover = LeftoverLetters(ToFullWidthAscii(unit.kana)) > 0;
-        tokens.push_back({unit.keys.size(), std::move(unit.kana), leftover});
-    }
-    return tokens;
 }
 
 std::wstring JapaneseComposer::Keys(bool includePending) const {

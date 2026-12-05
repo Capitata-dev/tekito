@@ -1,6 +1,6 @@
 #include "Core/Japanese/Meanings.h"
 
-#include "Core/DataPackPath.h"
+#include "Core/DataPacks.h"
 #include "Core/Japanese/KanaText.h"
 
 #include <algorithm>

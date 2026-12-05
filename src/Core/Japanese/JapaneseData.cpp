@@ -2,7 +2,7 @@
 
 #include <cwctype>
 
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "Core/ExternalRankingProviders.h"
 #include "Core/Japanese/AiJudge.h"
 #include "Core/Japanese/ChunkJudge.h"
@@ -94,51 +94,51 @@ struct JapaneseData {
 const JapaneseData* ProcessJapaneseData() {
     static const std::unique_ptr<JapaneseData> data = [] {
         auto loaded = std::make_unique<JapaneseData>();
-        const auto core = ExternalLexiconProvider::PackDirectory(L"japanese-core");
+        const auto core = PackDirectory(L"japanese-core");
         if (!loaded->dictionary.Open(core / L"dictionary.bin") || !loaded->matrix.Open(core / L"connection.bin")) {
             return std::unique_ptr<JapaneseData>{};
         }
         // Words of Wikipedia article titles, a pack of their own (CC BY-SA).
-        (void)loaded->dictionary.AddWords(ExternalLexiconProvider::PackDirectory(L"japanese-wikimedia") / L"dictionary.bin");
+        (void)loaded->dictionary.AddWords(PackDirectory(L"japanese-wikimedia") / L"dictionary.bin");
         // Proper nouns from Wikidata (CC0), set phrases and names from
         // JMdict and JMnedict (CC BY-SA), SudachiDict's nouns (Apache-2.0)
         // and Japan Post's place names: packs of their own too.
         for (const wchar_t* pack : {L"japanese-names", L"japanese-jmdict", L"japanese-sudachi", L"japanese-places"}) {
-            (void)loaded->dictionary.AddWords(ExternalLexiconProvider::PackDirectory(pack) / L"dictionary.bin");
+            (void)loaded->dictionary.AddWords(PackDirectory(pack) / L"dictionary.bin");
         }
         loaded->converter = std::make_unique<JapaneseConverter>(loaded->dictionary, loaded->matrix);
         (void)loaded->converter->LoadDependentParts(core / L"dependent-ids.txt");
-        if (loaded->unusualReadings.Open(ExternalLexiconProvider::PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
+        if (loaded->unusualReadings.Open(PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
             loaded->converter->SetUnusualReadings(&loaded->unusualReadings);
         }
-        if (loaded->model.Open(ExternalLexiconProvider::PackDirectory(L"japanese-lm"))) {
+        if (loaded->model.Open(PackDirectory(L"japanese-lm"))) {
             loaded->converter->SetLanguageModel(&loaded->model);
         }
-        if (loaded->topics.Open(ExternalLexiconProvider::PackDirectory(L"japanese-topics"))) {
+        if (loaded->topics.Open(PackDirectory(L"japanese-topics"))) {
             loaded->converter->SetTopicVectors(&loaded->topics);
         }
-        if (loaded->homophones.Open(ExternalLexiconProvider::PackDirectory(L"japanese-homophones"))) {
+        if (loaded->homophones.Open(PackDirectory(L"japanese-homophones"))) {
             loaded->converter->SetHomophones(&loaded->homophones);
         }
-        if (loaded->collocations.Open(ExternalLexiconProvider::PackDirectory(L"japanese-collocations"))) {
+        if (loaded->collocations.Open(PackDirectory(L"japanese-collocations"))) {
             loaded->converter->SetCollocations(&loaded->collocations);
         }
-        if (loaded->englishTies.Open(ExternalLexiconProvider::PackDirectory(L"english-pairs"),
-                                     ExternalLexiconProvider::PackDirectory(L"japanese-english-senses"))) {
+        if (loaded->englishTies.Open(PackDirectory(L"english-pairs"),
+                                     PackDirectory(L"japanese-english-senses"))) {
             loaded->converter->SetEnglishTies(&loaded->englishTies);
         }
         if (const auto* table = ProcessRomajiTable()) {
             loaded->keys = std::make_unique<KeyConverter>(loaded->dictionary, loaded->matrix, *loaded->converter,
                                                           *table);
         }
-        (void)loaded->reranker.Open(ExternalLexiconProvider::PackDirectory(L"japanese-reranker"));
-        (void)loaded->slips.Open(ExternalLexiconProvider::PackDirectory(L"japanese-slips"));
-        (void)loaded->loanwords.Open(ExternalLexiconProvider::PackDirectory(L"japanese-loanwords"));
-        (void)loaded->loanwords.OpenEnglish(ExternalLexiconProvider::PackDirectory(L"japanese-english"));
-        (void)loaded->kanjiSets.Load(ExternalLexiconProvider::PackDirectory(L"kanji-sets") / L"kanji.tsv");
-        (void)loaded->kanjiSets.LoadVariants(ExternalLexiconProvider::PackDirectory(L"japanese-variants") / L"variants.tsv");
-        (void)loaded->kanjiSets.LoadOldForms(ExternalLexiconProvider::PackDirectory(L"japanese-variants") / L"old-forms.tsv");
-        if (loaded->notation.Open(ExternalLexiconProvider::PackDirectory(L"japanese-notation"))) {
+        (void)loaded->reranker.Open(PackDirectory(L"japanese-reranker"));
+        (void)loaded->slips.Open(PackDirectory(L"japanese-slips"));
+        (void)loaded->loanwords.Open(PackDirectory(L"japanese-loanwords"));
+        (void)loaded->loanwords.OpenEnglish(PackDirectory(L"japanese-english"));
+        (void)loaded->kanjiSets.Load(PackDirectory(L"kanji-sets") / L"kanji.tsv");
+        (void)loaded->kanjiSets.LoadVariants(PackDirectory(L"japanese-variants") / L"variants.tsv");
+        (void)loaded->kanjiSets.LoadOldForms(PackDirectory(L"japanese-variants") / L"old-forms.tsv");
+        if (loaded->notation.Open(PackDirectory(L"japanese-notation"))) {
             loaded->converter->SetNotation(&loaded->notation);
         }
         loaded->userParts = UserPartsOfSpeech::Load(core / L"pos.tsv");
@@ -163,8 +163,8 @@ const JapaneseData* ProcessJapaneseData() {
             loaded->nounContext = noun->right;
             loaded->converter->SetLetterWord(JapaneseConverter::NumberWord{noun->left, noun->right, noun->cost + kLetterWordCost});
         }
-        (void)loaded->writtenForms.Open(ExternalLexiconProvider::PackDirectory(L"written-forms"));
-        (void)loaded->englishNames.Open(ExternalLexiconProvider::PackDirectory(L"english-names"));
+        (void)loaded->writtenForms.Open(PackDirectory(L"written-forms"));
+        (void)loaded->englishNames.Open(PackDirectory(L"english-names"));
         // Letters known as an abbreviation (USJ, PC): written so by its own
         // name or a name from Wikidata.
         loaded->converter->SetKnownLetters([data = loaded.get()](std::wstring_view letters) {
@@ -177,10 +177,10 @@ const JapaneseData* ProcessJapaneseData() {
                                                           loaded->loanwords.IsOpen() ? &loaded->loanwords : nullptr);
             if (loaded->writtenForms.IsOpen()) loaded->chunks->SetWrittenForms(&loaded->writtenForms);
             if (loaded->englishNames.IsOpen()) loaded->chunks->SetEnglishNames(&loaded->englishNames);
-            if (loaded->productNames.Open(ExternalLexiconProvider::PackDirectory(L"product-names"))) {
+            if (loaded->productNames.Open(PackDirectory(L"product-names"))) {
                 loaded->chunks->SetProductNames(&loaded->productNames);
             }
-            if (loaded->letterOdds.Open(ExternalLexiconProvider::PackDirectory(L"japanese-letter-odds"))) {
+            if (loaded->letterOdds.Open(PackDirectory(L"japanese-letter-odds"))) {
                 loaded->chunks->SetLetterOdds(&loaded->letterOdds);
             }
         }
@@ -196,7 +196,7 @@ namespace {
 RomajiTable* SharedRomajiTable() {
     // A few kilobytes.
     static const std::unique_ptr<RomajiTable> table = [] {
-        auto loaded = RomajiTable::Load(ExternalLexiconProvider::PackDirectory(L"japanese-romaji"));
+        auto loaded = RomajiTable::Load(PackDirectory(L"japanese-romaji"));
         if (loaded) loaded->ApplyChanges(RomajiTable::ReadChanges(UserRomajiFile()));
         return loaded;
     }();
@@ -210,7 +210,7 @@ const RomajiTable* ProcessRomajiTable() {
 }
 
 std::filesystem::path UserRomajiFile() {
-    return ExternalLexiconProvider::PackDirectory(L"user-romaji") / L"romaji.tsv";
+    return PackDirectory(L"user-romaji") / L"romaji.tsv";
 }
 
 void ReloadUserRomaji() {
@@ -227,7 +227,7 @@ std::shared_ptr<const PostalCodes> ProcessPostalCodes() {
     static std::shared_ptr<const PostalCodes> cached;
     static std::filesystem::file_time_type stamp;
     std::lock_guard lock(mutex);
-    const auto directory = ExternalLexiconProvider::PackDirectory(L"japanese-zipcode");
+    const auto directory = PackDirectory(L"japanese-zipcode");
     std::error_code error;
     const auto written = std::filesystem::last_write_time(directory / L"zipcodes.tsv", error);
     if (error || !std::filesystem::exists(directory / L"manifest.json", error)) {
@@ -250,7 +250,7 @@ const JapaneseConverter* ProcessConverter() {
 const MeaningDictionary& ProcessMeanings() {
     static const std::unique_ptr<MeaningDictionary> meanings = [] {
         auto opened = std::make_unique<MeaningDictionary>();
-        (void)opened->Open(ExternalLexiconProvider::DataPackRoot());
+        (void)opened->Open(DataPackRoot());
         return opened;
     }();
     return *meanings;
@@ -259,7 +259,7 @@ const MeaningDictionary& ProcessMeanings() {
 const AiJudge* ProcessAiJudge(AiModel model, AiDevice device, std::uint32_t gpu) {
     if (model != AiModel::Light && model != AiModel::Strong) return nullptr;
     std::error_code error;
-    const auto directory = ExternalLexiconProvider::PackDirectory(AiModelPack(model));
+    const auto directory = PackDirectory(AiModelPack(model));
     if (directory.empty() || !std::filesystem::is_regular_file(directory / L"model.onnx", error)) return nullptr;
     // One client per model, device and GPU, made once its pack is there (it
     // reads how to use the model from the pack), kept while the process

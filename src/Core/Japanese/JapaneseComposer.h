@@ -32,14 +32,6 @@ class RomajiTable;
 class AiJudge;
 class KanaSlips;
 
-// One romaji unit: the keys it took and the kana it made. Keys the table
-// cannot read come out as they are, as leftovers.
-struct RomajiToken {
-    std::size_t keys{0};
-    std::wstring kana;
-    bool leftover{false};
-};
-
 // How a phrase (or the whole text before conversion) is written.
 enum class KanaForm : std::uint8_t {
     Hiragana,
@@ -359,8 +351,6 @@ public:
     // The addresses a postal code covers, offered for 1000001 or 100-0001
     // along with the numbers; null for none.
     void SetPostalCodes(const PostalCodes* postalCodes) noexcept { postalCodes_ = postalCodes; }
-    // How the romaji table reads `keys` from the start, unit by unit.
-    [[nodiscard]] static std::vector<RomajiToken> ParseRomaji(const RomajiTable& table, std::wstring_view keys);
     // What the user chose before puts candidates first; each commit is
     // recorded. nullptr turns learning off.
     void SetLearning(JapaneseLearningStore* learning) noexcept { learning_ = learning; }
@@ -688,7 +678,6 @@ private:
     // falls there; returns the index of the unit that starts there.
     std::size_t SplitAt(std::size_t offset);
     [[nodiscard]] std::size_t ReadingOffset(std::size_t units) const;
-    void FlushOnce();
     void FlushAll();
     // A consonant left on its own right before the caret, taken back into
     // the pending keys when `key` goes on from it.

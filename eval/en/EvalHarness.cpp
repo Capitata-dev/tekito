@@ -4,8 +4,7 @@
 #include "Core/AutoApplyPolicy.h"
 #include "Core/ConversionEngine.h"
 #include "Core/CandidateEngine.h"
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "EnglishTypingStudy.h"
 
 #include "Core/Utf8.h"
@@ -218,7 +217,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const auto dataPackRoot = tekito::ExternalLexiconProvider::DataPackRoot();
+    const auto dataPackRoot = tekito::DataPackRoot();
     if (dataPackRoot.empty() ||
         !std::filesystem::exists(tekito::FindDataPack(dataPackRoot, L"standard-english") / L"lexicon.txt")) {
         std::cerr << "TEKITO_DATA_PACK_DIR does not point at a valid data pack directory ("

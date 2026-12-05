@@ -1,5 +1,4 @@
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "Core/Japanese/Notation.h"
 #include "Core/Japanese/JapaneseComposer.h"
 #include "Core/Japanese/JapaneseConverter.h"
@@ -82,7 +81,7 @@ void RequireText(std::wstring_view actual, std::wstring_view expected, const cha
 }
 
 std::unique_ptr<RomajiTable> LoadTable() {
-    auto table = RomajiTable::Load(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-romaji"));
+    auto table = RomajiTable::Load(tekito::PackDirectory(L"japanese-romaji"));
     Require(table != nullptr, "the japanese-romaji pack loads");
     return table;
 }
@@ -1295,7 +1294,7 @@ void TestLoanwords(const RomajiTable& table, const MiniPack& pack) {
     RequireText(LoanwordKey(L"ファイル"), L"ふあいる", "small vowels are full size");
 
     tekito::japanese::Loanwords loanwords;
-    Require(loanwords.Open(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-loanwords")),
+    Require(loanwords.Open(tekito::PackDirectory(L"japanese-loanwords")),
             "the loanwords pack opens");
     const auto meeting = loanwords.Words(L"ミーティング", 2);
     Require(!meeting.empty() && meeting.front() == L"meeting", "ミーティング is meeting");
@@ -2351,7 +2350,7 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
     using tekito::SpecialConversions;
     using Language = SpecialConversions::Language;
     SpecialConversions special;
-    Require(special.Load(tekito::ExternalLexiconProvider::PackDirectory(L"special-conversions") / L"rules.tsv"),
+    Require(special.Load(tekito::PackDirectory(L"special-conversions") / L"rules.tsv"),
             "the special-conversions pack loads");
 
     const LocalTime morning{2026, 9, 29, 6, 5};  // a Tuesday
@@ -2441,7 +2440,7 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
             "emoticons by reading, and all of them for かおもじ");
     // The kaomoji pack adds to them, after Mozc's, each face once.
     const auto mozcSmiles = special.Emoticons(L"にこにこ");
-    Require(special.Load(tekito::ExternalLexiconProvider::PackDirectory(L"kaomoji") / L"rules.tsv"),
+    Require(special.Load(tekito::PackDirectory(L"kaomoji") / L"rules.tsv"),
             "the kaomoji pack loads after it");
     const auto smiles = special.Emoticons(L"にこにこ");
     Require(smiles.size() > mozcSmiles.size() && std::equal(mozcSmiles.begin(), mozcSmiles.end(), smiles.begin()) &&
@@ -2939,7 +2938,7 @@ void TestMixEnglishSlips(const RomajiTable& table, const MiniPack& pack) {
 // everywhere, or, for a word that is plain English too, only in Japanese.
 void TestWrittenForms(const RomajiTable& table, const MiniPack& pack) {
     tekito::japanese::WrittenForms forms;
-    Require(forms.Open(tekito::ExternalLexiconProvider::PackDirectory(L"written-forms")), "the written-forms pack opens");
+    Require(forms.Open(tekito::PackDirectory(L"written-forms")), "the written-forms pack opens");
     const auto nvidia = forms.Find(L"nvidia");
     Require(nvidia && nvidia->written == L"NVIDIA" && !nvidia->japaneseOnly, "nvidia is NVIDIA everywhere");
     const auto wifi = forms.Find(L"wifi");

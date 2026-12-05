@@ -1,6 +1,6 @@
 #include "Core/SpecialConversions.h"
 
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "Core/Japanese/KanaText.h"
 #include "Core/Japanese/SortedTsv.h"
 
@@ -204,9 +204,9 @@ LocalTime LocalTime::Now() {
 const SpecialConversions& SpecialConversions::Installed() {
     static const SpecialConversions installed = [] {
         SpecialConversions loaded;
-        loaded.Load(ExternalLexiconProvider::PackDirectory(L"special-conversions") / L"rules.tsv");
+        loaded.Load(PackDirectory(L"special-conversions") / L"rules.tsv");
         // More kaomoji and one-line ASCII art, after Mozc's.
-        loaded.Load(ExternalLexiconProvider::PackDirectory(L"kaomoji") / L"rules.tsv");
+        loaded.Load(PackDirectory(L"kaomoji") / L"rules.tsv");
         return loaded;
     }();
     return installed;

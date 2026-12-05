@@ -1,7 +1,6 @@
 #include "Core/ExternalRankingProviders.h"
 
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 
 #include <algorithm>
 #include <cctype>
@@ -26,14 +25,6 @@ std::string ToAscii(std::wstring_view value) {
     return result;
 }
 
-std::filesystem::path Absolute(std::filesystem::path path) {
-    if (path.empty()) return {};
-    if (path.is_relative()) path = ExternalLexiconProvider::DataPackRoot() / path;
-    std::error_code error;
-    const auto absolute = std::filesystem::absolute(path, error);
-    return error ? std::filesystem::path{} : absolute;
-}
-
 std::string KeyFor(std::string_view first, std::string_view second = {}) {
     return second.empty() ? std::string(first) : std::string(first) + '\t' + std::string(second);
 }
@@ -44,8 +35,8 @@ bool BuildIndexFile(const std::filesystem::path& dataPath,
                     bool phrase) noexcept {
     if (dataPath.empty() || stride == 0) return false;
     try {
-        const auto data = Absolute(dataPath);
-        auto index = requestedIndexPath.empty() ? std::filesystem::path{} : Absolute(requestedIndexPath);
+        const auto data = AbsolutePath(dataPath, DataPackRoot());
+        auto index = requestedIndexPath.empty() ? std::filesystem::path{} : AbsolutePath(requestedIndexPath, DataPackRoot());
         if (index.empty() && !data.empty()) {
             index = data;
             index += L".idx";
@@ -172,12 +163,12 @@ std::size_t ContextBucketBytes(std::string_view context, const std::vector<Entry
 }  // namespace
 
 ExternalFrequencyProvider::ExternalFrequencyProvider(std::filesystem::path path)
-    : path_(Absolute(std::move(path))) {
+    : path_(AbsolutePath(std::move(path), DataPackRoot())) {
     loaded_ = !path_.empty() && table_.Open(path_);
 }
 
 std::filesystem::path ExternalFrequencyProvider::DefaultPath() {
-    const auto root = ExternalLexiconProvider::DataPackRoot();
+    const auto root = DataPackRoot();
     return root.empty() ? std::filesystem::path{} : FindDataPack(root, L"frequency") / L"word-scores.tsv";
 }
 
@@ -227,7 +218,7 @@ bool ExternalFrequencyProvider::CommonWordStartsWith(std::wstring_view prefix, d
 }
 
 ExternalPhraseContextProvider::ExternalPhraseContextProvider(std::filesystem::path path)
-    : path_(Absolute(std::move(path))), indexPath_(RuntimeIndexPath(path_)) {
+    : path_(AbsolutePath(std::move(path), DataPackRoot())), indexPath_(RuntimeIndexPath(path_)) {
     std::vector<std::pair<std::string, std::uint64_t>> rows;
     dataFile_.open(path_, std::ios::binary);
     loaded_ = !path_.empty() && static_cast<bool>(dataFile_) &&
@@ -245,7 +236,7 @@ std::filesystem::path ExternalPhraseContextProvider::RuntimeIndexPath(
 }
 
 std::filesystem::path ExternalPhraseContextProvider::DefaultPath() {
-    const auto root = ExternalLexiconProvider::DataPackRoot();
+    const auto root = DataPackRoot();
     return root.empty() ? std::filesystem::path{} : FindDataPack(root, L"phrase") / L"context-scores.tsv";
 }
 

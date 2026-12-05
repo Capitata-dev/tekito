@@ -345,7 +345,7 @@ void JapaneseComposer::AddTypedForms() {
         std::wstring formReading = reading;
         if (!typedReading && table_ && !keys.empty()) {
             std::wstring kana;
-            for (const auto& token : ParseRomaji(*table_, keys)) kana += ToFullWidthAscii(token.kana);
+            for (const auto& token : ReadRomaji(*table_, keys)) kana += ToFullWidthAscii(token.kana);
             if (!kana.empty()) formReading = ApplyTypingStyle(std::move(kana));
         }
         // Letters alone (q) already offer the other width next; do not move

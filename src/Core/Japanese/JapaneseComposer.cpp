@@ -25,7 +25,7 @@ std::wstring JapaneseComposer::FormText(KanaForm form, std::size_t begin, std::s
         std::wstring keys = KeysFor(begin, length);
         for (auto& ch : keys) ch = static_cast<wchar_t>(std::towlower(ch));
         std::wstring kana;
-        for (const auto& token : ParseRomaji(*table_, keys)) kana += token.kana;
+        for (const auto& token : ReadRomaji(*table_, keys)) kana += token.kana;
         reading = ApplyTypingStyle(ToFullWidthAscii(kana));
     }
     switch (form) {

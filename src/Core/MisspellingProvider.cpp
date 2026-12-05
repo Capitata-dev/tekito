@@ -1,7 +1,6 @@
 #include "Core/MisspellingProvider.h"
 
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 
 #include <algorithm>
 #include <cctype>
@@ -80,21 +79,15 @@ bool ParseLine(std::string_view line, std::string& misspelling, std::string& cor
 WikipediaCommonMisspellingsProvider::WikipediaCommonMisspellingsProvider(
     std::filesystem::path path)
     : path_(std::move(path)), indexPath_(IndexPath(path_)) {
+    path_ = AbsolutePath(std::move(path_), DataPackRoot());
     if (path_.empty()) return;
-    if (path_.is_relative()) {
-        const auto root = ExternalLexiconProvider::DataPackRoot();
-        if (!root.empty()) path_ = root / path_;
-    }
-    std::error_code error;
-    path_ = std::filesystem::absolute(path_, error);
-    if (error || path_.empty()) return;
     indexPath_ = IndexPath(path_);
     dataFile_.open(path_, std::ios::binary);
     loaded_ = static_cast<bool>(dataFile_) && LoadIndex();
 }
 
 std::filesystem::path WikipediaCommonMisspellingsProvider::DefaultPath() {
-    const auto root = ExternalLexiconProvider::DataPackRoot();
+    const auto root = DataPackRoot();
     if (root.empty()) return {};
     return FindDataPack(root, L"wikipedia-common-misspellings") / L"misspellings.tsv";
 }

@@ -1,6 +1,6 @@
 #include "Core/SpellingVariants.h"
 
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 
 #include <fstream>
 #include <string>
@@ -18,7 +18,7 @@ std::wstring Widen(std::string_view ascii) {
 const SpellingVariants& SpellingVariants::Installed() {
     static const SpellingVariants installed = [] {
         SpellingVariants loaded;
-        loaded.Load(ExternalLexiconProvider::PackDirectory(L"spelling-variants") / L"variants.tsv");
+        loaded.Load(PackDirectory(L"spelling-variants") / L"variants.tsv");
         return loaded;
     }();
     return installed;

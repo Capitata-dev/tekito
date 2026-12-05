@@ -47,7 +47,7 @@ bool JapaneseComposer::FixSlips() {
             std::wstring kana;
             std::vector<std::pair<std::size_t, std::size_t>> units;  // kana offset, key offset
             std::size_t key = 0;
-            for (const auto& token : ParseRomaji(*table_, fixed.keys)) {
+            for (const auto& token : ReadRomaji(*table_, fixed.keys)) {
                 units.emplace_back(kana.size(), key);
                 kana += ToFullWidthAscii(token.kana);
                 key += token.keys;
@@ -146,7 +146,7 @@ std::vector<std::pair<PhraseCandidate, std::wstring>> JapaneseComposer::SlipRead
     for (const auto& variant : variants) {
         std::wstring kana;
         bool readable = !variant.empty();
-        for (const auto& token : ParseRomaji(*table_, variant)) {
+        for (const auto& token : ReadRomaji(*table_, variant)) {
             readable = readable && !token.leftover;
             kana += token.kana;
         }
@@ -176,7 +176,7 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
     };
     const auto typedKanaOf = [&](const std::wstring& keys) {
         std::wstring kana;
-        for (const auto& token : ParseRomaji(*table_, keys)) kana += token.kana;
+        for (const auto& token : ReadRomaji(*table_, keys)) kana += token.kana;
         return ApplyTypingStyle(ToFullWidthAscii(kana));
     };
     const auto costOf = [&](const std::optional<PhraseCandidate>& candidate) {

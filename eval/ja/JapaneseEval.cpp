@@ -30,7 +30,7 @@
 
 #include "Core/ConversionEngine.h"
 #include "Core/EnglishSpelling.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "Core/Japanese/LetterOdds.h"
 #include "Core/Japanese/EdgeScorer.h"
 #include "Core/Japanese/Notation.h"
@@ -41,7 +41,6 @@
 #include "Core/Japanese/AiJudge.h"
 #include "Core/Japanese/ChunkJudge.h"
 #include "Core/Japanese/Compounds.h"
-#include "Core/ExternalLexiconProvider.h"
 #include "Core/Japanese/KanjiSets.h"
 #include "Core/Japanese/UnusualReadings.h"
 #include "Core/Japanese/JapaneseData.h"
@@ -135,9 +134,9 @@ void SetNumberWord(tekito::japanese::JapaneseConverter& converter, const std::fi
             // english-names beside the English data).
             static tekito::japanese::WrittenForms forms, names;
             static tekito::japanese::Loanwords latin;
-            if (!latin.HasJapaneseTextCounts()) (void)latin.OpenEnglish(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-english"));
-            if (!forms.IsOpen()) (void)forms.Open(tekito::ExternalLexiconProvider::PackDirectory(L"written-forms"));
-            if (!names.IsOpen()) (void)names.Open(tekito::ExternalLexiconProvider::PackDirectory(L"english-names"));
+            if (!latin.HasJapaneseTextCounts()) (void)latin.OpenEnglish(tekito::PackDirectory(L"japanese-english"));
+            if (!forms.IsOpen()) (void)forms.Open(tekito::PackDirectory(L"written-forms"));
+            if (!names.IsOpen()) (void)names.Open(tekito::PackDirectory(L"english-names"));
             converter.SetKnownLetters([](std::wstring_view letters) {
                 std::wstring lower(letters);
                 for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
@@ -517,7 +516,7 @@ std::vector<std::filesystem::path> gAddedPacks;
 const tekito::japanese::UnusualReadings* InstalledUnusualReadings() {
     static const auto readings = [] {
         auto loaded = std::make_unique<tekito::japanese::UnusualReadings>();
-        if (!loaded->Open(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
+        if (!loaded->Open(tekito::PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
             loaded.reset();
         }
         return loaded;
@@ -574,7 +573,7 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
     // from the installed kanji-sets pack.
     static tekito::japanese::KanjiSets kanjiSets;
     if (const char* kanji = std::getenv("TEKITO_EVAL_KANJI")) {
-        (void)kanjiSets.Load(tekito::ExternalLexiconProvider::PackDirectory(L"kanji-sets") / L"kanji.tsv");
+        (void)kanjiSets.Load(tekito::PackDirectory(L"kanji-sets") / L"kanji.tsv");
         const int range = std::atoi(kanji);
         const char* comma = std::strchr(kanji, ',');
         composer.SetKanjiSets(&kanjiSets);
@@ -1099,19 +1098,19 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     // The written-forms pack beside the English data (TEKITO_DATA_PACK_DIR).
     tekito::japanese::WrittenForms writtenForms;
     if (!std::getenv("TEKITO_EVAL_NO_WRITTEN_FORMS") &&
-        writtenForms.Open(tekito::ExternalLexiconProvider::PackDirectory(L"written-forms"))) {
+        writtenForms.Open(tekito::PackDirectory(L"written-forms"))) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetWrittenForms(&writtenForms);
     }
     // english-names beside it too (TEKITO_EVAL_NO_ENGLISH_NAMES=1: not).
     tekito::japanese::WrittenForms englishNames;
     if (!std::getenv("TEKITO_EVAL_NO_ENGLISH_NAMES") &&
-        englishNames.Open(tekito::ExternalLexiconProvider::PackDirectory(L"english-names"))) {
+        englishNames.Open(tekito::PackDirectory(L"english-names"))) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetEnglishNames(&englishNames);
     }
     // product-names too (TEKITO_EVAL_NO_PRODUCT_NAMES=1: not).
     tekito::japanese::WrittenForms productNames;
     if (!std::getenv("TEKITO_EVAL_NO_PRODUCT_NAMES") &&
-        productNames.Open(tekito::ExternalLexiconProvider::PackDirectory(L"product-names"))) {
+        productNames.Open(tekito::PackDirectory(L"product-names"))) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetProductNames(&productNames);
     }
     // japanese-letter-odds beside japanese-core (TEKITO_EVAL_NO_LETTER_ODDS=1: not).

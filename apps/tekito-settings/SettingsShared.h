@@ -16,8 +16,7 @@
 #define NOMINMAX
 #endif
 
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "Core/Japanese/AiJudge.h"
 #include "Core/Japanese/JapaneseData.h"
 #include "Core/Japanese/RomajiTable.h"

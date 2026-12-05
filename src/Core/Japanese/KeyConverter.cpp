@@ -1,9 +1,9 @@
 #include "Core/Japanese/KeyConverter.h"
 
-#include "Core/Japanese/JapaneseComposer.h"
+#include "Core/Japanese/RomajiReader.h"
 #include "Core/Japanese/JapaneseDictionary.h"
 #include "Core/Japanese/KanaText.h"
-#include "Core/TypoModel.h"
+#include "Core/KeyboardGeometry.h"
 
 #include <algorithm>
 #include <limits>
@@ -197,7 +197,7 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
         std::wstring kana;
         std::vector<std::size_t> keyAfter{i};
         std::size_t position = i;
-        for (const auto& token : JapaneseComposer::ParseRomaji(table_, keys.substr(i))) {
+        for (const auto& token : ReadRomaji(table_, keys.substr(i))) {
             if (token.leftover) break;
             position += token.keys;
             kana += token.kana;
@@ -280,7 +280,7 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     // n the next key decides), so the units before that are read once, from
     // the start.
     if (!path.empty()) {
-        const auto units = JapaneseComposer::ParseRomaji(table_, keys);
+        const auto units = ReadRomaji(table_, keys);
         std::vector<std::size_t> bounds{0};
         for (const auto& unit : units) bounds.push_back(bounds.back() + unit.keys);
 
@@ -306,7 +306,7 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
                     std::vector<std::size_t> keyAfter{bounds[start]};
                     std::size_t meant = skip;
                     std::size_t shortest = kNoKey;
-                    for (const auto& token : JapaneseComposer::ParseRomaji(table_, std::wstring_view(slip.keys).substr(skip))) {
+                    for (const auto& token : ReadRomaji(table_, std::wstring_view(slip.keys).substr(skip))) {
                         if (token.leftover) break;
                         meant += token.keys;
                         kana += token.kana;

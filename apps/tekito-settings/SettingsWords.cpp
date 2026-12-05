@@ -169,7 +169,7 @@ bool SettingsApp::HandleWordsRequest(const std::wstring& type, const std::wstrin
 // The romaji table as its pack has it, for the user's changes over it.
 const tekito::japanese::RomajiTable* SettingsApp::PackRomaji() {
     static const auto table =
-        tekito::japanese::RomajiTable::Load(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-romaji"));
+        tekito::japanese::RomajiTable::Load(tekito::PackDirectory(L"japanese-romaji"));
     return table.get();
 }
 

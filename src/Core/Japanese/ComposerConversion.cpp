@@ -247,7 +247,7 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
             // A slip of a particle (dr): the particle, then the keys as typed.
             if (!chunk->english && !chunk->meant.empty() && table_ && converter_) {
                 std::wstring kana;
-                for (const auto& token : ParseRomaji(*table_, chunk->meant)) kana += token.kana;
+                for (const auto& token : ReadRomaji(*table_, chunk->meant)) kana += token.kana;
                 std::vector<PhraseCandidate> candidates;
                 for (const auto& phrase : ConvertReading(ApplyTypingStyle(kana) + marks, 0, context_, WordsWithEnglish())) {
                     if (!phrase.candidates.empty()) {

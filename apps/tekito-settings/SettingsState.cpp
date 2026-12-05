@@ -6,7 +6,7 @@ namespace tekito::settings {
 
 std::wstring SettingsApp::DataPacksJson() {
     if (!dataPacksJson_.empty()) return dataPacksJson_;
-    const auto root = tekito::ExternalLexiconProvider::DataPackRoot();
+    const auto root = tekito::DataPackRoot();
     std::wstring json = L"[";
     const auto add = [&](const DataPackInfo& pack, const wchar_t* group, bool& valid) {
         tekito::userdata::DataPackStatus status;

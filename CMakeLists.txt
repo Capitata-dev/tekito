@@ -39,10 +39,12 @@ add_library(tekito_core STATIC
     src/Core/CandidateGenerator.cpp
     src/Core/CandidateRanker.cpp
     src/Core/ConversionEngine.cpp
+    src/Core/DataPacks.cpp
     src/Core/ExternalLexiconProvider.cpp
     src/Core/ExternalRankingProviders.cpp
     src/Core/ExternalSlangProvider.cpp
     src/Core/InputStateMachine.cpp
+    src/Core/KeyboardGeometry.cpp
     src/Core/Japanese/JapaneseComposer.cpp
     src/Core/Japanese/ComposerTyping.cpp
     src/Core/Japanese/ComposerLive.cpp
@@ -76,6 +78,7 @@ add_library(tekito_core STATIC
     src/Core/Japanese/PostalCodes.cpp
     src/Core/Japanese/Meanings.cpp
     src/Core/Japanese/KanjiSets.cpp
+    src/Core/Japanese/RomajiReader.cpp
     src/Core/Japanese/RomajiTable.cpp
     src/Core/Japanese/SentenceReranker.cpp
     src/Core/Japanese/SortedTsv.cpp

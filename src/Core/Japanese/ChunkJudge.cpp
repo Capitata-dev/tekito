@@ -1,7 +1,7 @@
 #include "Core/Japanese/ChunkJudge.h"
 
 #include "Core/EnglishSpelling.h"
-#include "Core/Japanese/JapaneseComposer.h"
+#include "Core/Japanese/RomajiReader.h"
 #include "Core/Japanese/JapaneseConverter.h"
 #include "Core/Japanese/KanaText.h"
 #include "Core/Japanese/KeyConverter.h"
@@ -10,7 +10,7 @@
 #include "Core/Japanese/WrittenForms.h"
 #include "Core/RankingData.h"
 #include "Core/RunTogether.h"
-#include "Core/TypoModel.h"
+#include "Core/KeyboardGeometry.h"
 
 #include <algorithm>
 #include <cwctype>
@@ -199,7 +199,7 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     // How the keys read as romaji.
     std::wstring kana;
     bool readable = true;
-    for (const auto& token : JapaneseComposer::ParseRomaji(table_, keys)) {
+    for (const auto& token : ReadRomaji(table_, keys)) {
         readable = readable && !token.leftover;
         kana += token.kana;
     }
@@ -526,7 +526,7 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
     }
     const auto kanaOf = [&](std::wstring_view part) -> std::optional<std::wstring> {
         std::wstring kana;
-        for (const auto& token : JapaneseComposer::ParseRomaji(table_, part)) {
+        for (const auto& token : ReadRomaji(table_, part)) {
             if (token.leftover) return std::nullopt;
             kana += token.kana;
         }
@@ -770,7 +770,7 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
                 // between hyphens is no English word (double-check is).
                 if (keys.find(L'-') != std::wstring_view::npos) {
                     bool kanaThroughout = true;
-                    for (const auto& token : JapaneseComposer::ParseRomaji(table_, keys)) {
+                    for (const auto& token : ReadRomaji(table_, keys)) {
                         kanaThroughout = kanaThroughout && !token.leftover;
                     }
                     bool allWords = true;
@@ -790,7 +790,7 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
             auto again = Judge(keys, kSentenceChunks, false, spelling, text, englishSentences);
             std::wstring kana;
             bool readable = true;
-            for (const auto& token : JapaneseComposer::ParseRomaji(table_, keys)) {
+            for (const auto& token : ReadRomaji(table_, keys)) {
                 readable = readable && !token.leftover;
                 kana += token.kana;
             }
@@ -866,9 +866,9 @@ bool ChunkJudge::EnglishThenJapanese(std::wstring_view keys) const {
             continue;
         }
         bool readable = true;
-        for (const auto& token : JapaneseComposer::ParseRomaji(table_, rest)) readable = readable && !token.leftover;
+        for (const auto& token : ReadRomaji(table_, rest)) readable = readable && !token.leftover;
         bool englishReadable = true;
-        for (const auto& token : JapaneseComposer::ParseRomaji(table_, keys.substr(0, at))) {
+        for (const auto& token : ReadRomaji(table_, keys.substr(0, at))) {
             englishReadable = englishReadable && !token.leftover;
         }
         if (readable && !englishReadable) return true;

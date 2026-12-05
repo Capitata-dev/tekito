@@ -7,11 +7,12 @@
 #include "Core/Japanese/JapaneseLearning.h"
 #include "Core/Japanese/KanaSlips.h"
 #include "Core/Japanese/KanaText.h"
-#include "Core/TypoModel.h"
+#include "Core/KeyboardGeometry.h"
 #include "Core/Japanese/KeyConverter.h"
 #include "Core/Japanese/ChunkJudge.h"
 #include "Core/Japanese/Loanwords.h"
 #include "Core/Japanese/PostalCodes.h"
+#include "Core/Japanese/RomajiReader.h"
 #include "Core/Japanese/RomajiTable.h"
 #include "Core/Japanese/SentenceReranker.h"
 #include "Core/Japanese/AiJudge.h"
@@ -145,13 +146,6 @@ inline std::wstring ChangeCase(std::wstring text, int letterCase) {
         break;
     }
     return text;
-}
-
-// Letters the romaji table left as they were (shown full-width).
-inline std::size_t LeftoverLetters(std::wstring_view reading) {
-    return static_cast<std::size_t>(std::count_if(reading.begin(), reading.end(), [](wchar_t c) {
-        return (c >= L'\xFF21' && c <= L'\xFF3A') || (c >= L'\xFF41' && c <= L'\xFF5A');
-    }));
 }
 
 // Slip candidates for the list (AddSlipCandidates). Any letter may have been

@@ -21,7 +21,7 @@
 #include "Core/Japanese/SentenceReranker.h"
 #include "Core/ConversionEngine.h"
 #include "Core/EnglishSpelling.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "Core/Japanese/Meanings.h"
 #include "UserData/JapaneseSettings.h"
 #include "UserData/UserSettings.h"
@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
     // what the sentence check (japanese-reranker) makes of it.
     if (argc > 2 && std::string(argv[2]) == "score") {
         tekito::japanese::SentenceReranker reranker;
-        if (!reranker.Open(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-reranker"))) return 3;
+        if (!reranker.Open(tekito::PackDirectory(L"japanese-reranker"))) return 3;
         std::ifstream lines(argv[1], std::ios::binary);
         for (std::string line; std::getline(lines, line);) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
     // (japanese-lm) has them.
     if (argc > 2 && std::string(argv[2]) == "topic") {
         tekito::japanese::LanguageModel model;
-        if (!model.Open(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-lm"))) return 3;
+        if (!model.Open(tekito::PackDirectory(L"japanese-lm"))) return 3;
         std::ifstream lines(argv[1], std::ios::binary);
         const auto show = [](const std::optional<double>& value) {
             return value ? std::to_string(*value).substr(0, 5) : std::string("-");
@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
     // it in that language, and what form of another word it is.
     if (argc > 3 && std::string(argv[2]) == "meanings") {
         tekito::japanese::MeaningDictionary meanings;
-        if (!meanings.Open(tekito::ExternalLexiconProvider::DataPackRoot())) return 3;
+        if (!meanings.Open(tekito::DataPackRoot())) return 3;
         const std::string want = argv[3];
         const auto language = want == "ja"   ? tekito::japanese::MeaningLanguage::Japanese
                               : want == "en" ? tekito::japanese::MeaningLanguage::English

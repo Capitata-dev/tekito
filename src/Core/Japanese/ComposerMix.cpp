@@ -44,7 +44,7 @@ std::optional<std::wstring> JapaneseComposer::RunTogetherEnglish(bool* foreign) 
     const std::wstring keys = Keys(false);
     const auto kanaOf = [&](std::wstring_view part) -> std::optional<std::wstring> {
         std::wstring kana;
-        for (const auto& token : ParseRomaji(*table_, part)) {
+        for (const auto& token : ReadRomaji(*table_, part)) {
             if (token.leftover) return std::nullopt;
             kana += token.kana;
         }
@@ -504,7 +504,7 @@ std::optional<std::wstring> JapaneseComposer::MixSplitShown(bool convert) const 
         const bool nTaken = pending > 0 || !marks.empty();
         const auto kanaOf = [&](std::wstring_view part, bool atEnd = false) -> std::optional<std::wstring> {
             std::wstring kana;
-            const auto tokens = ParseRomaji(*table_, part);
+            const auto tokens = ReadRomaji(*table_, part);
             for (std::size_t t = 0; t < tokens.size(); ++t) {
                 const auto& token = tokens[t];
                 if (token.leftover) {
@@ -1227,7 +1227,7 @@ ChunkJudge::Judgement JapaneseComposer::JudgeChunk(std::wstring_view keys) const
 void JapaneseComposer::ApplyLearnedLanguage(ChunkJudge::Judgement& judged, std::wstring_view keys) const {
     if (!learning_ || !judged.either || !table_ || keys.empty()) return;
     std::wstring kana;
-    for (const auto& token : ParseRomaji(*table_, keys)) {
+    for (const auto& token : ReadRomaji(*table_, keys)) {
         if (token.leftover) return;
         kana += token.kana;
     }

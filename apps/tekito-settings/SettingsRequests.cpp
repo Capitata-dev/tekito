@@ -432,7 +432,7 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
             hwnd_, L"open", kPublisherWebsite, nullptr, nullptr, SW_SHOWNORMAL));
         Reply(requestId, result > 32, result > 32 ? L"" : Text(L"The website could not be opened.", L"Web サイトを開けませんでした。"));
     } else if (type == L"notices.open") {
-        const auto path = tekito::ExternalLexiconProvider::DataPackRoot();
+        const auto path = tekito::DataPackRoot();
         const auto result = path.empty() ? 0 : reinterpret_cast<INT_PTR>(ShellExecuteW(
             hwnd_, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
         Reply(requestId, result > 32, result > 32 ? L"" : Text(L"The data folder could not be opened.", L"データのフォルダーを開けませんでした。"));

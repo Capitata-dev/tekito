@@ -91,7 +91,7 @@ std::optional<int> InstallAiFromCommandLine() {
     if (model == 0) return std::nullopt;
     if (model < 0) return 4;
     using tekito::userdata::AiModelInstallError;
-    const auto error = DownloadAiModel(model, tekito::ExternalLexiconProvider::DataPackRoot());
+    const auto error = DownloadAiModel(model, tekito::DataPackRoot());
     if (error == AiModelInstallError::Download) return 3;
     if (error != AiModelInstallError::None) return 4;
     const auto repository = tekito::userdata::CreateDefaultUserDataRepository();

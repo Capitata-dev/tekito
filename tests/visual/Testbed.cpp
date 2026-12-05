@@ -21,7 +21,7 @@
 // placement, Word or a browser. Check those with the input method registered.
 #include "Core/ConversionEngine.h"
 #include "Core/EnglishSpelling.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "Core/InputStateMachine.h"
 #include "Core/Japanese/JapaneseComposer.h"
 #include "Core/Japanese/JapaneseData.h"
@@ -229,7 +229,7 @@ std::wstring StatusLine(const Testbed& bed) {
         line += L"  |  Japanese (F11)  |  Ctrl+L clears";
         return line;
     }
-    line += L"  |  data: " + tekito::ExternalLexiconProvider::DataPackRoot().wstring();
+    line += L"  |  data: " + tekito::DataPackRoot().wstring();
     const auto missing = ja::MissingJapaneseData();
     if (!missing.empty()) {
         line += L"  |  missing:";

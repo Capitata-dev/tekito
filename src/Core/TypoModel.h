@@ -14,10 +14,6 @@ struct TypoEvidence {
     bool qwertyNeighbor{false};
 };
 
-// Whether two letters sit next to each other on a QWERTY keyboard (same
-// row, or the row above or below).
-[[nodiscard]] bool AreQwertyNeighbors(wchar_t left, wchar_t right) noexcept;
-
 // Whether `typed` reads as `word` typed with slips a hand makes: a key next
 // to the right one (or a vowel for another, as English is misspelled), two
 // keys swapped, a key left out, or one added next to

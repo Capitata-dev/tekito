@@ -1,7 +1,7 @@
 #include "Core/BuiltinLexicon.h"
 #include "Core/CandidateRanker.h"
 #include "Core/CandidateEngine.h"
-#include "Core/DataPackPath.h"
+#include "Core/DataPacks.h"
 #include "Core/ExternalLexiconProvider.h"
 #include "Core/ExternalSlangProvider.h"
 #include "Core/ExternalRankingProviders.h"
@@ -60,7 +60,7 @@ void Require(bool condition, const char* message) {
 // installed; every other pack is required.
 bool OptionalPackInstalled(const wchar_t* packId) {
     const bool installed = std::filesystem::exists(
-        tekito::ExternalLexiconProvider::PackDirectory(packId) / L"manifest.json");
+        tekito::PackDirectory(packId) / L"manifest.json");
     if (!installed) {
         std::wcout << L"skipped: checks that need the " << packId << L" pack\n";
     }
@@ -1037,7 +1037,7 @@ void TestInstalledDataPacks() {
     }
 
     const tekito::ExternalSlangProvider social(
-        tekito::ExternalLexiconProvider::PackDirectory(L"social-expression") / L"entries.tsv",
+        tekito::PackDirectory(L"social-expression") / L"entries.tsv",
         tekito::CandidateSourceSocialExpression);
     Require(social.IsLoaded(), "Social Expressions Data Pack loads through its index");
     bool socialFound = false;
@@ -1051,7 +1051,7 @@ void TestInstalledDataPacks() {
     Require(socialFound, "Social Expressions provider serves chat candidates without auto policy");
 
     const tekito::ExternalSlangProvider phonetic(
-        tekito::ExternalLexiconProvider::PackDirectory(L"japanese-phonetic") / L"entries.tsv",
+        tekito::PackDirectory(L"japanese-phonetic") / L"entries.tsv",
         tekito::CandidateSourceJapanesePhonetic);
     Require(phonetic.IsLoaded(), "Japanese Phonetic Data Pack loads through its index");
     bool phoneticFound = false;
@@ -1365,7 +1365,7 @@ void TestEnglishWritingOptions() {
     // Next-word predictions come from the phrase pack, built locally (not in
     // the repository): checked where it is there.
     std::error_code noPhrase;
-    if (std::filesystem::is_directory(tekito::ExternalLexiconProvider::PackDirectory(L"phrase"), noPhrase)) {
+    if (std::filesystem::is_directory(tekito::PackDirectory(L"phrase"), noPhrase)) {
         Require(to != next.end() && to - next.begin() <= 3, "I want t: to is predicted on the first page");
     }
     Require(!next.empty() && (next.front().sourceFlags & tekito::CandidateSourcePrediction) == 0,
@@ -1499,7 +1499,7 @@ void TestLocalDataPackProviders() {
     Require(slang.IsLoaded(), "TEKITO-owned slang pack is loaded from the data root");
     Require(foundSlang, "TEKITO-owned slang provider returns the expected expansion metadata");
 
-    const auto dataRoot = tekito::ExternalLexiconProvider::DataPackRoot();
+    const auto dataRoot = tekito::DataPackRoot();
     const tekito::ExternalSlangProvider wiktionary(
         tekito::FindDataPack(dataRoot, L"wiktionary-slang") / L"entries.tsv",
         tekito::CandidateSourceWiktionary);
@@ -2032,7 +2032,7 @@ void TestDataPackValidation() {
                 !tekito::userdata::IsPlainPackId(L"../outside") && !tekito::userdata::IsPlainPackId(L"a\\b") &&
                 !tekito::userdata::IsPlainPackId(L"C:") && !tekito::userdata::IsPlainPackId(L"Japanese-Core"),
             "a pack name is never a path");
-    const auto dataRoot = tekito::ExternalLexiconProvider::DataPackRoot();
+    const auto dataRoot = tekito::DataPackRoot();
     for (const auto& pack : {L"standard-english", L"wikipedia-common-misspellings",
                              L"dictionary-display", L"frequency", L"phrase", L"slang",
                              L"wiktionary-slang", L"proper-nouns", L"pronunciation",

@@ -1,4 +1,6 @@
 #include "Core/CandidateGenerator.h"
+
+#include "Core/KeyboardGeometry.h"
 #include "Core/SpellingVariants.h"
 
 #include "Core/UserLearning.h"

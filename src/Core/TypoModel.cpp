@@ -1,5 +1,7 @@
 #include "Core/TypoModel.h"
 
+#include "Core/KeyboardGeometry.h"
+
 #include <algorithm>
 #include <array>
 #include <cwctype>
@@ -129,39 +131,13 @@ bool IsOneInsertedCharacterVariant(std::wstring_view longer,
     return true;
 }
 
-struct KeyPosition {
-    int row;
-    int column;
-};
-
-KeyPosition QwertyPosition(wchar_t character) noexcept {
-    const auto lower = static_cast<wchar_t>(std::towlower(character));
-    constexpr std::wstring_view rows[] = {L"qwertyuiop", L"asdfghjkl", L"zxcvbnm"};
-    for (int row = 0; row < 3; ++row) {
-        const auto index = rows[row].find(lower);
-        if (index != std::wstring_view::npos) {
-            return {row, static_cast<int>(index)};
-        }
-    }
-    return {-1, -1};
-}
-
-bool IsQwertyNeighbor(wchar_t left, wchar_t right) noexcept {
-    const auto leftPosition = QwertyPosition(left);
-    const auto rightPosition = QwertyPosition(right);
-    if (leftPosition.row < 0 || rightPosition.row < 0) return false;
-    const int rowDelta = std::abs(leftPosition.row - rightPosition.row);
-    const int columnDelta = std::abs(leftPosition.column - rightPosition.column);
-    return rowDelta == 0 ? columnDelta == 1 : rowDelta == 1 && columnDelta <= 1;
-}
-
 bool IsQwertyNeighborVariant(std::wstring_view input,
                              std::wstring_view target) noexcept {
     if (input.size() != target.size()) return false;
     bool foundDifference = false;
     for (std::size_t index = 0; index < input.size(); ++index) {
         if (input[index] == target[index]) continue;
-        if (foundDifference || !IsQwertyNeighbor(input[index], target[index])) return false;
+        if (foundDifference || !AreQwertyNeighbors(input[index], target[index])) return false;
         foundDifference = true;
     }
     return foundDifference;
@@ -183,10 +159,6 @@ double TypoModel::WeightedCost(std::wstring_view input, std::wstring_view target
     return WeightedEditDistance(input, target);
 }
 
-bool AreQwertyNeighbors(wchar_t left, wchar_t right) noexcept {
-    return IsQwertyNeighbor(left, right);
-}
-
 bool IsPlausibleSlip(std::wstring_view typed, std::wstring_view word) noexcept {
     constexpr int kFar = 3;  // a letter for one far from it: no slip
     constexpr std::size_t kLongest = 40;
@@ -206,7 +178,7 @@ bool IsPlausibleSlip(std::wstring_view typed, std::wstring_view word) noexcept {
                 // A vowel for another is how English is misspelled (definately,
                 // Hallo): as likely as a key next to it.
                 const auto vowel = [](wchar_t c) { return std::wstring_view(L"aeiou").find(c) != std::wstring_view::npos; };
-                const int change = a == b ? 0 : IsQwertyNeighbor(a, b) || (vowel(a) && vowel(b)) ? 1 : kFar;
+                const int change = a == b ? 0 : AreQwertyNeighbors(a, b) || (vowel(a) && vowel(b)) ? 1 : kFar;
                 best = std::min(best, cost[i - 1][j - 1] + change);
             }
             // A letter left out.
@@ -214,8 +186,8 @@ bool IsPlausibleSlip(std::wstring_view typed, std::wstring_view word) noexcept {
             // A key added: next to a key around it, or the same again.
             if (i > 0) {
                 const wchar_t extra = lower(typed[i - 1]);
-                const bool near = (i > 1 && (lower(typed[i - 2]) == extra || IsQwertyNeighbor(lower(typed[i - 2]), extra))) ||
-                                  (i < n && (lower(typed[i]) == extra || IsQwertyNeighbor(lower(typed[i]), extra)));
+                const bool near = (i > 1 && (lower(typed[i - 2]) == extra || AreQwertyNeighbors(lower(typed[i - 2]), extra))) ||
+                                  (i < n && (lower(typed[i]) == extra || AreQwertyNeighbors(lower(typed[i]), extra)));
                 best = std::min(best, cost[i - 1][j] + (near ? 1 : 2));
             }
             // Two keys swapped.

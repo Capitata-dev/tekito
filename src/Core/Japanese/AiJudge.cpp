@@ -1,6 +1,6 @@
 #include "Core/Japanese/AiJudge.h"
 
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -163,7 +163,7 @@ std::wstring_view AiModelPack(AiModel model) noexcept {
 
 AiModelKind ReadAiModelKind(AiModel model) {
     AiModelKind kind;
-    const auto directory = ExternalLexiconProvider::PackDirectory(AiModelPack(model));
+    const auto directory = PackDirectory(AiModelPack(model));
     std::ifstream in(directory / L"manifest.json", std::ios::binary);
     const std::string manifest((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     // "prompt": "tekito-reading-v1" marks a model trained for conversion;
@@ -361,7 +361,7 @@ std::wstring HelperPath() {
             std::wstring local = file.substr(0, slash + 1) + L"TekitoAI.exe";
             if (GetFileAttributesW(local.c_str()) != INVALID_FILE_ATTRIBUTES) return local;
         }
-        const auto root = ExternalLexiconProvider::DataPackRoot();
+        const auto root = DataPackRoot();
         return root.empty() ? std::wstring() : (root / std::wstring(kRuntimePack) / L"TekitoAI.exe").wstring();
     }();
     return path;

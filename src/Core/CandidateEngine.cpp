@@ -2,6 +2,7 @@
 
 #include "Core/AutoApplyPolicy.h"
 #include "Core/BuiltinLexicon.h"
+#include "Core/DataPacks.h"
 #include "Core/ExternalLexiconProvider.h"
 #include "Core/ExternalRankingProviders.h"
 #include "Core/ExternalSlangProvider.h"
@@ -51,17 +52,17 @@ struct SharedProviders {
     SharedProviders()
         : externalProvider(ExternalLexiconProvider::DefaultPath()),
           slangProvider(ExternalSlangProvider::DefaultPath()),
-          wiktionarySlangProvider(ExternalLexiconProvider::PackDirectory(L"wiktionary-slang") / L"entries.tsv",
+          wiktionarySlangProvider(PackDirectory(L"wiktionary-slang") / L"entries.tsv",
                                   CandidateSourceWiktionary),
-          properNounProvider(ExternalLexiconProvider::PackDirectory(L"proper-nouns") / L"entries.tsv",
+          properNounProvider(PackDirectory(L"proper-nouns") / L"entries.tsv",
                              CandidateSourceProperNoun),
-          namesProvider(ExternalLexiconProvider::PackDirectory(L"english-names") / L"entries.tsv",
+          namesProvider(PackDirectory(L"english-names") / L"entries.tsv",
                         CandidateSourceProperNoun),
-          emojiProvider(ExternalLexiconProvider::PackDirectory(L"emoji") / L"entries.tsv",
+          emojiProvider(PackDirectory(L"emoji") / L"entries.tsv",
                         CandidateSourceEmoji),
-          socialExpressionProvider(ExternalLexiconProvider::PackDirectory(L"social-expression") / L"entries.tsv",
+          socialExpressionProvider(PackDirectory(L"social-expression") / L"entries.tsv",
                                    CandidateSourceSocialExpression),
-          japanesePhoneticProvider(ExternalLexiconProvider::PackDirectory(L"japanese-phonetic") / L"entries.tsv",
+          japanesePhoneticProvider(PackDirectory(L"japanese-phonetic") / L"entries.tsv",
                                    CandidateSourceJapanesePhonetic),
           wikipediaProvider(WikipediaCommonMisspellingsProvider::DefaultPath()),
           frequencyProvider(ExternalFrequencyProvider::DefaultPath()),

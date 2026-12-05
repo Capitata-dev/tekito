@@ -1,7 +1,6 @@
 #include "Core/ExternalSlangProvider.h"
 
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Core/DataPacks.h"
 #include "Core/Utf8.h"
 
 #include <algorithm>
@@ -24,15 +23,6 @@ std::string_view Trim(std::string_view value) {
     while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) value.remove_prefix(1);
     while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.remove_suffix(1);
     return value;
-}
-
-std::filesystem::path Absolute(std::filesystem::path path,
-                               const std::filesystem::path& base) {
-    if (path.empty()) return {};
-    if (path.is_relative() && !base.empty()) path = base / path;
-    std::error_code error;
-    const auto absolute = std::filesystem::absolute(path, error);
-    return error ? std::filesystem::path{} : absolute;
 }
 
 std::wstring Wide(std::string_view text) {
@@ -134,7 +124,7 @@ void Emit(std::string_view line, std::uint32_t sourceFlags,
 
 ExternalSlangProvider::ExternalSlangProvider(std::filesystem::path path,
                                              std::uint32_t sourceFlags)
-    : path_(Absolute(std::move(path), ExternalLexiconProvider::DataPackRoot())),
+    : path_(AbsolutePath(std::move(path), DataPackRoot())),
       sourceFlags_(sourceFlags) {
     if (path_.empty()) return;
     indexPath_ = path_;
@@ -144,7 +134,7 @@ ExternalSlangProvider::ExternalSlangProvider(std::filesystem::path path,
 }
 
 std::filesystem::path ExternalSlangProvider::DefaultPath() {
-    const auto root = ExternalLexiconProvider::DataPackRoot();
+    const auto root = DataPackRoot();
     return root.empty() ? std::filesystem::path{} : FindDataPack(root, L"slang") / L"entries.tsv";
 }
 
