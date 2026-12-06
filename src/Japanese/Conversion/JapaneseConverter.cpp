@@ -16,6 +16,7 @@
 
 #include <fstream>
 #include "Japanese/Text/Notation.h"
+#include "Japanese/Text/Particles.h"
 #include "Japanese/Conversion/TopicVectors.h"
 
 #include <algorithm>
@@ -451,14 +452,13 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
     const auto kana = [](wchar_t c) { return c >= L'\x3041' && c <= L'\x3096'; };
     constexpr std::wstring_view kNoStart = L"っんーぁぃぅぇぉゃゅょゎ";
     constexpr std::wstring_view kAfterSmallTsu = L"くとぷちつすどぐじずぶ";
-    constexpr std::wstring_view kParticles = L"のはがをにでともへや";
     for (std::size_t i = 0; i < n; ++i) {
         if (!kana(reading[i]) || kNoStart.find(reading[i]) != std::wstring_view::npos) continue;
         for (std::size_t end = i + 1; end <= n && end - i <= kLongestLoanword; ++end) {
             if (!kana(reading[end - 1]) || crosses(i, end)) break;
             // Not over a particle (脇のハッチ: not ワキノハッチ); one may start it
             // (トップ) or end it after っ (グロット).
-            if (end - 1 > i && kParticles.find(reading[end - 1]) != std::wstring_view::npos &&
+            if (end - 1 > i && IsParticle(reading[end - 1], ParticleRole::EndsPhrase) &&
                 reading[end - 2] != L'っ') {
                 break;
             }
@@ -482,7 +482,8 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
 bool IsContentChar(wchar_t c) noexcept {
     return (c >= 0x3400 && c <= 0x9FFF) || c == 0x3005 || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC;
 }
-bool IsParticle(wchar_t c) noexcept { return std::wstring_view(L"をにがでへとの").find(c) != std::wstring_view::npos; }
+// A particle japanese-collocations counted words across (映画を見る).
+bool IsPairParticle(wchar_t c) noexcept { return IsParticle(c, ParticleRole::Collocation); }
 // The run of kanji and katakana a text starts with, and the one it ends with
 // (as japanese-collocations counts words: 直 of 直した).
 std::wstring_view LeadingContent(std::wstring_view text) noexcept {
@@ -1142,12 +1143,12 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     const auto lead = AfterParticle(text);
                     if (spanIndex > 0 && !lead.empty()) {
                         const auto& before = spanTexts[spanIndex - 1];
-                        if (!before.empty() && IsParticle(before.back())) {
+                        if (!before.empty() && IsPairParticle(before.back())) {
                             const auto x = TrailingContent(std::wstring_view(before).substr(0, before.size() - 1));
                             if (const auto f = collocations_->Fit(x, before.back(), lead)) fit += std::clamp(*f, -4.0, weights_.collocationCeiling);
                         }
                     }
-                    if (spanIndex + 1 < spans.size() && !text.empty() && IsParticle(text.back())) {
+                    if (spanIndex + 1 < spans.size() && !text.empty() && IsPairParticle(text.back())) {
                         const auto x = TrailingContent(std::wstring_view(text).substr(0, text.size() - 1));
                         const auto y = AfterParticle(spanTexts[spanIndex + 1]);
                         if (const auto f = collocations_->Fit(x, text.back(), y)) fit += std::clamp(*f, -4.0, weights_.collocationCeiling);

@@ -1,5 +1,6 @@
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Composition/ComposerShared.h"
+#include "Japanese/Text/Particles.h"
 
 // Candidate lists: numbers in their style, other forms of what was typed,
 // longer words, chunk candidates, loanwords, dates and symbols, and the order
@@ -800,9 +801,8 @@ void JapaneseComposer::AddLongVowelWords(std::vector<PhraseCandidate>& candidate
     // バージョン): the reading with ー, when it is a katakana word, with a
     // particle after it kept as it is.
     if (!converter_ || candidates.empty() || reading.size() < 3) return;
-    constexpr std::wstring_view kParticles = L"をがにでのはともへや";
     for (const std::size_t rest : {std::size_t{0}, std::size_t{1}}) {
-        if (rest > 0 && (reading.size() < 4 || kParticles.find(reading.back()) == std::wstring_view::npos)) continue;
+        if (rest > 0 && (reading.size() < 4 || !IsParticle(reading.back(), ParticleRole::EndsPhrase))) continue;
         const auto word = reading.substr(0, reading.size() - rest);
         const std::wstring drawn = LongVowelReading(word);
         if (drawn == word || !converter_->IsWord(drawn)) continue;

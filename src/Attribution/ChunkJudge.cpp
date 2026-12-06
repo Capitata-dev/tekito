@@ -4,6 +4,7 @@
 #include "Japanese/Romaji/RomajiReader.h"
 #include "Japanese/Conversion/JapaneseConverter.h"
 #include "Japanese/Text/KanaText.h"
+#include "Japanese/Text/Particles.h"
 #include "Japanese/Slips/KeyConverter.h"
 #include "Attribution/LetterOdds.h"
 #include "Japanese/Dictionary/Loanwords.h"
@@ -25,16 +26,13 @@ bool ChunkJudge::MayStartEnglishWord(std::wstring_view keys) const noexcept {
 
 namespace {
 
-// The particles that follow an English noun (Stack Overflowで, GitHubに).
-constexpr std::wstring_view kParticles[] = {L"de", L"ga", L"ni", L"wo", L"ha", L"wa", L"no", L"mo", L"ka",
-                                            L"ya", L"ne", L"yo", L"na", L"da", L"e", L"he", L"te"};
-
 // The particle two keys are one slip from: a neighboring key, or the two
 // swapped (dr: de, ow: wo).
 std::wstring_view SlipOfParticle(std::wstring_view keys) {
     if (keys.size() != 2) return {};
-    for (const auto particle : kParticles) {
-        if (particle.size() != 2) continue;
+    for (const auto& row : Particles()) {
+        const auto particle = row.typed;
+        if (!row.Has(ParticleRole::AfterEnglish) || particle.size() != 2) continue;
         const bool swapped = keys[0] == particle[1] && keys[1] == particle[0];
         const bool first = keys[0] == particle[0] && AreQwertyNeighbors(keys[1], particle[1]);
         const bool second = keys[1] == particle[1] && AreQwertyNeighbors(keys[0], particle[0]);
@@ -295,7 +293,7 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     // English so far with no Japanese: an English sentence.
     const bool englishSentence = englishBefore >= kEnglishSentence || (englishBefore > 0 && !japaneseInSentence);
     if (keys.size() <= 2 && readable) {
-        const bool particle = std::find(std::begin(kParticles), std::end(kParticles), keys) != std::end(kParticles);
+        const bool particle = IsTypedParticle(keys, ParticleRole::AfterEnglish);
         // English before, or the start of a sentence (do you, so far).
         const bool sentenceStart = englishBefore == 0 && !japaneseInSentence;
         const bool after = keys == L"to" ? englishSentence : englishBefore > 0 || sentenceStart;
@@ -478,7 +476,7 @@ std::optional<std::vector<std::wstring>> ChunkJudge::EnglishWords(std::wstring_v
     // Nor a name or an acronym (Kara, NIH) unless common, but a product
     // written with a capital inside (GitHub).
     const auto known = [&](std::wstring_view word) {
-        if (std::find(std::begin(kParticles), std::end(kParticles), word) != std::end(kParticles)) return false;
+        if (IsTypedParticle(word, ParticleRole::AfterEnglish)) return false;
         const double score = english_.Score(word);
         if (word.size() <= kShortWord || score >= thresholds_.commonWord) return score >= thresholds_.commonWord;
         if (score < thresholds_.knownWord) return false;
@@ -540,7 +538,7 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
     const auto japaneseCost = [&](std::size_t begin, std::size_t end) -> std::optional<std::int64_t> {
         if (begin == end) return 0;
         if (end - begin <= kShortPiece &&
-            std::find(std::begin(kParticles), std::end(kParticles), keys.substr(begin, end - begin)) == std::end(kParticles)) {
+            !IsTypedParticle(keys.substr(begin, end - begin), ParticleRole::AfterEnglish)) {
             return std::nullopt;
         }
         const auto key = std::make_pair(begin, end);

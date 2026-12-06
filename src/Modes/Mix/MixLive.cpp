@@ -1,5 +1,6 @@
 #include "Modes/Mix/MixComposer.h"
 #include "Japanese/Composition/ComposerShared.h"
+#include "Japanese/Text/Particles.h"
 
 // Mix: what shows while a chunk is typed: its letters, English run into
 // Japanese as Space will split it, and the live conversion.
@@ -52,9 +53,8 @@ std::optional<std::wstring> MixComposer::TypedLetters() const {
             return false;
         }
         if (lower.size() <= 2) {
-            constexpr std::wstring_view kParticles[] = {L"no", L"ni", L"ga", L"wo", L"de", L"ha", L"wa", L"mo", L"to", L"he", L"ya"};
             const auto english = std::count_if(settled_.begin(), settled_.end(), [](const SettledChunk& c) { return c.isEnglish; });
-            return english == 1 && std::find(std::begin(kParticles), std::end(kParticles), lower) != std::end(kParticles) &&
+            return english == 1 && IsTypedParticle(lower, ParticleRole::EndsPhrase) &&
                    !JudgeChunk(lower).english;
         }
         if (chunkJudge_->MayStartEnglishWord(lower)) return false;
@@ -228,14 +228,12 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
                     // Else letters no kana takes at the start with a
                     // particle after them (pcwoka: pc, then をか), the fewest
                     // of them; not an English word still being typed (docke).
-                    constexpr std::wstring_view kParticles[] = {L"wo", L"ga", L"ni", L"de", L"ha", L"wa", L"no", L"mo", L"to"};
                     const std::wstring typedTail = last && marks.empty() ? keys.substr(keys.size() - pending) : std::wstring{};
                     const bool englishGoingOn = chunkJudge_->MayStartEnglishWord(std::wstring(run) + typedTail);
                     for (std::size_t cut = 2; !englishGoingOn && parts.empty() && cut < run.size() && cut <= kTyping; ++cut) {
                         if (kanaOf(run.substr(0, cut))) continue;
                         const std::wstring_view after = run.substr(cut);
-                        if (std::none_of(std::begin(kParticles), std::end(kParticles),
-                                         [&](std::wstring_view particle) { return after.starts_with(particle); })) {
+                        if (!StartsWithTypedParticle(after, ParticleRole::SplitsLetters)) {
                             continue;
                         }
                         const auto rest = kanaOf(after, last);
