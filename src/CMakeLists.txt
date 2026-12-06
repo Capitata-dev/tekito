@@ -2,6 +2,7 @@
 # modules below it (scripts/verify.ps1 checks the includes):
 #
 #   Foundation
+#   Foundation <- Keys
 #   Japanese/Text <- Japanese/Romaji, Japanese/Dictionary, Special
 #   Japanese/Dictionary <- Japanese/Conversion <- Japanese/Slips,
 # Japanese/Learning
@@ -14,6 +15,7 @@
 #
 # Without Windows only these build.
 add_subdirectory(Foundation)
+add_subdirectory(Keys)
 add_subdirectory(Japanese)
 add_subdirectory(Special)
 add_subdirectory(English)

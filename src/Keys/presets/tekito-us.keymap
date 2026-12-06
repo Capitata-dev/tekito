@@ -1,0 +1,117 @@
+# TEKITO's own keys, for a US keyboard.
+# state	key	operation	argument (see src/Keys/Keymap.h)
+
+# Anywhere: the mode.
+Any	HankakuZenkaku	NextMode	japanese,mix,auto
+Any	Shift+HankakuZenkaku	NextMode	japanese,mix,auto
+Any	ImeOn	JapaneseOn
+Any	ImeOff	JapaneseOff
+Any	Alt+`	NextMode	japanese,mix,auto
+
+# Nothing typed.
+Idle	Space	InsertSpace
+Idle	Shift+Space	InsertOtherSpace
+Idle	Ctrl+Backspace	UndoCommit
+
+# Anything typed.
+Composing	Space	Convert
+Composing	Shift+Space	Convert
+Composing	Enter	Commit
+Composing	Shift+Enter	CommitToFocus
+Composing	Backspace	Backspace
+Composing	Shift+Backspace	Backspace
+Composing	Esc	Cancel
+Composing	Shift+Esc	Cancel
+Composing	F6	ToHiragana
+Composing	F7	ToKatakana
+Composing	F8	ToHalfKatakana
+Composing	F9	ToWideAlphanumeric
+Composing	F10	ToHalfAlphanumeric
+Composing	Shift+F6	ToHiragana
+Composing	Shift+F7	ToKatakana
+Composing	Shift+F8	ToHalfKatakana
+Composing	Shift+F9	ToWideAlphanumeric
+Composing	Shift+F10	ToHalfAlphanumeric
+Composing	Ctrl+U	ToHiragana
+Composing	Ctrl+I	ToKatakana
+Composing	Ctrl+O	ToHalfKatakana
+Composing	Ctrl+P	ToWideAlphanumeric
+Composing	Ctrl+T	ToHalfAlphanumeric
+Composing	Ctrl+Delete	Forget
+
+# Typed, not converted: the arrows move in the typed text.
+Composition	Left	CaretLeft
+Composition	Right	CaretRight
+Composition	Home	CaretStart
+Composition	End	CaretEnd
+Composition	Delete	DeleteForward
+Composition	Shift+Left	CaretLeft
+Composition	Shift+Right	CaretRight
+Composition	Shift+Home	CaretStart
+Composition	Shift+End	CaretEnd
+Composition	Shift+Delete	DeleteForward
+Composition	Tab	ShowCandidates
+Composition	Shift+Tab	ShowCandidates
+
+# Predictions shown, and one chosen.
+Suggestion	Tab	NextPrediction
+Suggestion	Shift+Tab	PreviousPrediction
+Suggestion	Down	NextPrediction
+Suggestion	Shift+Down	NextPrediction
+Prediction	Up	PreviousPrediction
+Prediction	Shift+Up	PreviousPrediction
+Prediction	Esc	ClearPrediction
+Prediction	Shift+Esc	ClearPrediction
+
+# Shown converted as typed (live conversion): the arrows edit the typed text.
+LiveConversion	Left	CaretLeft
+LiveConversion	Right	CaretRight
+LiveConversion	Home	CaretStart
+LiveConversion	End	CaretEnd
+LiveConversion	Delete	DeleteForward
+LiveConversion	Tab	ShowCandidates
+LiveConversion	Shift+Tab	ShowCandidates
+
+# Converted.
+Conversion	Space	Convert
+Conversion	Shift+Space	PreviousCandidate
+Conversion	Down	NextCandidate
+Conversion	Shift+Down	NextCandidate
+Conversion	Up	PreviousCandidate
+Conversion	Shift+Up	PreviousCandidate
+Conversion	Left	FocusLeft
+Conversion	Right	FocusRight
+Conversion	Shift+Left	Shrink
+Conversion	Shift+Right	Grow
+Conversion	Home	FocusFirst
+Conversion	End	FocusLast
+Conversion	Tab	NextCandidate
+Conversion	Shift+Tab	PreviousCandidate
+
+# Converted, with the candidate list open.
+CandidateList	PageDown	NextPage
+CandidateList	Shift+PageDown	NextPage
+CandidateList	PageUp	PreviousPage
+CandidateList	Shift+PageUp	PreviousPage
+CandidateList	Home	FirstCandidate
+CandidateList	Shift+Home	FirstCandidate
+CandidateList	End	LastCandidate
+CandidateList	Shift+End	LastCandidate
+CandidateList	Tab	NextColumn
+CandidateList	Shift+Tab	PreviousColumn
+
+# English Auto.
+EnglishWord	Space	Convert
+EnglishWord	Shift+Space	PreviousCandidate
+EnglishWord	Tab	NextCandidate
+EnglishWord	Shift+Tab	PreviousCandidate
+EnglishWord	Backspace	Backspace
+EnglishWord	Shift+Backspace	Backspace
+EnglishWord	Esc	Cancel
+EnglishWord	Shift+Esc	Cancel
+EnglishWord	Enter	Commit
+EnglishWord	Shift+Enter	Commit
+EnglishCandidates	Up	PreviousCandidate
+EnglishCandidates	Shift+Up	PreviousCandidate
+EnglishCandidates	Down	NextCandidate
+EnglishCandidates	Shift+Down	NextCandidate
