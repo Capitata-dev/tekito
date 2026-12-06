@@ -251,7 +251,7 @@ void EnglishTyping::LearnSocialSelection(const Candidate& candidate) {
     }
 }
 
-void EnglishTyping::LearnDecision(std::size_t selectedIndex, bool explicitSelection) {
+void EnglishTyping::LearnDecision(std::size_t selectedIndex) {
     const auto& candidates = machine_.Candidates();
     if (!Learns() || raw_.empty() || selectedIndex >= candidates.size()) return;
     const auto& selected = candidates[selectedIndex];
@@ -264,11 +264,27 @@ void EnglishTyping::LearnDecision(std::size_t selectedIndex, bool explicitSelect
         words_->RecordExposure(raw_, candidate.text);
         if (index != selectedIndex) words_->RecordNonSelection(raw_, candidate.text);
     }
-    if (explicitSelection) {
-        words_->RecordSelection(raw_, selected.text);
-    } else {
-        words_->RecordAutomaticAcceptance(raw_, selected.text);
+    words_->RecordSelection(raw_, selected.text);
+}
+
+void EnglishTyping::LearnChoice() {
+    if (machine_.UserChose()) LearnDecision(machine_.SelectedIndex());
+}
+
+void EnglishTyping::LearnKept(const std::wstring& raw, const std::wstring& committed, bool chose) {
+    if (!Learns()) return;
+    if (committed == raw) {
+        words_->RecordRawKeep(raw);
+    } else if (chose && !committed.empty()) {
+        words_->RecordCandidateSelection(committed);
     }
+}
+
+std::wstring EnglishTyping::ShownWord() const {
+    const auto& candidates = machine_.Candidates();
+    const auto selected = machine_.SelectedIndex();
+    return machine_.State() == CompositionState::Cycling && selected < candidates.size() ? candidates[selected].text
+                                                                                         : raw_;
 }
 
 EnglishOutcome EnglishTyping::SpecialEnd(EnglishDocument& document, wchar_t character) {
@@ -325,7 +341,12 @@ EnglishOutcome EnglishTyping::Printable(EnglishDocument& document, wchar_t chara
         if (!markFixShown.empty()) document.RestoreBeforeCaret(markFixShown, markFixTyped);
         return Done(document.Insert(std::wstring(1, character)));
     }
+    // The word Space left ends: what the user chose there is learned.
+    const bool chose = machine_.UserChose();
+    const std::wstring shownWord = ShownWord();
+    if (machine_.IsActive() && machine_.State() != CompositionState::Composing) LearnChoice();
     if (machine_.OnPrintable().kind == ActionKind::CommitAndStartNext) {
+        LearnKept(raw_, shownWord, chose);
         LeaveWord(raw_, shown_);
         if (!EndComposition(document)) return EnglishOutcome::Failed;
         document.HideCandidates();
@@ -397,15 +418,6 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
     const auto selectedText = [&](std::size_t index) {
         return index < candidates.size() ? candidates[index].text : std::wstring{};
     };
-    // A word kept as typed, or a candidate taken instead.
-    const auto learnKept = [&](const std::wstring& raw, const std::wstring& chosen, bool chosenCounts) {
-        if (!Learns()) return;
-        if (chosenCounts && !chosen.empty() && chosen != raw) {
-            words_->RecordCandidateSelection(chosen);
-        } else {
-            words_->RecordRawKeep(raw);
-        }
-    };
     const auto learnUndo = [&](const std::wstring& undone) {
         if (!Learns() || undone.empty()) return;
         words_->RecordExposure(raw_, undone);
@@ -418,15 +430,16 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
     case Kind::Convert: {
         const auto rawBefore = raw_;
         const auto selectedBefore = machine_.SelectedIndex();
-        const auto candidateBefore = selectedText(selectedBefore);
         const bool explicitSelection = machine_.IsCandidateNavigationActive();
+        const bool chose = machine_.UserChose();
+        const std::wstring shownWord = ShownWord();
         if (explicitSelection && selectedBefore < candidates.size()) {
-            LearnDecision(selectedBefore, true);
+            LearnDecision(selectedBefore);
             LearnSocialSelection(candidates[selectedBefore]);
         }
         const auto action = machine_.OnSpace();
         if (action.kind == ActionKind::CommitAndStartNext) {
-            learnKept(rawBefore, candidateBefore, explicitSelection);
+            LearnKept(rawBefore, shownWord, chose);
             LeaveWord(rawBefore, action.text);
             if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
             document.HideCandidates();
@@ -496,14 +509,11 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
 
     case Kind::Punctuation: {
         const auto rawBefore = raw_;
-        const auto selectedBefore = machine_.SelectedIndex();
-        const auto candidateBefore = selectedText(selectedBefore);
-        if (selectedBefore < candidates.size()) {
-            LearnDecision(selectedBefore, machine_.IsCandidateNavigationActive());
-        }
+        const bool chose = machine_.UserChose();
+        LearnChoice();
         const auto action = machine_.OnPunctuation(input.character, input.punctuationRole);
         if (action.kind != ActionKind::ReplaceComposition) return EnglishOutcome::NotTaken;
-        learnKept(rawBefore, candidateBefore, true);
+        LearnKept(rawBefore, action.text.substr(0, action.text.size() - 1), chose);
         LeaveWord({}, {});
         if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
         document.HideCandidates();
@@ -539,16 +549,13 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
     case Kind::Commit: {
         if (!machine_.IsActive()) return EnglishOutcome::NotTaken;
         const auto rawBefore = raw_;
-        const auto selectedBefore = machine_.SelectedIndex();
-        const auto candidateBefore = selectedText(selectedBefore);
-        if (selectedBefore < candidates.size()) {
-            LearnDecision(selectedBefore, machine_.IsCandidateNavigationActive());
-        }
+        const bool chose = machine_.UserChose();
+        LearnChoice();
         const auto action = machine_.OnEnter();
         if (action.kind != ActionKind::CommitBeforeNewline && action.kind != ActionKind::EndComposition) {
             return EnglishOutcome::NotTaken;
         }
-        learnKept(rawBefore, candidateBefore, true);
+        LearnKept(rawBefore, action.text, chose);
         LeaveWord({}, {});
         if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
         document.HideCandidates();

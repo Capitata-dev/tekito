@@ -191,8 +191,17 @@ private:
     EnglishOutcome SmartPunctuation(EnglishDocument& document, wchar_t character);
     EnglishOutcome Printable(EnglishDocument& document, wchar_t character, const std::wstring& markFixShown,
                              const std::wstring& markFixTyped);
-    // What is learned from the candidate chosen, and from the others shown.
-    void LearnDecision(std::size_t selected, bool explicitSelection);
+    // What is learned from the candidate the user chose, and from the
+    // others shown. A candidate Space or a mark put in by itself teaches
+    // nothing (Article 7).
+    void LearnDecision(std::size_t selected);
+    // LearnDecision for the candidate shown, when the user chose it.
+    void LearnChoice();
+    // The word ends as `committed`: kept as typed, or a candidate the user
+    // chose (`chose`) taken instead.
+    void LearnKept(const std::wstring& raw, const std::wstring& committed, bool chose);
+    // The word as the composition shows it: the candidate taken, or as typed.
+    [[nodiscard]] std::wstring ShownWord() const;
     void LearnSocialSelection(const Candidate& candidate);
     [[nodiscard]] bool Learns() const noexcept { return words_ && !symbol_; }
     [[nodiscard]] std::wstring_view SocialTrigger() const noexcept;

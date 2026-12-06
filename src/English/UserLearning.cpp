@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <cwctype>
 #include <limits>
 #include <utility>
@@ -33,7 +34,31 @@ bool ValidMass(double value) noexcept {
     return std::isfinite(value) && value >= 0.0 && value <= kMaximumLearningMass;
 }
 
+// How much a choice made at `then` counts at `now`.
+double Weight(LearningTime then, LearningTime now) noexcept {
+    if (then <= 0 || now <= then) return 1.0;
+    return std::exp2(-static_cast<double>(now - then) / static_cast<double>(kLearningHalfLife));
+}
+
 }  // namespace
+
+LearningTime SystemLearningTime() noexcept { return static_cast<LearningTime>(std::time(nullptr)); }
+
+void UserLearningStore::Fold(UserLearningPreference& preference) const noexcept {
+    const LearningTime now = clock_();
+    const double weight = Weight(preference.changedAt, now);
+    preference.alpha *= weight;
+    preference.beta *= weight;
+    preference.changedAt = now;
+}
+
+void SocialLearningStore::Fold(SocialLearningEntry& entry) const noexcept {
+    const LearningTime now = clock_();
+    const double weight = Weight(entry.changedAt, now);
+    entry.alpha *= weight;
+    entry.beta *= weight;
+    entry.changedAt = now;
+}
 
 bool UserLearningStore::Add(UserLearningEntry entry) {
     if (entry.word.empty()) return false;
@@ -145,23 +170,16 @@ void UserLearningStore::RecordSelection(std::wstring_view rawText,
                                         std::wstring_view candidate) {
     if (rawText.empty() || candidate.empty()) return;
     auto& preference = FindOrAddPreference(rawText, candidate);
+    Fold(preference);
     AddMass(preference.alpha, 1.0);
     AddMass(preference.directEventMass, 1.0);
-}
-
-void UserLearningStore::RecordAutomaticAcceptance(std::wstring_view rawText,
-                                                   std::wstring_view candidate) {
-    if (rawText.empty() || candidate.empty()) return;
-    auto& preference = FindOrAddPreference(rawText, candidate);
-    // An implicit boundary acceptance is weaker than an explicit choice.
-    AddMass(preference.alpha, 0.25);
-    AddMass(preference.directEventMass, 0.25);
 }
 
 void UserLearningStore::RecordNonSelection(std::wstring_view rawText,
                                            std::wstring_view candidate) {
     if (rawText.empty() || candidate.empty()) return;
     auto& preference = FindOrAddPreference(rawText, candidate);
+    Fold(preference);
     AddMass(preference.beta, 0.12);
     AddMass(preference.directEventMass, 0.12);
 }
@@ -170,6 +188,7 @@ void UserLearningStore::RecordUndo(std::wstring_view rawText,
                                    std::wstring_view candidate) {
     if (rawText.empty() || candidate.empty()) return;
     auto& preference = FindOrAddPreference(rawText, candidate);
+    Fold(preference);
     AddMass(preference.beta, kUndoMass);
     AddMass(preference.directEventMass, kUndoMass);
 }
@@ -178,8 +197,10 @@ double UserLearningStore::Score(std::wstring_view rawText,
                                 std::wstring_view candidate) const noexcept {
     const auto* preference = FindPreference(rawText, candidate);
     if (!preference || preference->directEventMass < 1.0) return 0.0;
-    const auto total = std::max(2.0, preference->alpha + preference->beta);
-    const auto mean = preference->alpha / total;
+    const double weight = Weight(preference->changedAt, clock_());
+    const double alpha = preference->alpha * weight;
+    const auto total = std::max(2.0, alpha + preference->beta * weight);
+    const auto mean = alpha / total;
     const auto confidence = 1.0 - std::exp(-(total - 2.0) / 3.0);
     return std::clamp(confidence * (mean - 0.5), -0.5, 0.5);
 }
@@ -188,7 +209,9 @@ bool UserLearningStore::Undone(std::wstring_view rawText,
                                std::wstring_view candidate) const noexcept {
     // One undo adds kUndoMass to beta; taking the correction adds to alpha.
     const auto* preference = FindPreference(rawText, candidate);
-    return preference && preference->beta >= kUndoMass && preference->beta > preference->alpha;
+    if (!preference) return false;
+    const double weight = Weight(preference->changedAt, clock_());
+    return preference->beta * weight >= kUndoMass && preference->beta > preference->alpha;
 }
 
 void UserLearningStore::Reset() noexcept {
@@ -266,19 +289,24 @@ void SocialLearningStore::RecordSelection(std::wstring_view trigger,
                                           std::wstring_view candidate) {
     if (trigger.empty() || candidate.empty()) return;
     auto& entry = FindOrAdd(trigger, candidate);
+    Fold(entry);
     entry.alpha += 1.0;
     entry.directEventMass += 1.0;
 }
 
 void SocialLearningStore::RecordNonSelection(std::wstring_view trigger,
                                              std::wstring_view candidate) {
-    if (!trigger.empty() && !candidate.empty()) FindOrAdd(trigger, candidate).beta += 0.12;
+    if (trigger.empty() || candidate.empty()) return;
+    auto& entry = FindOrAdd(trigger, candidate);
+    Fold(entry);
+    entry.beta += 0.12;
 }
 
 void SocialLearningStore::RecordUndo(std::wstring_view trigger,
                                      std::wstring_view candidate) {
     if (trigger.empty() || candidate.empty()) return;
     auto& entry = FindOrAdd(trigger, candidate);
+    Fold(entry);
     entry.beta += 1.5;
     entry.directEventMass += 1.5;
 }
@@ -288,8 +316,10 @@ double SocialLearningStore::Score(std::wstring_view trigger,
     const auto* entry = Find(trigger, candidate);
     if (!entry || entry->directEventMass < 2.0) return 0.0;
     const auto totalExposure = std::max<std::uint64_t>(1, entry->exposure);
-    const auto total = std::max(2.0, entry->alpha + entry->beta);
-    const auto mean = entry->alpha / total;
+    const double weight = Weight(entry->changedAt, clock_());
+    const double alpha = entry->alpha * weight;
+    const auto total = std::max(2.0, alpha + entry->beta * weight);
+    const auto mean = alpha / total;
     const auto confidence = 1.0 - std::exp(-(total - 2.0) / 3.0);
     const auto exploration = 0.08 * std::sqrt(std::log(static_cast<double>(totalExposure) + 2.0) /
                                                 (static_cast<double>(entry->exposure) + 1.0));

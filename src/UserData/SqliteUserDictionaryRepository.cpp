@@ -477,7 +477,7 @@ bool SqliteUserDictionaryRepository::LoadLearning(UserLearningStore& learning) c
     statement = nullptr;
     if (success) {
         constexpr const char* preferenceQuery =
-            "SELECT raw_text, candidate, alpha, beta, exposure, direct_event_mass "
+            "SELECT raw_text, candidate, alpha, beta, exposure, direct_event_mass, changed_at "
             "FROM user_learning_preferences ORDER BY raw_text, candidate;";
         if (sqlite3_prepare_v2(database_, preferenceQuery, -1, &statement, nullptr) != SQLITE_OK) {
             return false;
@@ -490,7 +490,8 @@ bool SqliteUserDictionaryRepository::LoadLearning(UserLearningStore& learning) c
                                        sqlite3_column_double(statement, 2),
                                        sqlite3_column_double(statement, 3),
                                        static_cast<std::uint64_t>(sqlite3_column_int64(statement, 4)),
-                                       sqlite3_column_double(statement, 5)})) {
+                                       sqlite3_column_double(statement, 5),
+                                       sqlite3_column_int64(statement, 6)})) {
                 success = false;
                 break;
             }
@@ -580,7 +581,7 @@ bool SqliteUserDictionaryRepository::LoadSocialLearning(
     if (!database_) return false;
     sqlite3_stmt* statement = nullptr;
     constexpr const char* query =
-        "SELECT trigger, candidate, alpha, beta, exposure, direct_event_mass "
+        "SELECT trigger, candidate, alpha, beta, exposure, direct_event_mass, changed_at "
         "FROM social_learning ORDER BY trigger, candidate;";
     if (sqlite3_prepare_v2(database_, query, -1, &statement, nullptr) != SQLITE_OK) return false;
     SocialLearningStore loaded;
@@ -593,7 +594,8 @@ bool SqliteUserDictionaryRepository::LoadSocialLearning(
                                                     sqlite3_column_double(statement, 2),
                                                     sqlite3_column_double(statement, 3),
                                                     static_cast<std::uint64_t>(sqlite3_column_int64(statement, 4)),
-                                                    sqlite3_column_double(statement, 5)})) {
+                                                    sqlite3_column_double(statement, 5),
+                                                    sqlite3_column_int64(statement, 6)})) {
             success = false;
             break;
         }

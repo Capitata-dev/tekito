@@ -79,6 +79,9 @@ public:
 
     [[nodiscard]] bool IsActive() const noexcept;
     [[nodiscard]] bool IsCandidateNavigationActive() const noexcept;
+    // The candidate shown is the user's own choice: picked in the list, or
+    // reached by pressing Space again (not the one Space put in by itself).
+    [[nodiscard]] bool UserChose() const noexcept;
     [[nodiscard]] InputMode Mode() const noexcept;
     [[nodiscard]] CompositionState State() const noexcept;
     [[nodiscard]] const std::wstring& RawText() const noexcept;
@@ -108,6 +111,8 @@ private:
     bool correctAtBoundary_{true};
     // The last key was the Space that ended the word.
     bool afterFirstSpace_{false};
+    // Space was pressed again to go through the candidates.
+    bool spaceCycled_{false};
 };
 
 }  // namespace tekito

@@ -19,6 +19,14 @@ struct UserLearningEntry {
     std::uint64_t undoCount{0};
 };
 
+// When a preference last changed, in seconds since 1970 (0: not known).
+// Choices count less as time passes, by half every kLearningHalfLife: one
+// made long ago gives way to what the user does now (Article 7).
+using LearningTime = std::int64_t;
+inline constexpr LearningTime kLearningHalfLife = 90 * 24 * 60 * 60;
+using LearningClock = LearningTime (*)();
+[[nodiscard]] LearningTime SystemLearningTime() noexcept;
+
 struct UserLearningPreference {
     std::wstring rawText;
     std::wstring candidate;
@@ -26,10 +34,13 @@ struct UserLearningPreference {
     double beta{0.0};
     std::uint64_t exposure{0};
     double directEventMass{0.0};
+    LearningTime changedAt{0};
 };
 
 class UserLearningStore final {
 public:
+    // Where the time comes from (tests set their own).
+    void SetClock(LearningClock clock) noexcept { clock_ = clock; }
     [[nodiscard]] bool Add(UserLearningEntry entry);
     void RecordCandidateSelection(std::wstring_view word);
     void RecordRawKeep(std::wstring_view word);
@@ -37,8 +48,6 @@ public:
     [[nodiscard]] bool AddPreference(UserLearningPreference preference);
     void RecordExposure(std::wstring_view rawText, std::wstring_view candidate);
     void RecordSelection(std::wstring_view rawText, std::wstring_view candidate);
-    void RecordAutomaticAcceptance(std::wstring_view rawText,
-                                   std::wstring_view candidate);
     void RecordNonSelection(std::wstring_view rawText, std::wstring_view candidate);
     void RecordUndo(std::wstring_view rawText, std::wstring_view candidate);
     [[nodiscard]] double Score(std::wstring_view word) const noexcept;
@@ -61,8 +70,11 @@ private:
                                                 std::wstring_view candidate);
     [[nodiscard]] const UserLearningPreference* FindPreference(
         std::wstring_view rawText, std::wstring_view candidate) const noexcept;
+    // The preference's choices as they count now, before more are added.
+    void Fold(UserLearningPreference& preference) const noexcept;
     std::vector<UserLearningEntry> entries_;
     std::vector<UserLearningPreference> preferences_;
+    LearningClock clock_{&SystemLearningTime};
 };
 
 class UserLearningProvider final : public IUserLearningProvider {
@@ -93,10 +105,12 @@ struct SocialLearningEntry {
     double beta{0.0};
     std::uint64_t exposure{0};
     double directEventMass{0.0};
+    LearningTime changedAt{0};
 };
 
 class SocialLearningStore final {
 public:
+    void SetClock(LearningClock clock) noexcept { clock_ = clock; }
     [[nodiscard]] bool Add(SocialLearningEntry entry);
     void RecordExposure(std::wstring_view trigger, std::wstring_view candidate);
     void RecordSelection(std::wstring_view trigger, std::wstring_view candidate);
@@ -111,7 +125,9 @@ private:
     SocialLearningEntry& FindOrAdd(std::wstring_view trigger, std::wstring_view candidate);
     [[nodiscard]] const SocialLearningEntry* Find(std::wstring_view trigger,
                                                   std::wstring_view candidate) const noexcept;
+    void Fold(SocialLearningEntry& entry) const noexcept;
     std::vector<SocialLearningEntry> entries_;
+    LearningClock clock_{&SystemLearningTime};
 };
 
 class SocialLearningProvider final {

@@ -38,6 +38,7 @@ void InputStateMachine::BeginOrUpdate(std::wstring rawText, std::vector<Candidat
     candidateNavigationActive_ = false;
     boundarySpaceActive_ = false;
     afterFirstSpace_ = false;
+    spaceCycled_ = false;
 }
 
 void InputStateMachine::SetInputMode(InputMode mode) noexcept {
@@ -106,6 +107,7 @@ InputAction InputStateMachine::OnSpace() {
         state_ = CompositionState::Cycling;
         candidateNavigationActive_ = false;
         boundarySpaceActive_ = true;
+        spaceCycled_ = true;
         UpdatePageForSelection();
         return {ActionKind::ReplaceComposition, Spaced(candidates_[selectedIndex_].text), true};
     }
@@ -113,6 +115,7 @@ InputAction InputStateMachine::OnSpace() {
     if (state_ == CompositionState::Cycling) {
         selectedIndex_ = (selectedIndex_ + 1) % candidates_.size();
         boundarySpaceActive_ = true;
+        spaceCycled_ = true;
         UpdatePageForSelection(selectedIndex_ == 0);
         return {ActionKind::ReplaceComposition, Spaced(candidates_[selectedIndex_].text), true};
     }
@@ -199,6 +202,7 @@ InputAction InputStateMachine::OnBackspace() {
         visibleCount_ = std::min<std::size_t>(firstPage_, candidates_.size());
         candidateNavigationActive_ = false;
         boundarySpaceActive_ = false;
+        spaceCycled_ = false;
         return {ActionKind::RestoreOriginal, rawText_, true};
     }
 
@@ -253,6 +257,7 @@ InputAction InputStateMachine::OnCancel() {
         visibleCount_ = std::min<std::size_t>(firstPage_, candidates_.size());
         candidateNavigationActive_ = false;
         boundarySpaceActive_ = false;
+        spaceCycled_ = false;
         return {ActionKind::RestoreOriginal, rawText_, true};
     }
 
@@ -290,6 +295,7 @@ void InputStateMachine::Reset() noexcept {
     candidateNavigationActive_ = false;
     boundarySpaceActive_ = false;
     afterFirstSpace_ = false;
+    spaceCycled_ = false;
 }
 
 bool InputStateMachine::IsActive() const noexcept {
@@ -299,6 +305,10 @@ bool InputStateMachine::IsActive() const noexcept {
 
 bool InputStateMachine::IsCandidateNavigationActive() const noexcept {
     return IsActive() && candidateNavigationActive_;
+}
+
+bool InputStateMachine::UserChose() const noexcept {
+    return IsActive() && (candidateNavigationActive_ || spaceCycled_);
 }
 
 InputMode InputStateMachine::Mode() const noexcept {

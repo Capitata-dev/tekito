@@ -840,6 +840,39 @@ void TestEnglishTyping() {
         type(off, plain, L"the");
         Require(off.Rows().size() == 2, "off, the word before is not offered");
     }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        tekito::UserLearningStore learned;
+        typing.SetLearning(&learned, nullptr);
+        StringDocument document;
+        document.text = L"so ";
+        type(typing, document, L"ab.");
+        const auto counted = [&] {
+            double mass = 0.0;
+            for (const auto& preference : learned.Preferences()) mass += preference.alpha + preference.beta;
+            return mass;
+        };
+        Require(counted() == 0.0, "a word left as it was shown teaches no choice");
+        document.text += L" ";
+        type(typing, document, L"cd");
+        (void)typing.Handle(document, input(Kind::NextCandidate));
+        (void)typing.Handle(document, input(Kind::NextCandidate));
+        type(typing, document, L".");
+        Require(document.text.ends_with(L"fixed.") && learned.Score(L"cd") == 0.0 && learned.Score(L"fixed") > 0.0 &&
+                    counted() > 0.0,
+                "a candidate the user picks is learned");
+        StringDocument cycled;
+        cycled.text = L"so ";
+        type(typing, cycled, L"ef");
+        (void)typing.Handle(cycled, input(Kind::Convert));
+        (void)typing.Handle(cycled, input(Kind::Convert));
+        type(typing, cycled, L"g");
+        Require(cycled.text == L"so fixed " && learned.Score(L"ef", L"fixed") >= 0.0 &&
+                    std::any_of(learned.Preferences().begin(), learned.Preferences().end(),
+                                [](const auto& preference) { return preference.rawText == L"ef" && preference.alpha > 0.0; }),
+                "so is one reached by pressing Space again");
+    }
 }
 
 void TestTabAndShiftTabCandidateSelection() {
@@ -2367,6 +2400,26 @@ void TestUserLearningStore() {
             "one undo of a correction never taken stops it, whatever the case");
     provider.SetEnabled(false);
     Require(!provider.Undone(L"teh", L"the"), "disabled user learning stops nothing");
+
+    {
+        // Choices count less as time passes.
+        static tekito::LearningTime now = 1'000'000'000;
+        tekito::UserLearningStore aging;
+        aging.SetClock([] { return now; });
+        for (int count = 0; count < 6; ++count) aging.RecordSelection(L"hte", L"the");
+        const double fresh = aging.Score(L"hte", L"the");
+        now += tekito::kLearningHalfLife;
+        const double older = aging.Score(L"hte", L"the");
+        now += 4 * tekito::kLearningHalfLife;
+        Require(fresh > older && older > aging.Score(L"hte", L"the") && aging.Score(L"hte", L"the") >= 0.0,
+                "a choice made long ago counts less, and less again");
+        aging.RecordUndo(L"teh", L"the");
+        Require(aging.Undone(L"teh", L"the"), "an undo stops a correction");
+        now += 2 * tekito::kLearningHalfLife;
+        Require(!aging.Undone(L"teh", L"the"), "until it is long past");
+        for (int count = 0; count < 6; ++count) aging.RecordSelection(L"hte", L"the");
+        Require(aging.Score(L"hte", L"the") > older, "new choices count in full");
+    }
 }
 
 void TestSqliteUserLearningRepository() {

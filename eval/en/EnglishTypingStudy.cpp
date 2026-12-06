@@ -263,7 +263,6 @@ RunResult Run(Mode mode, const std::vector<Sentence>& sentences, const std::vect
                         store.RecordExposure(word.text, candidate.text);
                         if (candidate.text != word.text) store.RecordNonSelection(word.text, candidate.text);
                     }
-                    store.RecordAutomaticAcceptance(word.text, word.text);
                     store.RecordRawKeep(word.text);
                 }
                 continue;
