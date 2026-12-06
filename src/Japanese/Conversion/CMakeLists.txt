@@ -3,6 +3,7 @@ tekito_module(tekito_japanese_conversion
     SOURCES
         Collocations.cpp
         Compounds.cpp
+        Counters.cpp
         EdgeScorer.cpp
         EnglishTies.cpp
         Homophones.cpp

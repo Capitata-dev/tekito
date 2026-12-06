@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Japanese/Conversion/Counters.h"
+
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -322,9 +324,19 @@ public:
     }
     // And a word of one kana that is only a suffix or dependent noun there
     // (化, 下: japanese-core's dependent-ids.txt, the parts of speech;
-    // scripts/ja/build-japanese-dependent-ids.py) costs `penalty` more
+    // scripts/ja/build-japanese-packs.py) costs `penalty` more
     // (かに: 蟹, not 化に; 日, a noun too, stays). False: no list (off).
     bool LoadDependentParts(const std::filesystem::path& file, std::int64_t penalty = 2000);
+    // Which words are counters and numbers (件, 番, 時; 二件: japanese-core's
+    // counter-ids.txt and number-ids.txt, the parts of speech), so a number
+    // read in kana before any counter is a number (にけん: 2件). False: no
+    // list; a fixed list of everyday counters stays.
+    bool LoadCounterParts(const std::filesystem::path& pack) {
+        return counters_.Load(pack / "counter-ids.txt", pack / "number-ids.txt");
+    }
+    void SetCounterParts(const std::vector<std::uint16_t>& counters, const std::vector<std::uint16_t>& numbers) {
+        counters_.SetParts(counters, numbers);
+    }
     void SetDependentStart(std::int64_t penalty) noexcept { dependentStartPenalty_ = penalty; }
     // Whether what is converted next starts a sentence (the text before the
     // caret ends one, or there is none): only then does SetJoinedStart's
@@ -436,6 +448,7 @@ private:
     std::int64_t startPenalty_{0};
     std::int64_t dependentStartPenalty_{0};
     std::vector<bool> dependentParts_;
+    Counters counters_;
     mutable bool atSentenceStart_{true};
     std::uint16_t organizationPart_{0};
 };

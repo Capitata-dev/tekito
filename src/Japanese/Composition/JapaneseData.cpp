@@ -108,6 +108,7 @@ const JapaneseData* ProcessJapaneseData() {
         }
         loaded->converter = std::make_unique<JapaneseConverter>(loaded->dictionary, loaded->matrix);
         (void)loaded->converter->LoadDependentParts(core / L"dependent-ids.txt");
+        (void)loaded->converter->LoadCounterParts(core);
         if (loaded->unusualReadings.Open(PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
             loaded->converter->SetUnusualReadings(&loaded->unusualReadings);
         }

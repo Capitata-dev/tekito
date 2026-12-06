@@ -2696,6 +2696,40 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
                 "一切 is offered");
     }
 
+    // Counters from the dictionary (the pack's counter-ids.txt and
+    // number-ids.txt): a number read in kana before any of them is a number
+    // (にけん: 2件, にひき: 2匹), but a word written as a number and a counter
+    // that the dictionary does not have as a number stays (十分, 九州).
+    {
+        auto numbered = converter;
+        const auto miniPack = std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-mini";
+        const auto parts = tekito::japanese::UserPartsOfSpeech::Load(miniPack / L"pos.tsv");
+        numbered.SetNumberWord(tekito::japanese::JapaneseConverter::NumberWord{parts.Number()->left, parts.Number()->right,
+                                                                              parts.Number()->cost});
+        const auto first = [&](const auto& with, std::wstring_view reading) {
+            const auto phrases = with.Convert(reading);
+            return phrases.empty() || phrases[0].candidates.empty() ? std::wstring() : phrases[0].candidates[0].text;
+        };
+        Require(first(numbered, L"にけん") != L"2件", "without the lists only the fixed counters count (件 is not one)");
+        Require(numbered.LoadCounterParts(miniPack), "the test pack's counter lists load");
+        RequireText(first(numbered, L"にけん"), L"2件", "にけん is 2件");
+        RequireText(first(numbered, L"にひき"), L"2匹", "にひき is 2匹");
+        RequireText(first(numbered, L"じゅうぶん"), L"十分", "じゅうぶん stays 十分 (enough)");
+        {
+            // 九州 is a place: the number style leaves it (9州 is only 9 and
+            // the counter 州, after it).
+            const auto phrases = numbered.Convert(L"きゅうしゅう");
+            Require(!phrases.empty(), "きゅうしゅう converts");
+            const auto& list = phrases[0].candidates;
+            const auto at = [&](std::wstring_view text) {
+                return std::find_if(list.begin(), list.end(), [&](const auto& c) { return c.text == text; }) - list.begin();
+            };
+            Require(at(L"九州") < at(L"9州"), "九州 stays 九州");
+        }
+        auto missing = converter;
+        Require(!missing.LoadCounterParts(miniPack / L"missing"), "a pack without the lists keeps the fixed counters");
+    }
+
     // Postal codes: the addresses they cover, from the japanese-zipcode pack.
     {
         using tekito::japanese::PostalCodeDigits;

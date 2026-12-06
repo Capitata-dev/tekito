@@ -113,6 +113,8 @@ void SetNumberWord(tekito::japanese::JapaneseConverter& converter, const std::fi
             }
         }
     }
+    // Counters from the dictionary, as JapaneseData sets them up.
+    (void)converter.LoadCounterParts(pack);
     // Names the sentence check leaves, as JapaneseData sets them up
     // (TEKITO_EVAL_NAME_PARTS=0: none).
     if (const char* off = std::getenv("TEKITO_EVAL_NAME_PARTS"); !off || *off != '0') {

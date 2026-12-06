@@ -7,6 +7,7 @@
 #include "Japanese/Conversion/EdgeScorer.h"
 
 #include "Japanese/Conversion/Compounds.h"
+#include "Japanese/Conversion/Counters.h"
 #include "Japanese/Dictionary/JapaneseDictionary.h"
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
 #include "Japanese/Text/KanaText.h"
@@ -118,175 +119,6 @@ bool IsNumberMark(wchar_t c) {
     return c == L'.' || c == L',' || c == L'\xFF0E' || c == L'\xFF0C';
 }
 
-// Numbers read in kana (にせんご: 2005, さんびゃく: 300, にじゅうよ: 24):
-// each length of `reading` from its start that reads as one number of two
-// parts or more, and the number. One part alone (いち, じゅう, ひゃく) is
-// left to the dictionary (一番, 十分, 百均).
-std::vector<std::pair<std::size_t, std::uint64_t>> KanaNumbers(std::wstring_view reading) {
-    struct Token {
-        std::wstring_view kana;
-        std::uint64_t value;
-        int rank;  // 0 a digit, 1 十, 2 百, 3 千, 4 万, 8 億, 12 兆
-    };
-    // Digits as read before a unit too (いっ, ろっ, はっ: いっせん, ろっぴゃく).
-    static constexpr Token kTokens[] = {
-        {L"いち", 1, 0}, {L"いっ", 1, 0}, {L"に", 2, 0}, {L"さん", 3, 0}, {L"よん", 4, 0}, {L"よ", 4, 0},
-        {L"ご", 5, 0}, {L"ろく", 6, 0}, {L"ろっ", 6, 0}, {L"なな", 7, 0}, {L"しち", 7, 0}, {L"はち", 8, 0},
-        {L"はっ", 8, 0}, {L"きゅう", 9, 0}, {L"じゅう", 10, 1}, {L"じゅっ", 10, 1}, {L"ひゃく", 100, 2}, {L"びゃく", 100, 2},
-        {L"ぴゃく", 100, 2}, {L"せん", 1000, 3}, {L"ぜん", 1000, 3}, {L"まん", 10000, 4}, {L"おく", 100000000, 8},
-        {L"ちょう", 1000000000000, 12},
-    };
-    std::vector<std::pair<std::size_t, std::uint64_t>> found;
-    // `group`: the part below 万 so far; `rank`: the smallest unit in it;
-    // `digit`: a digit read and not yet multiplied (0 none); `sokuon`: it
-    // was read with っ and needs a unit after it; `big`: the last 万, 億 or 兆.
-    const auto step = [&](auto&& self, std::size_t at, std::uint64_t total, std::uint64_t group, int rank,
-                          std::uint64_t digit, bool sokuon, int big, int parts) -> void {
-        // Read with っ (さんじゅっ, にじゅういっ): only right before a counter
-        // read so (ぷん, こ, かい: さんじゅっぷん is 30分).
-        static constexpr std::wstring_view kAfterSokuon[] = {
-            L"ぷん", L"こ", L"かい", L"さい", L"ぽん", L"ぱい", L"てん", L"しゅうかん", L"かげつ",
-            L"ぱーせんと", L"きろ", L"せんち", L"ぺーじ", L"ぴき", L"ぱつ"};
-        const bool counted = !sokuon || std::any_of(std::begin(kAfterSokuon), std::end(kAfterSokuon),
-                                                    [&](std::wstring_view counter) { return reading.substr(at).starts_with(counter); });
-        if (parts >= 2 && counted && (group > 0 || digit > 0 || total > 0)) {
-            found.emplace_back(at, total + group + digit);
-        }
-        // Nothing follows じゅっ but its counter or 兆 (じゅっちょう).
-        if (sokuon && digit == 0 && !reading.substr(at).starts_with(L"ちょう")) return;
-        constexpr int kMostParts = 12;
-        if (parts >= kMostParts) return;
-        for (const auto& token : kTokens) {
-            if (!reading.substr(at).starts_with(token.kana)) continue;
-            const std::size_t next = at + token.kana.size();
-            if (token.rank == 0) {
-                // A digit: not after another digit; only units after a
-                // ones digit (にじゅうご, not にじゅうごに).
-                if (digit > 0 || rank == 0) continue;
-                const bool withSokuon = token.kana.back() == L'っ';
-                // よ only last, before a counter (よじかん).
-                self(self, next, total, group, rank, token.value, withSokuon, big, parts + 1);
-                continue;
-            }
-            if (token.rank < 4) {
-                if (token.rank >= rank) continue;  // units only get smaller
-                const std::uint64_t times = digit > 0 ? digit : 1;
-                if (digit == 1 && !sokuon) continue;  // いちじゅう, いちひゃく are not read so
-                // The unit as read after the digit: ひゃく, さんびゃく,
-                // ろっぴゃく; せん, さんぜん, いっせん (not ごぜん: 午前).
-                const wchar_t first = token.kana.front();
-                bool read = true;
-                if (first == L'ひ') read = !sokuon && digit != 3 && digit != 6 && digit != 8;
-                if (first == L'び') read = !sokuon && digit == 3;
-                if (first == L'ぴ') read = sokuon;
-                if (first == L'せ') read = sokuon ? digit != 6 : digit != 3;
-                if (first == L'ぜ') read = !sokuon && digit == 3;
-                if (first == L'じ') read = !sokuon;
-                if (!read) continue;
-                self(self, next, total, group + times * token.value, token.rank, 0, token.kana.back() == L'っ', big, parts + 1);
-                continue;
-            }
-            // 万, 億, 兆: a part before it, and each only once, larger first.
-            // Only 兆 is read after っ (いっちょう, はっちょう, じゅっちょう).
-            if ((sokuon && (token.rank != 12 || digit == 6)) || (group == 0 && digit == 0) || token.rank >= big) continue;
-            self(self, next, total + (group + digit) * token.value, 0, 4, 0, false, token.rank, parts + 1);
-        }
-    };
-    step(step, 0, 0, 0, 4, 0, false, 13, 0);
-    return found;
-}
-
-// A number of one part read in kana right before a counter (じゅうじかん:
-// 10時間, くがつ: 9月, じゅっぷん: 10分): its length and the number. The
-// digit as read before each counter (いち only where no word has it: 一日,
-// 一度, 一時 stay; く and し only before がつ and じ,
-// よ before じ and にん; いっ, ろっ, はっ, じゅっ before a p, k, s or t).
-// How a number of one part (1-9, 10, 100, 1000) is written in kanji.
-std::wstring SmallKanji(std::uint64_t value) {
-    constexpr std::wstring_view kDigits = L"〇一二三四五六七八九";
-    if (value < 10) return std::wstring(1, kDigits[value]);
-    if (value == 10) return L"十";
-    if (value == 100) return L"百";
-    if (value == 1000) return L"千";
-    return {};
-}
-
-struct Counted {
-    std::size_t length;          // of the number
-    std::uint64_t value;
-    std::size_t counterLength;   // of the counter after it
-};
-std::vector<Counted> CountedNumber(std::wstring_view reading) {
-    struct Read {
-        std::wstring_view kana;
-        std::uint64_t value;
-        std::initializer_list<std::wstring_view> only;  // counters it is read so before; empty: any
-    };
-    static const Read kRead[] = {
-        {L"いち", 1, {L"がつ", L"じかん", L"えん", L"まい", L"ぱーせんと", L"きろ", L"めーとる", L"せんち", L"ばい", L"ぺーじ"}},
-        {L"に", 2, {}}, {L"さん", 3, {}}, {L"よん", 4, {}}, {L"よ", 4, {L"じ", L"にん", L"ねん"}},
-        {L"し", 4, {L"がつ"}}, {L"ご", 5, {}}, {L"ろく", 6, {}}, {L"なな", 7, {}}, {L"しち", 7, {L"がつ", L"じ"}},
-        {L"はち", 8, {}}, {L"きゅう", 9, {}}, {L"く", 9, {L"がつ", L"じ"}}, {L"じゅう", 10, {}},
-        {L"ひゃく", 100, {}}, {L"せん", 1000, {}},
-        {L"いっ", 1, {L"ぷん", L"こ", L"かい", L"さい", L"ぽん", L"ぱい", L"てん", L"しゅうかん", L"かげつ", L"ぱーせんと", L"きろ", L"せんち", L"ぺーじ"}},
-        {L"ろっ", 6, {L"ぷん", L"こ", L"かい", L"ぽん", L"ぱい", L"ぱーせんと", L"ぺーじ"}},
-        {L"はっ", 8, {L"ぷん", L"こ", L"かい", L"さい", L"ぽん", L"ぱい", L"てん", L"しゅうかん", L"かげつ", L"ぱーせんと", L"せんち", L"ぺーじ"}},
-        {L"じゅっ", 10, {L"ぷん", L"こ", L"かい", L"さい", L"ぽん", L"ぱい", L"てん", L"しゅうかん", L"かげつ", L"ぱーせんと", L"きろ", L"せんち", L"ぺーじ"}},
-    };
-    // Counters a number in digits is written before.
-    static constexpr std::wstring_view kCounters[] = {
-        L"じかん", L"じ", L"ふん", L"ぷん", L"びょう", L"がつ", L"かげつ", L"ねん", L"にち", L"しゅうかん",
-        L"にん", L"めい", L"こ", L"かい", L"えん", L"てん", L"さい", L"きろ", L"めーとる", L"せんち", L"ぱーせんと",
-        L"まい", L"ほん", L"ぼん", L"ぽん", L"さつ", L"だい", L"ばい", L"ぺーじ", L"ぱい", L"ど",
-    };
-    std::vector<Counted> found;
-    for (const auto& read : kRead) {
-        if (!reading.starts_with(read.kana)) continue;
-        const auto rest = reading.substr(read.kana.size());
-        std::size_t counter = 0;
-        for (const auto candidate : kCounters) {
-            const bool allowed = read.only.size() == 0 ||
-                                 std::any_of(read.only.begin(), read.only.end(), [&](std::wstring_view only) { return only == candidate; });
-            if (allowed && rest.starts_with(candidate)) counter = std::max(counter, candidate.size());
-        }
-        if (counter > 0) found.push_back({read.kana.size(), read.value, counter});
-    }
-    return found;
-}
-
-// Whether `written` is how the counter read `kana` is written (さい: 歳 or
-// 才, not the 切 of 一切).
-bool WritesCounter(std::wstring_view kana, std::wstring_view written) {
-    struct Written {
-        std::wstring_view kana;
-        std::initializer_list<std::wstring_view> forms;
-    };
-    static const Written kWritten[] = {
-        {L"じかん", {L"時間"}}, {L"じ", {L"時"}}, {L"ふん", {L"分"}}, {L"ぷん", {L"分"}}, {L"びょう", {L"秒"}},
-        {L"がつ", {L"月"}}, {L"かげつ", {L"ヶ月", L"か月", L"カ月", L"ヵ月", L"箇月", L"ケ月"}}, {L"ねん", {L"年"}},
-        {L"にち", {L"日"}}, {L"しゅうかん", {L"週間"}}, {L"にん", {L"人"}}, {L"めい", {L"名"}},
-        {L"こ", {L"個", L"箇", L"コ"}}, {L"かい", {L"回", L"階"}}, {L"えん", {L"円"}}, {L"てん", {L"点", L"店"}},
-        {L"さい", {L"歳", L"才"}}, {L"きろ", {L"キロ", L"㌔"}}, {L"めーとる", {L"メートル", L"米"}},
-        {L"せんち", {L"センチ"}}, {L"ぱーせんと", {L"パーセント", L"%", L"％"}}, {L"まい", {L"枚"}},
-        {L"ほん", {L"本"}}, {L"ぼん", {L"本"}}, {L"ぽん", {L"本"}}, {L"さつ", {L"冊"}}, {L"だい", {L"台", L"代"}},
-        {L"ばい", {L"倍"}}, {L"ぺーじ", {L"ページ", L"頁"}}, {L"ぱい", {L"杯"}}, {L"ど", {L"度"}},
-    };
-    for (const auto& [counter, forms] : kWritten) {
-        if (counter == kana) return std::find(forms.begin(), forms.end(), written) != forms.end();
-    }
-    return false;
-}
-
-// Whether a word starts with a counter (じはん: 時半), as written.
-bool StartsWithCounter(std::wstring_view kana, std::wstring_view written) {
-    for (std::size_t k = 1; k <= std::min<std::size_t>(kana.size(), 5); ++k) {
-        for (std::size_t m = 1; m <= std::min<std::size_t>(written.size(), 5); ++m) {
-            if (WritesCounter(kana.substr(0, k), written.substr(0, m))) return true;
-        }
-    }
-    return false;
-}
-
 // Letters by their names in kana, as Japanese reads them out (ぴー: P,
 // えいち and えっち: H, だぶりゅー: W), long vowels typed with う too (ゆう).
 constexpr std::pair<std::wstring_view, wchar_t> kLetterNames[] = {
@@ -320,11 +152,20 @@ std::vector<std::pair<std::size_t, std::wstring>> LetterWords(std::wstring_view 
 
 std::wstring NodeText(const JapaneseDictionary& dictionary, const Node& node, std::wstring_view reading);
 
+// Whether `node` is a counter after a number (にじ: 2時; にけん: 2件): a
+// counter of the dictionary, or a word starting with one (時半).
+bool CountsAfterNumber(const Counters& counters, const JapaneseDictionary& dictionary, const Node& before,
+                       const Node& node, std::wstring_view reading) {
+    if (!before.numeral && before.numberValue == 0) return false;
+    if (node.known && !node.user && node.word.added == 0 && counters.IsCounter(node.left)) return true;
+    return StartsWithCounter(reading.substr(node.begin, node.end - node.begin), NodeText(dictionary, node, reading));
+}
+
 Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& codes,
                      const std::vector<bool>& fixedBoundary, std::wstring_view reading,
                      const LanguageModel* model, const JapaneseUserDictionary* user,
-                     const JapaneseConverter::NumberWord* number, const JapaneseConverter::NumberWord* letters,
-                     const Compounds* compounds, std::int64_t compoundCost,
+                     const JapaneseConverter::NumberWord* number, const Counters* counters,
+                     const JapaneseConverter::NumberWord* letters, const Compounds* compounds, std::int64_t compoundCost,
                      const Notation* notation = nullptr, int notationLevel = Notation::kDefault,
                      std::int64_t notationCost = 0, const UnusualReadings* unusual = nullptr,
                      std::int64_t unusualCost = 0, std::int64_t archaicCost = 0) {
@@ -355,7 +196,7 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
     std::vector<std::vector<std::pair<std::size_t, std::uint64_t>>> numerals(n);
     // And numbers of one part before a counter, costing more (一番, 一度
     // stay words).
-    std::vector<std::vector<Counted>> counted(n);
+    std::vector<std::vector<CountedNumber>> counted(n);
     // For each, the words read the same as the number and its counter:
     // whether one has no number in it (ごえん: ご縁, ごかい: 誤解, にじ: 虹) or
     // a number but not this counter after it (いっさい: 一切), which makes our
@@ -370,23 +211,26 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
         std::size_t covered = 0;
         for (std::size_t i = 0; i < n; ++i) {
             if (i < covered) continue;
-            numerals[i] = KanaNumbers(reading.substr(i));
-            counted[i] = CountedNumber(reading.substr(i));
+            const auto here = ReadingCodesView(codes).substr(i);
+            numerals[i] = KanaNumbers(*counters, dictionary, here, reading.substr(i));
+            counted[i] = CountedNumbers(*counters, dictionary, here, reading.substr(i));
             for (const auto& [length, value] : numerals[i]) covered = std::max(covered, i + length);
-            for (const auto& [length, value, counterLength] : counted[i]) {
+            for (const auto& one : counted[i]) {
+                const std::size_t length = one.length;
+                const std::size_t counterLength = one.CounterLength();
                 bool homophone = false;
                 std::int64_t plainCost = kInfinity;
                 std::int64_t numberedCost = kInfinity;
                 if (const auto record = dictionary.Find(ReadingCodesView(codes).substr(i, length + counterLength))) {
                     const auto part = reading.substr(i, length + counterLength);
-                    const auto counterKana = reading.substr(i + length, counterLength);
                     dictionary.ForEachWord(*record, [&](const DictionaryWord& word) {
                         const std::wstring surface = dictionary.Surface(word, part);
                         const auto numberEnd = std::find_if(surface.begin(), surface.end(), [](wchar_t c) {
                             return !IsDigit(c) && std::wstring_view(L"〇一二三四五六七八九十百千万").find(c) == std::wstring_view::npos;
                         });
                         const auto digits = static_cast<std::size_t>(numberEnd - surface.begin());
-                        const bool numbered = digits > 0 && WritesCounter(counterKana, std::wstring_view(surface).substr(digits));
+                        const bool numbered = digits > 0 && one.CounterOf(counterLength) &&
+                                              counters->Counts(*one.CounterOf(counterLength), std::wstring_view(surface).substr(digits), word.left);
                         homophone = homophone || !numbered;
                         if (numbered) numberedCost = std::min<std::int64_t>(numberedCost, word.cost);
                         const bool common = !model || model->LogCount(surface).value_or(0.0) >= kCommonerWordCount;
@@ -430,15 +274,17 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
                 // a number the dictionary leaves in kana, then 歳).
                 bool commonerWord = false;
                 for (std::size_t c = 0; c < counted[i].size(); ++c) {
-                    const auto& [numberLength, value, counterLength] = counted[i][c];
+                    const auto& counter = counted[i][c];
+                    const std::size_t numberLength = counter.length;
+                    const std::uint64_t value = counter.value;
                     const auto part = reading.substr(i, length);
                     const auto surface = dictionary.Surface(word, part);
                     const auto kanji = SmallKanji(value);
                     if (kanji.empty()) continue;
                     const auto digits = std::to_wstring(value);
                     const std::size_t prefix = surface.starts_with(kanji) ? kanji.size() : surface.starts_with(digits) ? digits.size() : 0;
-                    if (numberLength + counterLength == length && prefix > 0 &&
-                        WritesCounter(reading.substr(i + numberLength, counterLength), std::wstring_view(surface).substr(prefix))) {
+                    const auto* read = length > numberLength ? counter.CounterOf(length - numberLength) : nullptr;
+                    if (read && prefix > 0 && counters->Counts(*read, std::wstring_view(surface).substr(prefix), word.left)) {
                         node.numberValue = value;
                         node.numberPrefix = prefix;
                     } else if (numberLength == length &&
@@ -447,7 +293,7 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
                         node.numberValue = value;
                         node.numberPrefix = surface.size();
                         // Only when they are all that is typed (にじ: 虹; にじに: 2時に).
-                        commonerWord = commonerWord || (i == 0 && numberLength + counterLength == n && countedCommonerWords[i][c]);
+                        commonerWord = commonerWord || (i == 0 && numberLength + counter.CounterLength() == n && countedCommonerWords[i][c]);
                     }
                 }
                 if (commonerWord) node.cost += kHomophoneCost;
@@ -548,7 +394,8 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
         // (にせんごねん: 2005年); the number style is the composer's.
         if (number) {
             for (std::size_t c = 0; c < counted[i].size(); ++c) {
-                const auto& [length, value, counterLength] = counted[i][c];
+                const std::size_t length = counted[i][c].length;
+                const std::uint64_t value = counted[i][c].value;
                 if (crosses(i, i + length)) continue;
                 // Also where the dictionary has the number and counter in
                 // kanji: that word may be another one (十時, a surname).
@@ -889,7 +736,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
     }
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     Lattice lattice = BuildLattice(dictionary_, codes, fixedBoundary, reading, pairs ? model_ : nullptr, user,
-                                         number_ ? &*number_ : nullptr, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
+                                         number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
                                          notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
     PenalizeJoinedStart(lattice, context, matrix_, startContent_, atSentenceStart_ ? startPenalty_ : 0,
                         atSentenceStart_ ? dependentStartPenalty_ : 0, &dependentParts_);
@@ -909,8 +756,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
         const Node& node = nodes[path[k]];
         // A number read in kana and its counter stay one phrase (にじ: 2時,
         // with 虹 among its candidates, not 2 then 時).
-        const bool counted = (before.numeral || before.numberValue > 0) &&
-                             StartsWithCounter(reading.substr(node.begin, node.end - node.begin), NodeText(dictionary_, node, reading));
+        const bool counted = CountsAfterNumber(counters_, dictionary_, before, node, reading);
         const bool split = fixedBoundary[node.begin] ||
                            (node.begin >= fixedEnd && !counted && matrix_.IsBoundary(before.right, node.left));
         if (split) {
@@ -1411,7 +1257,7 @@ std::vector<SentenceGuess> JapaneseConverter::BestSentences(std::wstring_view re
     const std::vector<bool> noBoundary(n + 1, false);
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, pairs ? model_ : nullptr, user,
-                                         number_ ? &*number_ : nullptr, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
+                                         number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
                                          notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
     PenalizeJoinedStart(lattice, context, matrix_, startContent_, atSentenceStart_ ? startPenalty_ : 0,
                         atSentenceStart_ ? dependentStartPenalty_ : 0, &dependentParts_);
@@ -1476,9 +1322,7 @@ std::vector<SentenceGuess> JapaneseConverter::BestSentences(std::wstring_view re
             // number and its counter stay one, as in Convert).
             if (it != parts.rbegin()) {
                 const Node& before = nodes[*std::prev(it)];
-                const bool counted = (before.numeral || before.numberValue > 0) &&
-                                     StartsWithCounter(reading.substr(node.begin, node.end - node.begin),
-                                                       NodeText(dictionary_, node, reading));
+                const bool counted = CountsAfterNumber(counters_, dictionary_, before, node, reading);
                 if (!counted && matrix_.IsBoundary(before.right, node.left)) guess.breaks.push_back(node.begin);
             }
             guess.text += NodeText(dictionary_, node, reading);
@@ -1611,7 +1455,7 @@ std::optional<std::int64_t> JapaneseConverter::Cost(std::wstring_view reading, s
     const std::vector<bool> noBoundary(n + 1, false);
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, pairs ? model_ : nullptr, user,
-                                         number_ ? &*number_ : nullptr, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
+                                         number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
                                          notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
     const auto searched = SearchPath(lattice, n, context, matrix_, model_, weights_);
     if (searched.path.empty()) return std::nullopt;
@@ -1626,7 +1470,7 @@ JapaneseConverter::LatticeExport JapaneseConverter::ExportLattice(std::wstring_v
     const std::vector<bool> noBoundary(n + 1, false);
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     const Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, pairs ? model_ : nullptr, nullptr,
-                                         number_ ? &*number_ : nullptr, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
+                                         number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
                                          notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
     exported.words.reserve(lattice.nodes.size());
     for (const Node& node : lattice.nodes) {
@@ -1656,7 +1500,7 @@ std::optional<PhraseCandidate> JapaneseConverter::Best(std::wstring_view reading
     const std::vector<bool> noBoundary(n + 1, false);
     // Quick on purpose: the language model is left out.
     Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, nullptr, user,
-                                         number_ ? &*number_ : nullptr, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
+                                         number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
                                          notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
     const auto& nodes = lattice.nodes;
     std::vector<std::int64_t> best(nodes.size(), kInfinity);

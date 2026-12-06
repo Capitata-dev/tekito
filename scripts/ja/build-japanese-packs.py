@@ -38,6 +38,19 @@ offers (JapaneseUserDictionary.h): kind, left id, right id, cost; and, as
 kind "number", the part of speech and cost of digits typed in Japanese, so
 counters join them (3こ -> 3個). Comment lines start with #.
 
+dependent-ids.txt, counter-ids.txt, number-ids.txt: parts of speech (the
+pack's ids), one per line, from Mozc's id.def:
+  dependent-ids  words that only follow other words: suffixes and dependent
+                 nouns (名詞,接尾 and 名詞,非自立: 化, 下, 家 as in 近代化,
+                 年下, 作家). A word of one kana with such a part of speech,
+                 and none other for the same written word, costs more at
+                 the start of what is typed (かに: 蟹, not 化に).
+  counter-ids    counters (名詞,接尾,助数詞: 件, 番, 軒, 時): a number read in
+                 kana right before one is a number (にけん: 2件).
+  number-ids     numbers (名詞,数: 二, 二件): a word written as a number and a
+                 counter is that number counted only if it is one (二件; not
+                 十分, enough, nor 九州, a place).
+
 Usage:
   python scripts/ja/build-japanese-packs.py --mozc <Mozc src/data> --commit <sha> --out data/ja/japanese-core
   python scripts/ja/build-japanese-packs.py --mozc ... --commit ... --out tests/data/ja/japanese-mini \\
@@ -108,6 +121,13 @@ USER_WORD_COST = 4000
 # single digits (1904-3380).
 NUMBER_POS = "名詞,数,アラビア数字,*,*,*,*"
 NUMBER_COST = 2500
+# The part-of-speech lists: file, its key in the manifest's sha256, and the
+# id.def names it lists by their start.
+PART_LISTS = (
+    ("dependent-ids.txt", "dependent-ids", ("名詞,接尾,", "名詞,非自立,")),
+    ("counter-ids.txt", "counter-ids", ("名詞,接尾,助数詞,",)),
+    ("number-ids.txt", "number-ids", ("名詞,数,",)),
+)
 
 
 def katakana(text: str) -> str:
@@ -418,6 +438,15 @@ def write_user_pos(ids: list[int], number_id: int, out: Path) -> None:
     out.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+def write_part_lists(pos_names: list[str], out: Path) -> dict[str, str]:
+    hashes = {}
+    for name, key, prefixes in PART_LISTS:
+        ids = [i for i, pos in enumerate(pos_names) if pos.startswith(prefixes)]
+        (out / name).write_text("".join(f"{i}\n" for i in ids), encoding="utf-8", newline="\n")
+        hashes[key] = sha256(out / name)
+    return hashes
+
+
 def write_notice(mozc: Path, out: Path, commit: str) -> None:
     readme = (mozc / "dictionary_oss" / "README.txt").read_text(encoding="utf-8")
     license_text = (mozc / "LICENSE").read_text(encoding="utf-8")
@@ -426,6 +455,8 @@ def write_notice(mozc: Path, out: Path, commit: str) -> None:
         f"(https://github.com/google/mozc, commit {commit}).\n\n"
         "== Mozc ==\n\n" + license_text.strip() + "\n\n"
         "== Mozc dictionary_oss (IPAdic, Okinawa dictionary) ==\n\n" + readme.strip() + "\n\n"
+        "dependent-ids.txt, counter-ids.txt and number-ids.txt list part-of-speech ids from Mozc's "
+        "id.def, as the dictionary does.\n\n"
         "== TEKITO Japanese slang additions ==\n\n"
         "The curated entries and original short definitions come from "
         "scripts/ja/japanese-slang-seeds.tsv and are covered by the TEKITO source license.\n",
@@ -489,6 +520,7 @@ def main() -> None:
     dictionary = build_dictionary(entries, unknown_id, args.out / "dictionary.bin")
     matrix = build_matrix(size, costs, boundary, args.out / "connection.bin")
     write_user_pos(user_ids, number_id, args.out / "pos.tsv")
+    part_hashes = write_part_lists(pos_names, args.out)
     write_notice(args.mozc, args.out / "NOTICE", args.commit)
     manifest = {
         "pack_id": "japanese-core",
@@ -504,11 +536,12 @@ def main() -> None:
         "entry_count": dictionary["words"],
         "sha256": {"file": sha256(args.out / "dictionary.bin"),
                    "index": sha256(args.out / "connection.bin"),
-                   "pos": sha256(args.out / "pos.tsv")},
+                   "pos": sha256(args.out / "pos.tsv"), **part_hashes},
         "license": "IPAdic + BSD-3-Clause (Mozc), TEKITO-OWNED",
         "source": f"https://github.com/google/mozc/tree/{args.commit}/src/data",
         "supplemental_source": "scripts/ja/japanese-slang-seeds.tsv",
         "notice_file": "NOTICE",
+        "files": ["dictionary.bin"] + [name for name, _, _ in PART_LISTS],
     }
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
                                            encoding="utf-8", newline="\n")
