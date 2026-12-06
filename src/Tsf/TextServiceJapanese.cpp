@@ -491,6 +491,7 @@ bool TextService::TranslateJapaneseKey(WPARAM wParam, KeyInput& input) {
     }
     japanese::KeyOptions options = userdata::JapaneseKeyOptions(userSettings_, mode_ == InputMode::Mixed);
     options.pageSize = japanesePage_;
+    options.keymap = &keymap_;
     const auto command = japanese::TranslateKey(
         Composer(),
         JapaneseKeyPressFor(wParam, modeOptions.ignoreCapsLock,

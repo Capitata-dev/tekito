@@ -1,4 +1,6 @@
 #include "Tsf/TextService.h"
+#include "Modes/Auto/EnglishKeys.h"
+#include "Tsf/JapaneseKeyPress.h"
 #include "Tsf/TextServiceShared.h"
 
 // English input: keys through the English state machine, special endings,
@@ -9,48 +11,16 @@ namespace tekito::tsf {
 bool TextService::TranslateEnglishKey(WPARAM wParam, KeyInput& input) {
     if (!EnsureEngine()) return false;  // language data still loading
 
-    if (HasBlockedModifier()) {
-        if (!state_.IsActive()) return false;
-        input.type = KeyInput::Type::EndComposition;
-        return true;
-    }
-
-    if (wParam == VK_SPACE) {
-        if (!state_.IsActive()) return false;
-        input.type = (GetKeyState(VK_SHIFT) & 0x8000) ? KeyInput::Type::ShiftSpace
-                                                     : KeyInput::Type::Space;
-        return true;
-    }
-    if (wParam == VK_TAB) {
-        if (!state_.IsActive()) return false;
-        input.type = (GetKeyState(VK_SHIFT) & 0x8000) ? KeyInput::Type::ShiftTab
-                                                     : KeyInput::Type::Tab;
-        return true;
-    }
-    if (wParam == VK_BACK) {
-        if (!state_.IsActive()) return false;
-        input.type = KeyInput::Type::Backspace;
-        return true;
-    }
-    if (wParam == VK_ESCAPE) {
-        if (!state_.IsActive()) return false;
-        input.type = KeyInput::Type::Cancel;
-        return true;
-    }
-    if (wParam == VK_RETURN) {
-        if (!state_.IsActive()) return false;
-        input.type = KeyInput::Type::Enter;
-        return true;
-    }
-    if ((state_.IsCandidateNavigationActive() || state_.State() == CompositionState::Cycling) &&
-        (wParam == VK_UP || wParam == VK_DOWN)) {
-        input.type = wParam == VK_UP ? KeyInput::Type::UpArrow : KeyInput::Type::DownArrow;
-        return true;
-    }
-    if (IsNavigationKey(wParam)) {
-        if (!state_.IsActive()) return false;
-        input.type = KeyInput::Type::EndComposition;
-        return true;
+    switch (EnglishKeyActionFor(state_, KeyChordFor(wParam), keymap_)) {
+    case EnglishKeyAction::Application: return false;
+    case EnglishKeyAction::Typing: break;
+    case EnglishKeyAction::Convert: input.type = KeyInput::Type::Space; return true;
+    case EnglishKeyAction::NextCandidate: input.type = KeyInput::Type::NextCandidate; return true;
+    case EnglishKeyAction::PreviousCandidate: input.type = KeyInput::Type::PreviousCandidate; return true;
+    case EnglishKeyAction::Backspace: input.type = KeyInput::Type::Backspace; return true;
+    case EnglishKeyAction::Cancel: input.type = KeyInput::Type::Cancel; return true;
+    case EnglishKeyAction::Commit: input.type = KeyInput::Type::Enter; return true;
+    case EnglishKeyAction::EndWord: input.type = KeyInput::Type::EndComposition; return true;
     }
 
     BYTE keyboardState[256]{};
@@ -530,11 +500,8 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         return hr;
     }
 
-    case KeyInput::Type::ShiftSpace:
-    case KeyInput::Type::Tab:
-    case KeyInput::Type::ShiftTab:
-    case KeyInput::Type::UpArrow:
-    case KeyInput::Type::DownArrow:
+    case KeyInput::Type::NextCandidate:
+    case KeyInput::Type::PreviousCandidate:
     case KeyInput::Type::CandidateSelection: {
         InputAction action;
         if (input.type == KeyInput::Type::CandidateSelection) {
@@ -542,9 +509,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
                 recordSocialSelection(state_.Candidates()[input.candidateIndex]);
             }
             action = state_.OnCandidateSelected(input.candidateIndex);
-        } else if (input.type == KeyInput::Type::ShiftSpace ||
-                   input.type == KeyInput::Type::ShiftTab ||
-                   input.type == KeyInput::Type::UpArrow) {
+        } else if (input.type == KeyInput::Type::PreviousCandidate) {
             action = state_.OnPreviousCandidate();
         } else {
             action = state_.OnNextCandidate();

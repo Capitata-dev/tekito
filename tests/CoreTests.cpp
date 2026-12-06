@@ -18,6 +18,7 @@
 #include "English/TypoModel.h"
 #include "Dictionary/DictionaryService.h"
 #include "Dictionary/ExternalDictionaryProvider.h"
+#include "Modes/Auto/EnglishKeys.h"
 #include "Modes/Auto/InputStateMachine.h"
 #include "Settings/SettingsSchema.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
@@ -425,6 +426,42 @@ void TestShiftSpaceAndRestore() {
     Require(action.kind == tekito::ActionKind::RestoreOriginal, "Backspace restores original");
     Require(action.text == L"raw", "Backspace uses exact raw input");
     Require(state.State() == tekito::CompositionState::Composing, "Backspace returns to composing");
+}
+
+// English Auto's keys come from the keymap too: a word's keys while one is
+// typed, nothing of ours otherwise.
+void TestEnglishKeys() {
+    using tekito::EnglishKeyAction;
+    using tekito::keys::Key;
+    const auto& keymap = tekito::keys::DefaultKeymap();
+    tekito::InputStateMachine state;
+    const auto action = [&](Key key, std::uint8_t modifiers = 0) {
+        return tekito::EnglishKeyActionFor(state, {key, modifiers}, keymap);
+    };
+    Require(action(Key::Space) == EnglishKeyAction::Application && action(Key::Enter) == EnglishKeyAction::Application &&
+                action(Key::Tab) == EnglishKeyAction::Application && action(Key::Left) == EnglishKeyAction::Application,
+            "with no word, Space, Enter, Tab and the arrows are the application's");
+    Require(action(Key{'A'}) == EnglishKeyAction::Typing, "a letter types");
+    Require(action(Key{'C'}, tekito::keys::kCtrl) == EnglishKeyAction::Application, "a shortcut is the application's");
+    Require(action(Key::Henkan) == EnglishKeyAction::Application, "a mode key is the text service's");
+
+    state.BeginOrUpdate(L"raw", MakeCandidates(4));
+    Require(action(Key::Space) == EnglishKeyAction::Convert, "Space converts the word");
+    Require(action(Key::Space, tekito::keys::kShift) == EnglishKeyAction::PreviousCandidate, "Shift+Space goes back");
+    Require(action(Key::Tab) == EnglishKeyAction::NextCandidate, "Tab steps through the candidates");
+    Require(action(Key::Enter) == EnglishKeyAction::Commit && action(Key::Escape) == EnglishKeyAction::Cancel &&
+                action(Key::Backspace) == EnglishKeyAction::Backspace,
+            "Enter, Esc and Backspace act on the word");
+    Require(action(Key::Down) == EnglishKeyAction::EndWord, "Down before cycling ends the word");
+    Require(action(Key{'C'}, tekito::keys::kCtrl) == EnglishKeyAction::EndWord, "so does a shortcut");
+    [[maybe_unused]] auto stepped = state.OnTab();
+    Require(action(Key::Down) == EnglishKeyAction::NextCandidate && action(Key::Up) == EnglishKeyAction::PreviousCandidate,
+            "while cycling, Down and Up go through the candidates");
+    const auto changed = tekito::keys::WithChanges(keymap, L"+ EnglishWord Ctrl+N NextCandidate\n- EnglishWord Tab\n");
+    Require(tekito::EnglishKeyActionFor(state, {Key{'N'}, tekito::keys::kCtrl}, changed) == EnglishKeyAction::NextCandidate,
+            "a changed table gives keys new operations");
+    Require(tekito::EnglishKeyActionFor(state, {Key::Tab, 0}, changed) == EnglishKeyAction::EndWord,
+            "and a key taken out ends the word as a caret key does");
 }
 
 void TestTabAndShiftTabCandidateSelection() {
@@ -3010,6 +3047,7 @@ int main() {
     TestPagingAndLoop();
     TestFixedPageSize();
     TestShiftSpaceAndRestore();
+    TestEnglishKeys();
     TestTabAndShiftTabCandidateSelection();
     TestSemanticCandidateActions();
     TestInputModeDirectPassThrough();

@@ -17,11 +17,8 @@ struct KeyInput {
     enum class Type {
         Printable,
         Space,
-        ShiftSpace,
-        Tab,
-        ShiftTab,
-        UpArrow,
-        DownArrow,
+        NextCandidate,
+        PreviousCandidate,
         CandidateSelection,
         Backspace,
         Punctuation,

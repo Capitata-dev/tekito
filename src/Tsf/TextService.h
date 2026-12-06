@@ -5,6 +5,7 @@
 #include "Modes/Auto/InputStateMachine.h"
 #include "Modes/Mix/MixComposer.h"
 #include "English/UserLearning.h"
+#include "Keys/Keymap.h"
 #include "Tsf/CandidateListElement.h"
 #include "Tsf/CandidateWindow.h"
 #include "Tsf/CatSounds.h"
@@ -346,6 +347,8 @@ private:
     std::unique_ptr<userdata::IUserDataRepository> settingsRepository_;
     std::unique_ptr<userdata::RuntimeModeState> runtimeMode_;
     userdata::UserSettings userSettings_{};
+    // Which key does what (Article 3).
+    keys::Keymap keymap_{keys::DefaultKeymap()};
     bool settingsLoaded_{false};
     std::uint32_t runtimeModeGeneration_{0};
     std::uint32_t runtimeSettingsGeneration_{0};

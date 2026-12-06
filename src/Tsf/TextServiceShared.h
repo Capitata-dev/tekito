@@ -35,13 +35,6 @@ constexpr GUID kGuidPropInputScope = {0x1713dd5a,
                                       0x4a5b,
                                       {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
 
-inline bool HasBlockedModifier() {
-    return (GetKeyState(VK_CONTROL) & 0x8000) != 0 ||
-           (GetKeyState(VK_MENU) & 0x8000) != 0 ||
-           (GetKeyState(VK_LWIN) & 0x8000) != 0 ||
-           (GetKeyState(VK_RWIN) & 0x8000) != 0;
-}
-
 // Fields where correcting words would be wrong or unsafe: secrets, and
 // fields that hold addresses, numbers, paths or code rather than prose.
 inline bool IsPassThroughInputScope(InputScope scope) {
@@ -364,24 +357,6 @@ inline void StartEngineDataPreload() {
     } else {
         FreeLibrary(module);
         started = false;
-    }
-}
-
-inline bool IsNavigationKey(WPARAM key) {
-    switch (key) {
-    case VK_LEFT:
-    case VK_RIGHT:
-    case VK_UP:
-    case VK_DOWN:
-    case VK_HOME:
-    case VK_END:
-    case VK_PRIOR:
-    case VK_NEXT:
-    case VK_DELETE:
-    case VK_INSERT:
-        return true;
-    default:
-        return false;
     }
 }
 

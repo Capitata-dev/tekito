@@ -22,6 +22,7 @@
 #include "English/ConversionEngine.h"
 #include "English/EnglishSpelling.h"
 #include "Foundation/DataPacks.h"
+#include "Modes/Auto/EnglishKeys.h"
 #include "Modes/Auto/InputStateMachine.h"
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Modes/Mix/MixComposer.h"
@@ -563,21 +564,6 @@ bool PlainKey(Testbed& bed, WPARAM key) {
 // edits they make, with `text` as the document and the composition after it.
 // Nothing is learned here.
 
-bool HasBlockedModifier() {
-    return (GetKeyState(VK_CONTROL) & 0x8000) != 0 || (GetKeyState(VK_MENU) & 0x8000) != 0 ||
-           (GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0;
-}
-
-bool IsNavigationKey(WPARAM key) {
-    switch (key) {
-    case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN: case VK_HOME: case VK_END:
-    case VK_PRIOR: case VK_NEXT: case VK_DELETE: case VK_INSERT:
-        return true;
-    default:
-        return false;
-    }
-}
-
 // The character a key types with the keyboard as it is now, if it types one.
 wchar_t CharacterFor(WPARAM key) {
     BYTE keyboard[256]{};
@@ -664,45 +650,17 @@ bool TranslateEnglishCharacter(const Testbed& bed, wchar_t character, KeyInput& 
 bool TranslateEnglishKey(const Testbed& bed, WPARAM key, wchar_t character, KeyInput& input) {
     if (!bed.en.engine) return false;
     const auto& state = bed.en.state;
-    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-    if (HasBlockedModifier()) {
-        if (!state.IsActive()) return false;
-        input.type = KeyInput::Type::EndComposition;
-        return true;
-    }
-    switch (key) {
-    case VK_SPACE:
-        if (!state.IsActive()) return false;
-        input.type = shift ? KeyInput::Type::ShiftSpace : KeyInput::Type::Space;
-        return true;
-    case VK_TAB:
-        if (!state.IsActive()) return false;
-        input.type = shift ? KeyInput::Type::ShiftTab : KeyInput::Type::Tab;
-        return true;
-    case VK_BACK:
-        if (!state.IsActive()) return false;
-        input.type = KeyInput::Type::Backspace;
-        return true;
-    case VK_ESCAPE:
-        if (!state.IsActive()) return false;
-        input.type = KeyInput::Type::Cancel;
-        return true;
-    case VK_RETURN:
-        if (!state.IsActive()) return false;
-        input.type = KeyInput::Type::Enter;
-        return true;
-    default:
-        break;
-    }
-    if ((state.IsCandidateNavigationActive() || state.State() == tekito::CompositionState::Cycling) &&
-        (key == VK_UP || key == VK_DOWN)) {
-        input.type = key == VK_UP ? KeyInput::Type::UpArrow : KeyInput::Type::DownArrow;
-        return true;
-    }
-    if (IsNavigationKey(key)) {
-        if (!state.IsActive()) return false;
-        input.type = KeyInput::Type::EndComposition;
-        return true;
+    using tekito::EnglishKeyAction;
+    switch (tekito::EnglishKeyActionFor(state, tekito::tsf::KeyChordFor(key), tekito::keys::DefaultKeymap())) {
+    case EnglishKeyAction::Application: return false;
+    case EnglishKeyAction::Typing: break;
+    case EnglishKeyAction::Convert: input.type = KeyInput::Type::Space; return true;
+    case EnglishKeyAction::NextCandidate: input.type = KeyInput::Type::NextCandidate; return true;
+    case EnglishKeyAction::PreviousCandidate: input.type = KeyInput::Type::PreviousCandidate; return true;
+    case EnglishKeyAction::Backspace: input.type = KeyInput::Type::Backspace; return true;
+    case EnglishKeyAction::Cancel: input.type = KeyInput::Type::Cancel; return true;
+    case EnglishKeyAction::Commit: input.type = KeyInput::Type::Enter; return true;
+    case EnglishKeyAction::EndWord: input.type = KeyInput::Type::EndComposition; return true;
     }
     if (!character) return false;
     if (bed.settings.english.smartPunctuation && character == L'-' &&
@@ -893,16 +851,13 @@ bool HandleEnglishKey(Testbed& bed, const KeyInput& input) {
         return true;
     }
 
-    case Type::ShiftSpace:
-    case Type::Tab:
-    case Type::ShiftTab:
-    case Type::UpArrow:
-    case Type::DownArrow:
+    case Type::NextCandidate:
+    case Type::PreviousCandidate:
     case Type::CandidateSelection: {
         tekito::InputAction action;
         if (input.type == Type::CandidateSelection) {
             action = state.OnCandidateSelected(input.candidateIndex);
-        } else if (input.type == Type::ShiftSpace || input.type == Type::ShiftTab || input.type == Type::UpArrow) {
+        } else if (input.type == Type::PreviousCandidate) {
             action = state.OnPreviousCandidate();
         } else {
             action = state.OnNextCandidate();
