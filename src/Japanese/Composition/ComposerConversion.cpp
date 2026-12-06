@@ -315,7 +315,10 @@ void JapaneseComposer::AddPhrases(std::vector<Phrase> phrases, const std::wstrin
         const auto phraseReading = std::wstring_view(reading).substr(phrase.begin, phrase.length);
         if (std::none_of(phraseReading.begin(), phraseReading.end(), IsDigit)) PutDigitsAfterWords(phrase.candidates);
         const std::wstring first = phrase.candidates.front().text;
-        if (learning_) learning_->Reorder(LearningReading(reading, phrase.begin, phrase.length), phrase.candidates);
+        if (learning_) {
+            learning_->Reorder(LearningReading(reading, phrase.begin, phrase.length), phrase.candidates,
+                               StartsWithDigits(reading, phrase.begin, phrase.length) ? &AfterNumber : nullptr);
+        }
         const bool learned = phrase.candidates.front().text != first;
         if (!learned) PreferWordsWritten(phrase.candidates);
         AddLoanwords(phrase.candidates, phraseReading);

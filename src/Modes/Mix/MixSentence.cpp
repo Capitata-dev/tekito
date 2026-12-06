@@ -100,7 +100,10 @@ void MixComposer::ConvertJapaneseRuns() {
                 // user chose before, loanwords, katakana typed with a vowel
                 // for ー (first: nyuusu was shown ニュース).
                 const auto phraseReading = std::wstring_view(reading).substr(state.begin, state.length);
-                if (learning_) learning_->Reorder(LearningReading(reading, state.begin, state.length), state.candidates);
+                if (learning_) {
+                    learning_->Reorder(LearningReading(reading, state.begin, state.length), state.candidates,
+                                       StartsWithDigits(reading, state.begin, state.length) ? &AfterNumber : nullptr);
+                }
                 AddLoanwords(state.candidates, phraseReading);
                 AddLongVowelWords(state.candidates, phraseReading, true);
                 StyleKanaNumbers(state.candidates);

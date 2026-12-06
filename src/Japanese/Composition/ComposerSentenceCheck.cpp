@@ -126,16 +126,26 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
         const std::size_t end = phrase.begin + phrase.length;
         const bool betweenDigits = phrase.begin > 0 && end < conversionReading_.size() &&
                                    IsDigit(conversionReading_[phrase.begin - 1]) && IsDigit(conversionReading_[end]);
-        // Digits typed stay in the number style (10/21: not 十).
         // The sentence's own punctuation (、。！？) is read as before.
         const bool marks = (!reading.empty() && !betweenDigits && std::none_of(reading.begin(), reading.end(), [](wchar_t c) {
                                return (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC ||
                                       std::iswalnum(c) != 0 || (c >= 0xFF10 && c <= 0xFF5A) || c == 0x3001 || c == 0x3002 ||
                                       c == 0xFF01 || c == 0xFF1F;
                            })) ||
-                           std::any_of(reading.begin(), reading.end(), IsDigit) ||
                            // A dash between digits stays ー (090ー1234ー5678, not ―).
                            (betweenDigits && reading == L"ー");
+        // Digits typed stay in the number style (10/21: not 十): only the
+        // words around them may read otherwise (6畳 for 6条).
+        const bool typedDigits = std::any_of(reading.begin(), reading.end(), IsDigit);
+        const auto numerals = [](const std::wstring& text) {
+            std::wstring out;
+            for (const wchar_t c : text) {
+                if (IsDigit(c) || std::wstring_view(L",.，．〇一二三四五六七八九十百千万億兆").find(c) != std::wstring_view::npos) {
+                    out += c;
+                }
+            }
+            return out;
+        };
         // A number read in kana stays in the number style (3時: not 三時);
         // another word may still read better (ご縁, not 5円).
         const auto& shown = phrase.candidates[phrase.selected < phrase.candidates.size() ? phrase.selected : 0];
@@ -157,6 +167,10 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
             // they are, not read as the sentence's words: they would take
             // the place of the words the check reads.
             if (candidate.kind == PhraseCandidate::Kind::Special && c != phrase.selected) continue;
+            if (typedDigits && c != phrase.selected &&
+                (betweenDigits || numerals(candidate.text) != numerals(shown.text))) {
+                continue;
+            }
             if (!numberShape.empty() && c != phrase.selected) {
                 // The number another way: in kanji (三時), or left as read
                 // (く月, に月: the kana the reading starts with, then the rest).

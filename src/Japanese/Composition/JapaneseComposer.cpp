@@ -206,7 +206,9 @@ std::wstring JapaneseComposer::CommitChunk() {
             }
             const std::wstring chosen = PhraseText(phrase);
             const std::wstring first = phrase.candidates.empty() ? chosen : phrase.candidates.front().text;
-            learning_->RecordChoice(LearningReading(reading, phrase.begin, phrase.length), chosen, first);
+            learning_->RecordChoice(LearningReading(reading, phrase.begin, phrase.length),
+                                    LearningText(reading, phrase.begin, phrase.length, chosen),
+                                    LearningText(reading, phrase.begin, phrase.length, first));
         }
     }
     std::uint16_t last = 0;
@@ -259,7 +261,9 @@ std::wstring JapaneseComposer::CommitToFocus() {
             continue;
         }
         const std::wstring first = phrase.candidates.empty() ? chosen : phrase.candidates.front().text;
-        learning_->RecordChoice(LearningReading(conversionReading_, phrase.begin, phrase.length), chosen, first);
+        learning_->RecordChoice(LearningReading(conversionReading_, phrase.begin, phrase.length),
+                                LearningText(conversionReading_, phrase.begin, phrase.length, chosen),
+                                LearningText(conversionReading_, phrase.begin, phrase.length, first));
     }
     const auto& last = phrases_[focus_];
     const std::uint16_t rightId =

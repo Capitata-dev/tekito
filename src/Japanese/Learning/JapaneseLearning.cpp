@@ -49,7 +49,8 @@ double JapaneseLearningStore::Preference(std::wstring_view reading, std::wstring
     return entry ? entry->selections - 0.5 * entry->rejections : 0.0;
 }
 
-void JapaneseLearningStore::Reorder(std::wstring_view reading, std::vector<PhraseCandidate>& candidates) const {
+void JapaneseLearningStore::Reorder(std::wstring_view reading, std::vector<PhraseCandidate>& candidates,
+                                    std::wstring_view (*learned)(std::wstring_view)) const {
     if (entries_.empty() || candidates.size() < 2) return;
     struct Ranked {
         double preference;
@@ -58,7 +59,7 @@ void JapaneseLearningStore::Reorder(std::wstring_view reading, std::vector<Phras
     };
     std::vector<Ranked> preferred;
     for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto* entry = Find(reading, candidates[i].text);
+        const auto* entry = Find(reading, learned ? learned(candidates[i].text) : std::wstring_view(candidates[i].text));
         if (!entry) continue;
         const double preference = entry->selections - 0.5 * entry->rejections;
         if (preference > 0) preferred.push_back({preference, entry->lastUsed, i});

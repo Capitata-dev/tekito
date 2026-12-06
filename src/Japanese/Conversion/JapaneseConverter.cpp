@@ -154,10 +154,16 @@ std::vector<std::pair<std::size_t, std::wstring>> LetterWords(std::wstring_view 
 std::wstring NodeText(const JapaneseDictionary& dictionary, const Node& node, std::wstring_view reading);
 
 // Whether `node` is a counter after a number (にじ: 2時; にけん: 2件): a
-// counter of the dictionary, or a word starting with one (時半).
+// counter of the dictionary, or a word starting with one (時半). The number
+// may be digits typed too (6じょう: 6畳).
 bool CountsAfterNumber(const Counters& counters, const JapaneseDictionary& dictionary, const Node& before,
                        const Node& node, std::wstring_view reading) {
-    if (!before.numeral && before.numberValue == 0) return false;
+    const auto typed = reading.substr(before.begin, before.end - before.begin);
+    // Digits typed: the dictionary's (３, a number) or the number word's.
+    const bool digits = !before.user && (!before.known || counters.IsNumber(before.left)) && !typed.empty() &&
+                        IsDigit(typed.front()) &&
+                        std::all_of(typed.begin(), typed.end(), [](wchar_t c) { return IsDigit(c) || IsNumberMark(c); });
+    if (!before.numeral && before.numberValue == 0 && !digits) return false;
     if (node.known && !node.user && node.word.added == 0 && counters.IsCounter(node.left)) return true;
     return StartsWithCounter(reading.substr(node.begin, node.end - node.begin), NodeText(dictionary, node, reading));
 }

@@ -33,8 +33,11 @@ public:
     // first.
     void RecordChoice(std::wstring_view reading, std::wstring_view chosen, std::wstring_view shownFirst);
     // Candidates the user prefers for this reading go first, most preferred
-    // first; the rest keep their order.
-    void Reorder(std::wstring_view reading, std::vector<PhraseCandidate>& candidates) const;
+    // first; the rest keep their order. `learned`: each candidate's text as
+    // it is learned (without the number before a counter); as it is, by
+    // default.
+    void Reorder(std::wstring_view reading, std::vector<PhraseCandidate>& candidates,
+                 std::wstring_view (*learned)(std::wstring_view) = nullptr) const;
     [[nodiscard]] double Preference(std::wstring_view reading, std::wstring_view surface) const;
     // Whether `surface` was learned for `reading`; Forget drops it (false if
     // it was not learned).

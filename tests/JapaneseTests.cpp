@@ -2747,6 +2747,11 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
         Require(numbered.LoadCounterParts(miniPack), "the test pack's counter lists load");
         RequireText(first(numbered, L"にけん"), L"2件", "にけん is 2件");
         RequireText(first(numbered, L"にひき"), L"2匹", "にひき is 2匹");
+        {
+            const auto typed = numbered.Convert(L"2けん");
+            Require(typed.size() == 1 && !typed[0].candidates.empty() && typed[0].candidates[0].text == L"2件",
+                    "digits typed and their counter are one phrase (2件)");
+        }
         RequireText(first(numbered, L"じゅうぶん"), L"十分", "じゅうぶん stays 十分 (enough)");
         {
             // 九州 is a place: the number style leaves it (9州 is only 9 and

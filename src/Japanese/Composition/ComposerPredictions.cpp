@@ -56,7 +56,7 @@ bool JapaneseComposer::CanForgetChosen() const {
     const auto& phrase = phrases_[focus_];
     if (phrase.form || phrase.selected >= phrase.candidates.size()) return false;
     return learning_->Contains(LearningReading(conversionReading_, phrase.begin, phrase.length),
-                               phrase.candidates[phrase.selected].text);
+                               LearningText(conversionReading_, phrase.begin, phrase.length, phrase.candidates[phrase.selected].text));
 }
 
 bool JapaneseComposer::ForgetChosen() {
@@ -74,7 +74,7 @@ bool JapaneseComposer::ForgetChosen() {
     }
     const auto& phrase = phrases_[focus_];
     return learning_->Forget(LearningReading(conversionReading_, phrase.begin, phrase.length),
-                             phrase.candidates[phrase.selected].text);
+                             LearningText(conversionReading_, phrase.begin, phrase.length, phrase.candidates[phrase.selected].text));
 }
 
 bool JapaneseComposer::CanHideChosen() const {

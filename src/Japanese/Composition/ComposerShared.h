@@ -313,13 +313,44 @@ inline std::wstring CodeMarks(std::wstring text) {
     return text;
 }
 
-// The reading a phrase is learned under. Right after digits it is learned
-// apart ("#こ"): 3こ stays 3個 even when こ alone is usually 子. The mark
-// keeps it out of predictions, which look up typed kana.
+// How many characters of `text` are the number it starts with (3, ３,
+// 1,000, 三), for a phrase that is digits typed and a counter (3個).
+inline std::size_t NumberLength(std::wstring_view text) {
+    std::size_t at = 0;
+    while (at < text.size() &&
+           (IsDigit(text[at]) || std::wstring_view(L",.，．〇一二三四五六七八九十百千万億兆").find(text[at]) != std::wstring_view::npos)) {
+        ++at;
+    }
+    return at;
+}
+
+// Whether the phrase of `reading` from `begin` starts with digits typed and
+// goes on after them (3こ).
+inline bool StartsWithDigits(std::wstring_view reading, std::size_t begin, std::size_t length) {
+    const auto part = reading.substr(begin, length);
+    const std::size_t digits = NumberLength(part);
+    return digits > 0 && digits < part.size() && IsDigit(part.front());
+}
+
+// The reading a phrase is learned under. After digits, or a phrase of digits
+// and what follows them (3個), it is learned apart without the number
+// ("#こ", 個): 3こ stays 3個 even when こ alone is usually 子, and 5こ follows
+// it too. The mark keeps it out of predictions, which look up typed kana.
 inline std::wstring LearningReading(std::wstring_view reading, std::size_t begin, std::size_t length) {
     std::wstring key(reading.substr(begin, length));
+    if (StartsWithDigits(reading, begin, length)) return L"#" + key.substr(NumberLength(key));
     if (begin > 0 && IsDigit(reading[begin - 1]) && !key.empty() && !IsDigit(key.front())) key.insert(0, 1, L'#');
     return key;
+}
+
+// `text` without the number it starts with.
+inline std::wstring_view AfterNumber(std::wstring_view text) { return text.substr(NumberLength(text)); }
+
+// A candidate's text as it is learned under LearningReading: without the
+// number a phrase of digits starts with.
+inline std::wstring_view LearningText(std::wstring_view reading, std::size_t begin, std::size_t length,
+                                      std::wstring_view text) {
+    return StartsWithDigits(reading, begin, length) ? text.substr(NumberLength(text)) : text;
 }
 
 // A number in digits for a word read in kana (いち: 1, the dictionary's
