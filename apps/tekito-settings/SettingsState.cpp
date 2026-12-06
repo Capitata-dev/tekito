@@ -276,6 +276,7 @@ std::wstring SettingsApp::SettingsStateJson() {
     json += DictionaryJson();
     json += L",\"japaneseWords\":" + JapaneseWordsJson();
     json += L",\"romaji\":" + RomajiJson();
+    json += L",\"keys\":" + KeysJson();
     json += L",\"packs\":" + packs;
     json += L",\"postalCodes\":" + PostalCodesJson();
     json += L",\"aiModels\":" + AiModelsJson();

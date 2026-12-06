@@ -15,14 +15,15 @@ import { brandVariables, hueColor, tekitoTheme } from "./theme.js";
 import { mascotRainbow } from "./mascot.jsx";
 import { CatalogPage, footPages, modePages, navIcons, navPages, pageGroups } from "./catalog.jsx";
 import { AllSettingsPage, HomePage } from "./home.jsx";
-import { EncryptionRow, KeyList } from "./rows.jsx";
+import { EncryptionRow } from "./rows.jsx";
+import { KeymapList, KeymapPage } from "./keymap.jsx";
 import "./styles.css";
 
 // The pages, in the order of the list.
 const pageIds = [...navPages, ...footPages];
 // Pages opened from elsewhere (the list, or the setup's --page) that are
 // not in the list.
-const subPages = ["romaji"];
+const subPages = ["romaji", "keymap"];
 // Links from before the pages were rearranged.
 const pageAliases = {
   conversion: "japanese", slips: "japanese", notation: "japanese", ai: "general", switching: "general", english: "auto",
@@ -49,6 +50,7 @@ function App() {
   const [dictionary, setDictionary] = useState([]);
   const [japaneseWords, setJapaneseWords] = useState([]);
   const [romaji, setRomaji] = useState([]);
+  const [keymap, setKeymap] = useState({ rows: [], removed: [] });
   const [packs, setPacks] = useState([]);
   const [postalCodes, setPostalCodes] = useState({ installed: false });
   const [encryption, setEncryption] = useState({ wanted: false, encrypted: false });
@@ -107,6 +109,7 @@ function App() {
     setDictionary(state.dictionary || []);
     setJapaneseWords(state.japaneseWords || []);
     setRomaji(state.romaji || []);
+    if (state.keys) setKeymap(state.keys);
     setPacks(state.packs || []);
     if (state.postalCodes) setPostalCodes(state.postalCodes);
     if (state.aiModels) setAiModels(state.aiModels);
@@ -296,7 +299,7 @@ function App() {
   const ctx = {
     t, settings, setSetting, runAction, setConfirm, showKeys: setKeys, open, on, japaneseInstalled,
     windowsInput: { ctrlShift: runtime.ctrlShiftSwitches !== false, tekitoDefault: Boolean(runtime.tekitoDefault), defaultSaved: Boolean(runtime.defaultSaved) },
-    japaneseKeyboard, aiModels, postalCodes, openRomaji: () => open("romaji"),
+    japaneseKeyboard, aiModels, postalCodes, openRomaji: () => open("romaji"), openKeymap: () => open("keymap"),
     japaneseInstalling: Boolean(runtime.japaneseInstalling), japaneseDataBytes: runtime.japaneseDataBytes || 0,
     japaneseAddable: runtime.japaneseAddable !== false, japaneseDataError: runtime.japaneseDataError || "",
     encryption,
@@ -344,6 +347,8 @@ function App() {
                 {current === "dictionary" && <DictionaryPage {...pageProps} japanese={japaneseInstalled} learning={learning} encryption={encryption}
                   dictionary={dictionary} japaneseWords={japaneseWords} setModal={setModal} />}
                 {current === "romaji" && <RomajiTable romaji={romaji} runAction={runAction} setConfirm={setConfirm} back={() => open("keys")} />}
+                {current === "keymap" && <KeymapPage keys={keymap} japaneseKeyboard={japaneseKeyboard} japanese={japaneseInstalled}
+                  runAction={runAction} setConfirm={setConfirm} back={() => open("keys")} />}
                 {current === "about" && <AboutPage {...pageProps} version={version} runtime={runtime} packs={packs} japanese={japaneseInstalled} />}
               </>
             )}
@@ -366,7 +371,7 @@ function App() {
           </div>
         </Dialog>
         <Dialog open={Boolean(keys)} title={t.keysTitle} onClose={() => setKeys(null)}>
-          {keys && <KeyList japaneseKeyboard={japaneseKeyboard} settings={settings} japanese={japanese} />}
+          {keys && <KeymapList keys={keymap} japaneseKeyboard={japaneseKeyboard} japanese={japaneseInstalled} />}
           <div className="dialog-actions"><Button variant="primary" onClick={() => setKeys(null)}>{t.close}</Button></div>
         </Dialog>
         <Toaster toasterId={toaster} />

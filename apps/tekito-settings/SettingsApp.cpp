@@ -327,6 +327,7 @@ void SettingsApp::HandleRequest(std::wstring_view json) {
     // SettingsWords.cpp, SettingsDownloads.cpp).
     if (HandleSettingsRequest(type, requestId, message)) return;
     if (HandleWordsRequest(type, requestId, message)) return;
+    if (HandleKeysRequest(type, requestId, message)) return;
     (void)HandleDownloadsRequest(type, requestId, message);
 }
 

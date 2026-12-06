@@ -1,5 +1,36 @@
 import licenseText from "../../../../installer/TEKITO_LICENSE.md?raw";
 
+// Some of TEKITO's own keys, and the host's key requests (SettingsKeys.cpp)
+// on them, for the page outside TEKITO.
+const devPresetKeys = [
+  ["Any", "HankakuZenkaku", "NextMode", "japanese,mix,auto"], ["Any", "Henkan", "ToJapanese", ""], ["Any", "Muhenkan", "ToEnglish", ""],
+  ["Any", "Hiragana", "InputHiragana", ""], ["Any", "Shift+Hiragana", "InputKatakana", ""],
+  ["Composing", "Enter", "Commit", ""], ["Composing", "Esc", "Cancel", ""], ["Composing", "F6", "ToHiragana", ""],
+  ["Composing", "F7", "ToKatakana", ""], ["Composing", "Ctrl+[", "Cancel", ""], ["Composition", "Space", "Convert", ""],
+  ["Composition", "Left", "CaretLeft", ""], ["Conversion", "Left", "FocusLeft", ""], ["Conversion", "Shift+Left", "Shrink", ""],
+  ["Conversion", "Space", "NextCandidate", ""], ["CandidateList", "PageDown", "NextPage", ""],
+  ["EnglishWord", "Space", "Convert", ""], ["EnglishCandidates", "Shift+Space", "PreviousCandidate", ""],
+].map(([state, key, op, arg]) => ({ state, key, op, arg }));
+const sameRow = (a, b) => a.state === b.state && a.key === b.key;
+function devKeys(keys, type, message) {
+  const preset = (row) => devPresetKeys.find((other) => sameRow(other, row));
+  const mark = (row) => ({ ...row, own: !(preset(row) && preset(row).op === row.op && preset(row).arg === row.arg) });
+  let rows = keys.rows.map(({ own, ...row }) => row);
+  if (type === "keys.reset") rows = devPresetKeys.map((row) => ({ ...row }));
+  if (type === "keys.assign") {
+    rows = rows.filter((row) => !sameRow(row, { state: message.fromState, key: message.fromKey }) && !sameRow(row, message));
+    rows.push({ state: message.state, key: message.key, op: message.op, arg: message.arg || "" });
+  }
+  if (type === "keys.remove") rows = rows.filter((row) => !sameRow(row, message));
+  if (type === "keys.restore") {
+    rows = rows.filter((row) => !sameRow(row, message));
+    if (preset(message)) rows.push({ ...preset(message) });
+  }
+  keys.rows = rows.map(mark);
+  keys.removed = devPresetKeys.filter((row) => !rows.some((other) => sameRow(other, row)));
+}
+
+
 // Development-only stand-in for the native host, so `vite` can render the
 // page in a normal browser. Loaded only when import.meta.env.DEV is true and
 // no WebView2 host is present; production builds drop it entirely.
@@ -187,6 +218,7 @@ function initialState() {
       { kind: "en", key: "github", value: "GitHub", how: "undone", count: 1 },
       { kind: "word", key: "tekito", value: "", how: "kept", count: 2 },
     ],
+    keys: { rows: devPresetKeys.map((row) => ({ ...row, own: false })), removed: [] },
     romaji: [
       { input: "la", output: "ら", pending: "", standard: "ぁ" },
       { input: "nn", output: "", pending: "", standard: "ん" },
@@ -265,6 +297,8 @@ export function installMockHost() {
         const data = JSON.stringify({ requestId, ok: true, error: "", state, items: state.learned });
         window.setTimeout(() => listeners.forEach((listener) => listener({ data })), 60);
         return;
+      } else if (type.startsWith("keys.")) {
+        devKeys(state.keys, type, message);
       } else if (type === "romaji.save") {
         const standard = { la: "ぁ", nn: "ん", ka: "か" }[message.input] || "";
         state.romaji = [...state.romaji.filter((row) => row.input !== message.input),

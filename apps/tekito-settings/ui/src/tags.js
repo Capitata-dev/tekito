@@ -104,6 +104,8 @@ export const settingTags = {
   escStepsBack: [...JM, "keys", "convert"],
   shiftEnter: [...JM, "keys", "convert"],
   keyList: [...ALL, "keys"],
+  keyPreset: [...ALL, "keys"],
+  keymap: [...ALL, "keys"],
   // Pages Home finds besides the settings.
   japaneseWords: [...JM, "dictionary"],
   englishWords: [...EM, "dictionary"],

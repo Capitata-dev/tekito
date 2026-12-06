@@ -160,6 +160,18 @@ kbd {
 .key-list li { padding: 6px 0; }
 .key-list .text { white-space: normal; overflow: visible; }
 .key-list .keycaps { flex: none; }
+/* キーの割り当て: the list in a card, and a key's form. */
+.key-list.is-editable { padding: 0 12px 8px 18px; }
+.key-list.is-editable li:first-child { border-top: 0; }
+.key-list li.is-off .text, .key-list li.is-off .keycaps { opacity: 0.5; }
+.key-note { margin: 12px 0 0; }
+.key-form { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px 16px; }
+.key-form label { color: var(--ink-2); font-size: var(--fontSizeBase300); }
+.key-form > div, .key-form .choice { justify-self: start; }
+.key-capture { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.key-round { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.key-warning, .key-form .dialog-actions { grid-column: 1 / -1; }
+.key-warning { margin: 0; color: var(--ink-2); font-size: var(--fontSizeBase200); }
 .key-heading { font-size: var(--fontSizeBase200); font-weight: var(--fontWeightSemibold); color: var(--ink-2); margin: 8px 0 2px; }
 .list-empty { padding: 4px 18px 14px 52px; color: var(--ink-2); font-size: var(--fontSizeBase200); }
 .list-search { padding: 0 18px 10px 52px; }

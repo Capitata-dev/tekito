@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { useText } from "./i18n.js";
 import { Checkbox } from "@fluentui/react-components";
-import { Busy, Button, Check, Dialog, IconButton, Keycaps, ModeIcon, Radios, Row, Segmented, SpinButton, Symbol, TextBox, Toggle } from "./ui.jsx";
+import { Busy, Button, Check, Dialog, IconButton, ModeIcon, Radios, Row, Segmented, SpinButton, Symbol, TextBox, Toggle } from "./ui.jsx";
 
 // A row whose choices open below it; `value` names the current ones.
 export function ExpandRow({ icon, title, description, value, children }) {
@@ -73,43 +73,6 @@ export const switchKeyCaps = (toggleKey, japaneseKeyboard, t) =>
   : toggleKey === 2 ? ["Ctrl", "Space"]
   : toggleKey === 3 ? ["Ctrl", "Shift", "Space"]
   : null;
-
-// The keys, by mode: [id, name, keycaps].
-export function keyGroups(t, { japaneseKeyboard, settings, japanese }) {
-  const general = [];
-  const switchKey = switchKeyCaps(settings.toggleKey, japaneseKeyboard, t);
-  if (switchKey) general.push(["switch", japanese ? t.modeKeys.switch : t.modeKeys.switchEnglish, switchKey]);
-  if (japanese && japaneseKeyboard) {
-    general.push(["henkan", t.modeKeys.henkan, [t.keyNames.henkan]], ["muhenkan", t.modeKeys.muhenkan, [t.keyNames.muhenkan]],
-      ["hiragana", t.modeKeys.hiragana, [t.keyNames.hiragana]]);
-  }
-  general.push(["taskbar", t.modeKeys.taskbar, [t.modeKeys.taskbarButton]]);
-  const k = t.japanese.keys;
-  const japaneseKeys = [["convert", k.convert, ["Space"]], ["phrases", k.phrases, ["←", "→"]], ["resize", k.resize, ["Shift", "←", "→"]],
-    ["predictions", k.predictions, ["Tab", "↓"]], ["kana", k.kana, ["F6", "F7", "F8"]], ["letters", k.letters, ["F9", "F10"]],
-    ["ctrlForms", k.ctrlForms, ["Ctrl", "U I O P T"]], ["english", k.english, ["Shift", "A-Z"]], ["back", k.back, ["Esc"]],
-    ["undo", k.undo, ["Ctrl", "Backspace"]], ["forget", k.forget, ["Ctrl", "Delete"]]];
-  const a = t.auto.keys;
-  const autoKeys = [["next", a.next, ["Space"]], ["previous", a.previous, ["Shift", "Space"]], ["browse", a.browse, ["Tab", "↑", "↓"]],
-    ["undo", a.undo, ["Backspace"]], ["keep", a.keep, ["Esc"]]];
-  return [
-    ["general", t.pages.general, general],
-    ...(japanese ? [["japanese", t.modeNames.japanese, japaneseKeys]] : []),
-    ["auto", t.modeNames.auto, autoKeys],
-  ];
-}
-
-export function KeyList(props) {
-  const t = useText();
-  return keyGroups(t, props).map(([id, name, rows]) => (
-    <React.Fragment key={id}>
-      <h3 className="key-heading">{name}</h3>
-      <ul className="list key-list">
-        {rows.map(([key, label, caps]) => <li key={key}><span className="text">{label}</span><Keycaps keys={caps} /></li>)}
-      </ul>
-    </React.Fragment>
-  ));
-}
 
 // The modes in UserSettings::switchOrder's digits, and their switchModes bits.
 export const orderDigits = { 1: "japanese", 2: "mixed", 3: "auto", 4: "direct" };

@@ -444,6 +444,15 @@ export function catalog(ctx) {
     choice("keyboard", "keys", "keyboard", "keyboard_alt", g.keyboard, "keyboardType",
       [[0, g.keyboard.detect], [1, g.keyboard.japanese], [2, g.keyboard.us]]),
     {
+      id: "keyPreset", page: "keys", group: "keyboard", keys: ["keyPreset"], title: t.keymap.preset.title, about: t.keymap.preset.description,
+      render: () => (
+        <Row icon="keyboard" title={t.keymap.preset.title} description={t.keymap.preset.description}>
+          <Select label={t.keymap.preset.title} value={s.keyPreset ?? 0} options={t.keymap.preset.names.map((name, i) => [i, name])}
+            onChange={(value) => set("keyPreset", value)} />
+        </Row>
+      ),
+    },
+    {
       id: "romaji", page: "keys", group: "typing", keys: [], title: j.romaji.title,
       show: ctx.japaneseInstalled && (ctx.on.japanese || ctx.on.mixed),
       render: () => <LinkRow icon="table" title={j.romaji.title} description={j.romaji.description} onClick={ctx.openRomaji} />,
@@ -451,6 +460,10 @@ export function catalog(ctx) {
     {
       id: "keyList", page: "keys", group: "typing", keys: [], title: t.keysRow,
       render: () => <LinkRow icon="keyboard_command_key" title={t.keysRow} onClick={() => ctx.showKeys("all")} />,
+    },
+    {
+      id: "keymap", page: "keys", group: "typing", keys: [], title: t.keymap.edit.title, about: t.keymap.edit.description, detail: true,
+      render: () => <LinkRow icon="edit" title={t.keymap.edit.title} description={t.keymap.edit.description} onClick={ctx.openKeymap} />,
     },
   ];
 }

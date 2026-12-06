@@ -19,6 +19,7 @@
 #include "apps/tekito-settings/SettingsPacks.h"
 #include "apps/tekito-settings/SettingsWindows.h"
 #include "apps/tekito-settings/WebMessage.h"
+#include "Keys/Keymap.h"
 
 namespace tekito::settings {
 
@@ -117,6 +118,11 @@ private:
     bool SaveDictionaryFromMessage(const WebMessage& message, bool update,
                                    std::wstring& error);
     std::uint64_t NextDictionaryId() const;
+
+    // SettingsKeys.cpp
+    bool HandleKeysRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message);
+    tekito::keys::Layout KeyLayout() const;
+    std::wstring KeysJson() const;
 
     // SettingsDownloads.cpp
     bool HandleDownloadsRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message);
