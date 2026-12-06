@@ -36,4 +36,17 @@ namespace tekito::userdata {
     return keys::WithChanges(KeymapBase(settings, layout), settings.keyChanges);
 }
 
+// The mode what switches without a key goes to (the taskbar button, the
+// desktop companion): as the switch key goes, the round of the keymap's
+// first NextMode row there always is; without one, the round Settings chose.
+[[nodiscard]] inline InputMode NextKeymapMode(const UserSettings& settings, const keys::Keymap& keymap,
+                                              bool japaneseProfile, InputMode current) {
+    for (const auto& row : keymap.Rows()) {
+        if (row.state != keys::KeyState::Any || row.operation != keys::Operation::NextMode) continue;
+        const auto round = keys::ModeRound(row.argument);
+        return NextRoundMode(settings, japaneseProfile, round, current);
+    }
+    return NextSwitchMode(settings, japaneseProfile, current);
+}
+
 }  // namespace tekito::userdata

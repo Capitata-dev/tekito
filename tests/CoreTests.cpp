@@ -562,6 +562,23 @@ void TestKeymap() {
             "and the user's changes go over the switch key the simple row chose");
     Require(ChangesFrom(tekito::userdata::KeymapBase(chosen, Layout::Japanese), keymap).find(L"Ctrl+J") != std::wstring::npos,
             "the changes are found again from the edited keymap");
+
+    // A click on the taskbar button or the companion goes as the switch key.
+    using tekito::InputMode;
+    tekito::userdata::UserSettings clicked;
+    clicked.japanese.enabled = true;
+    clicked.mix.enabled = true;
+    clicked.keyChanges = L"+\tAny\tHankakuZenkaku\tNextMode\tjapanese,direct\n";
+    const auto clickKeymap = tekito::userdata::KeymapFor(clicked, Layout::Japanese);
+    Require(tekito::userdata::NextKeymapMode(clicked, clickKeymap, true, InputMode::Japanese) == InputMode::Direct &&
+                tekito::userdata::NextKeymapMode(clicked, clickKeymap, true, InputMode::Direct) == InputMode::Japanese,
+            "a click goes round as the switch key the user changed");
+    clicked.toggleKey = 0;
+    clicked.keyChanges.clear();
+    Require(tekito::userdata::NextKeymapMode(clicked, tekito::userdata::KeymapFor(clicked, Layout::Japanese), true,
+                                             InputMode::Japanese) ==
+                tekito::userdata::NextSwitchMode(clicked, true, InputMode::Japanese),
+            "with no switch key, a click goes round as Settings chose");
 }
 
 // English Auto's keys come from the keymap too: a word's keys while one is

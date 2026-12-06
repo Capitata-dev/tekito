@@ -4,10 +4,12 @@
 #include "apps/tekito-settings/CompanionLookup.h"
 
 #include "apps/tekito-settings/CompanionShapes.h"
+#include "Settings/KeySettings.h"
+#include "Settings/UserSettings.h"
+#include "UserData/KeyboardLayout.h"
 #include "UserData/RuntimeModeState.h"
 #include "UserData/UiLanguage.h"
 #include "UserData/UserDataRepository.h"
-#include "Settings/UserSettings.h"
 
 #include <d2d1_1.h>
 #include <ole2.h>
@@ -932,7 +934,9 @@ private:
         const bool japanese = profile_ == Profile::Japanese;
         const auto current = japanese ? tekito::userdata::AvailableMode(settings_, true, runtime_->JapaneseMode())
                                       : runtime_->Mode();
-        SetModeTo(tekito::userdata::NextSwitchMode(settings_, japanese, current));
+        const auto layout = tekito::userdata::UsesJapaneseKeyboard(settings_.keyboardType) ? tekito::keys::Layout::Japanese
+                                                                                         : tekito::keys::Layout::Us;
+        SetModeTo(tekito::userdata::NextKeymapMode(settings_, tekito::userdata::KeymapFor(settings_, layout), japanese, current));
     }
 
     // `next` as the mode of the keyboard it shows, kept as Settings keeps it

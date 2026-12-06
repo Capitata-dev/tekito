@@ -48,8 +48,8 @@ InputMode TextService::AvailableMode(InputMode mode) const noexcept {
 }
 
 InputMode TextService::ToggledMode() const noexcept {
-    // As the desktop companion switches too (userdata::NextSwitchMode).
-    return userdata::NextSwitchMode(userSettings_, japaneseProfile_, mode_);
+    // As the switch key goes, and the desktop companion too.
+    return userdata::NextKeymapMode(userSettings_, keymap_, japaneseProfile_, mode_);
 }
 
 void TextService::UpdateActiveProfile() {
