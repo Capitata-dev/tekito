@@ -22,6 +22,7 @@ add_library(Tekito.Tsf SHARED
     TextServiceEnglish.cpp
     TextServiceJapanese.cpp
     TextServiceKeys.cpp
+    TextServiceModes.cpp
     Tekito.Tsf.def
     "${PROJECT_SOURCE_DIR}/assets/tekito_tsf.rc"
 )

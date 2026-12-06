@@ -33,7 +33,8 @@ enum class MeaningLanguage;
 namespace tekito::tsf {
 
 // TEKITO's text input processor. Its code is split by area:
-//   TextService.cpp             COM, activation, settings, modes, sinks
+//   TextService.cpp             COM, activation, settings, sinks
+//   TextServiceModes.cpp        profiles, the mode, the mode keys and their keymap
 //   TextServiceKeys.cpp         which keys it takes, the key edit session
 //   TextServiceEnglish.cpp      English input and words looked at again
 //   TextServiceJapanese.cpp     Japanese and Mix input
@@ -184,7 +185,7 @@ private:
     void SyncModeCompartments();
     void ApplySettings();
 
-    // Japanese profile (TextServiceJapanese.cpp).
+    // The mode keys (TextServiceModes.cpp).
     struct ModeKey {
         InputMode mode{InputMode::Direct};
         bool setsInputForm{false};

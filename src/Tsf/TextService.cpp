@@ -362,23 +362,6 @@ void TextService::ResetEngine() {
     candidateEngine_.reset();
 }
 
-void TextService::RebuildKeymap() {
-    const auto layout = userdata::UsesJapaneseKeyboard(userSettings_.keyboardType) ? keys::Layout::Japanese : keys::Layout::Us;
-    // The keys chosen with the earlier settings (the switch key, the Alt
-    // keys and the round), as changes to TEKITO's own table.
-    keys::EarlierKeySettings earlier;
-    earlier.toggleKey = userSettings_.toggleKey;
-    earlier.altSwitches = userSettings_.altSwitches;
-    earlier.altLeftMode = userSettings_.altLeftMode;
-    earlier.altRightMode = userSettings_.altRightMode;
-    earlier.switchModes = userSettings_.switchModes;
-    earlier.switchOrder = userSettings_.switchOrder;
-    keymap_ = keys::WithChanges(keys::PresetKeymap(0, layout), keys::ChangesFromEarlier(earlier));
-    altKeys_ = std::any_of(keymap_.Rows().begin(), keymap_.Rows().end(), [](const keys::Assignment& row) {
-        return row.chord.key == keys::Key::LeftAlt || row.chord.key == keys::Key::RightAlt;
-    });
-}
-
 void TextService::ApplySettings() {
     RebuildKeymap();
     UpdateAltHook(altKeys_);
@@ -413,103 +396,6 @@ japanese::JapaneseComposer& TextService::Composer() noexcept {
     if (mix_.IsComposing()) return mix_;
     if (mode_ == InputMode::Mixed) return mix_;
     return japanese_;
-}
-
-void TextService::SetInputMode(InputMode mode) {
-    // Only the Japanese profile has Japanese and Mix, each when it is on.
-    mode = AvailableMode(mode);
-    englishSegment_ = false;
-    const bool finishWord = (mode != InputMode::Convert && state_.IsActive()) ||
-                            (mode != mode_ && Composer().IsComposing());
-    mode_ = mode;
-    if (mode == InputMode::Mixed) mix::AttachMixData(mix_);
-    state_.SetInputMode(mode == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
-    if (japaneseProfile_) {
-        userSettings_.lastJapaneseProfileMode = mode;
-        if (!TypesJapanese(mode)) userSettings_.japaneseProfileEnglishMode = mode;
-    } else {
-        userSettings_.lastInputMode = mode;
-    }
-    if (finishWord) FinishCompositionLater();
-    SyncModeCompartments();
-    if (modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
-}
-
-void TextService::ChangeInputMode(InputMode mode) {
-    activationSettling_ = false;
-    if (runtimeMode_) {
-        if (japaneseProfile_) {
-            runtimeMode_->SetJapaneseMode(mode);
-        } else {
-            runtimeMode_->SetMode(mode == InputMode::Direct ? InputMode::Direct : InputMode::Convert);
-        }
-        runtimeModeGeneration_ = runtimeMode_->ModeGeneration();
-    }
-    SetInputMode(mode);
-}
-
-void TextService::UpdatePreservedKeys(bool on) {
-    if (!threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
-    std::vector<keys::KeyChord> wanted;
-    TF_PRESERVEDKEY preserved{};
-    if (on && !ProcessPassesThrough()) {
-        for (const auto& row : keymap_.Rows()) {
-            if (!keys::IsModeOperation(row.operation) || !PreservedKeyFor(row.chord, preserved)) continue;
-            if (wanted.size() < kModeKeyGuidCount && std::find(wanted.begin(), wanted.end(), row.chord) == wanted.end()) {
-                wanted.push_back(row.chord);
-            }
-        }
-    }
-    if (wanted == preservedChords_) return;
-    ComPtr<ITfKeystrokeMgr> keystrokeManager;
-    if (FAILED(threadManager_->QueryInterface(IID_PPV_ARGS(keystrokeManager.Put())))) return;
-    for (std::size_t i = 0; i < preservedChords_.size(); ++i) {
-        if (PreservedKeyFor(preservedChords_[i], preserved)) keystrokeManager->UnpreserveKey(kModeKeyGuids[i], &preserved);
-    }
-    preservedChords_.clear();
-    for (const auto& chord : wanted) {
-        if (!PreservedKeyFor(chord, preserved)) continue;
-        constexpr wchar_t kDescription[] = L"Switch TEKITO's mode";
-        const HRESULT hr = keystrokeManager->PreserveKey(clientId_, kModeKeyGuids[preservedChords_.size()], &preserved,
-                                                         kDescription, static_cast<ULONG>(std::size(kDescription) - 1));
-        if (SUCCEEDED(hr)) {
-            preservedChords_.push_back(chord);
-        } else {
-            TraceHr(L"PreserveKey failed", hr);
-        }
-    }
-}
-
-void TextService::UpdateKanaInputKey(bool on) {
-    if (ProcessPassesThrough() || !japaneseProfile_) on = false;
-    if (on == kanaInputKeyPreserved_ || !threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
-    ComPtr<ITfKeystrokeMgr> keystrokeManager;
-    if (FAILED(threadManager_->QueryInterface(IID_PPV_ARGS(keystrokeManager.Put())))) return;
-    for (const auto& key : kKanaInputKeys) {
-        if (on) {
-            constexpr wchar_t kDescription[] = L"Kana input on or off";
-            (void)keystrokeManager->PreserveKey(clientId_, GUID_TekitoKanaInputKey, &key, kDescription,
-                                                static_cast<ULONG>(std::size(kDescription) - 1));
-        } else {
-            (void)keystrokeManager->UnpreserveKey(GUID_TekitoKanaInputKey, &key);
-        }
-    }
-    kanaInputKeyPreserved_ = on;
-}
-
-void TextService::ToggleKanaInput(ITfContext* context) {
-    // What is being typed is committed as it stands first, as a mode key does.
-    if (context && Composer().IsComposing()) {
-        KeyInput commit{};
-        commit.type = KeyInput::Type::JapaneseCommit;
-        [[maybe_unused]] const auto ignored = RequestKeyEditSession(context, commit);
-    }
-    userSettings_.japanese.kanaInput = !userSettings_.japanese.kanaInput;
-    // Kept, and every app told: they read the settings again.
-    if (settingsRepository_ && settingsRepository_->SaveSettings(userSettings_) && runtimeMode_) {
-        runtimeMode_->NotifySettingsChanged();
-        runtimeSettingsGeneration_ = runtimeMode_->SettingsGeneration();
-    }
 }
 
 void TextService::AdviseThreadManagerSinks() {
