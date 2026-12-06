@@ -19,6 +19,13 @@ code of an encrypted database and wraps the database's key with it. It is
 dedicated to the public domain under CC0 1.0, or licensed under the 2-clause
 BSD license, at your choice (`third_party/monocypher/LICENCE.md`).
 
+## Mozc keymaps
+
+The ATOK-like and Google Japanese Input-like key presets
+(`src/Keys/presets/`, built into `Tekito.Tsf.dll`) take the keys that differ
+from TEKITO's own from Mozc's keymaps (Copyright 2010-2018 Google Inc.,
+BSD 3-Clause License, `third_party/mozc-keymap/LICENSE`).
+
 ## Microsoft WebView2
 
 The Settings window uses the Microsoft WebView2 SDK. Its redistribution

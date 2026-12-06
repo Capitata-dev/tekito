@@ -866,6 +866,7 @@ function AboutPage({ settings, setSetting, runAction, version, runtime, packs, j
             <Button onClick={() => openNotice("material-symbols-LICENSE.txt", "Material Symbols — Apache License 2.0", true)}>Material Symbols</Button>
             <Button onClick={() => openNotice("OFL.txt", "M PLUS 1 — SIL Open Font License 1.1", true)}>M PLUS 1</Button>
             <Button onClick={() => openNotice("webview2-LICENSE.txt", "Microsoft WebView2", true)}>WebView2</Button>
+            <Button onClick={() => openNotice("mozc-keymap-LICENSE.txt", "Mozc keymaps — BSD 3-Clause License", true)}>Mozc</Button>
             <Button onClick={() => runAction("notices.open", {})}>{a.dataNotices}</Button>
           </div>
         )}
