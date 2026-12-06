@@ -362,7 +362,13 @@ void UndoProductSettings(tekito::japanese::JapaneseComposer& composer) {
     if (has("numbers")) composer.SetNumberStyle(tekito::japanese::JapaneseComposer::NumberStyle::AsTyped);
     if (has("letters")) composer.SetHalfWidthLetters(false);
     if (has("predict")) composer.SetPredictionEnabled(false);
-    if (has("correction")) composer.SetEnglishCorrection(false);
+}
+
+// The same for Mix, with its English correction.
+void UndoProductSettings(tekito::mix::MixComposer& composer) {
+    UndoProductSettings(static_cast<tekito::japanese::JapaneseComposer&>(composer));
+    const char* off = std::getenv("TEKITO_EVAL_PRODUCT_OFF");
+    if (off && std::string_view(off).find("correction") != std::string_view::npos) composer.SetEnglishCorrection(false);
 }
 
 struct Totals {
@@ -612,10 +618,6 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
             at = end + 1;
         }
         composer.SetSentenceBeam(static_cast<std::size_t>(values[0]), values[1], values[2], values[3]);
-    }
-    // TEKITO_EVAL_MIX_SLIPS=0: Mix's Japanese chunks without the slips pack.
-    if (const char* mixSlips = std::getenv("TEKITO_EVAL_MIX_SLIPS"); mixSlips && *mixSlips == '0') {
-        composer.SetMixSlips(false);
     }
     composer.SetKanaSlips(slips);
 
@@ -1102,6 +1104,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     if (const char* order = std::getenv("TEKITO_EVAL_CHECK_ORDER"); order && std::string_view(order) == "rank") {
         composer.SetSentencesByCost(false);
     }
+    // TEKITO_EVAL_MIX_SLIPS=0: Mix's Japanese chunks without the slips pack.
     if (const char* mixSlips = std::getenv("TEKITO_EVAL_MIX_SLIPS"); mixSlips && *mixSlips == '0') {
         composer.SetMixSlips(false);
     }
