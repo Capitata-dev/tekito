@@ -55,6 +55,4 @@ private:
     std::int64_t eraseMark_{0};
 };
 
-[[nodiscard]] std::filesystem::path DefaultUserDatabasePath();
-
 }  // namespace tekito::userdata

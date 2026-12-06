@@ -1319,6 +1319,20 @@ void TestWikipediaCommonMisspellingsProvider() {
     std::filesystem::remove(tekito::WikipediaCommonMisspellingsProvider::IndexPath(path), error);
 }
 
+void TestUserDataRoot() {
+    // One folder holds the user's data and, unless TEKITO_DATA_PACK_DIR
+    // says otherwise, the Data Packs.
+    const auto saved = tekito::EnvironmentPath("TEKITO_DATA_PACK_DIR");
+    const auto root = tekito::UserDataRoot();
+    Require(!root.empty() && root.filename() == L"TEKITO", "the user's data is in a TEKITO folder");
+    Require(tekito::userdata::DefaultUserDatabasePath() == root / L"user.db", "user.db is in it");
+    _wputenv_s(L"TEKITO_DATA_PACK_DIR", L"");
+    Require(tekito::DataPackRoot() == root / L"data", "the Data Packs are in its data folder");
+    _wputenv_s(L"TEKITO_DATA_PACK_DIR", saved.c_str());
+    Require(tekito::DataPackRoot() == tekito::AbsolutePath(saved) || saved.empty(),
+            "TEKITO_DATA_PACK_DIR moves only the Data Packs");
+}
+
 void TestInstalledDataPacks() {
     Require(std::filesystem::exists(tekito::ExternalLexiconProvider::DefaultPath()),
             "installed Standard English Data Pack file exists at the default path");
@@ -3321,6 +3335,7 @@ int main() {
     TestShiftSpaceAndRestore();
     TestEnglishKeys();
     TestEnglishTyping();
+    TestUserDataRoot();
     TestTabAndShiftTabCandidateSelection();
     TestSemanticCandidateActions();
     TestInputModeDirectPassThrough();

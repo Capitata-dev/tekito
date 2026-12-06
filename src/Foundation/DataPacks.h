@@ -5,10 +5,14 @@
 
 namespace tekito {
 
-// Where the Data Packs are: TEKITO_DATA_PACK_DIR when it is set, else the
-// user's LocalAppData\TEKITO\data (in an app container, the user's own
-// profile's, not the container's); ~/.local/share/TEKITO/data without
-// Windows. Empty when none can be found.
+// The folder TEKITO keeps the user's things in: the user's
+// LocalAppData\TEKITO (in an app container, the user's own profile's, not
+// the container's); ~/.local/share/TEKITO without Windows. Empty when none
+// can be found. The user's data (user.db) and the Data Packs are in it.
+[[nodiscard]] std::filesystem::path UserDataRoot();
+
+// Where the Data Packs are: TEKITO_DATA_PACK_DIR when it is set, else
+// UserDataRoot()\data.
 [[nodiscard]] std::filesystem::path DataPackRoot();
 
 // The folder of the Data Pack `packId` under `root`: `root\packId` as

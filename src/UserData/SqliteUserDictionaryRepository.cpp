@@ -1,5 +1,6 @@
 #include "UserData/SqliteUserDictionaryRepository.h"
 #include "UserData/UserDataEncryption.h"
+#include "Foundation/DataPacks.h"
 #include "Settings/SettingsSchema.h"
 
 #include "sqlite3mc_amalgamation.h"
@@ -908,9 +909,8 @@ bool SqliteUserDictionaryRepository::EnsureSchema() noexcept {
 }
 
 std::filesystem::path DefaultUserDatabasePath() {
-    const wchar_t* localAppData = _wgetenv(L"LOCALAPPDATA");
-    if (!localAppData || *localAppData == L'\0') return {};
-    return std::filesystem::path(localAppData) / L"TEKITO" / L"user.db";
+    const auto root = UserDataRoot();
+    return root.empty() ? root : root / L"user.db";
 }
 
 std::unique_ptr<IUserDataRepository> CreateDefaultUserDataRepository() noexcept {

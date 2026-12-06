@@ -66,20 +66,25 @@ std::filesystem::path AbsolutePath(std::filesystem::path path, const std::filesy
     return error ? std::filesystem::path{} : absolute;
 }
 
-std::filesystem::path DataPackRoot() {
-    const auto configured = EnvironmentPath("TEKITO_DATA_PACK_DIR");
-    if (!configured.empty()) return AbsolutePath(configured);
+std::filesystem::path UserDataRoot() {
 #if defined(_WIN32)
     static const auto user = AppContainerLocalAppData();
-    if (!user.empty()) return AbsolutePath(user / L"TEKITO" / L"data");
+    if (!user.empty()) return AbsolutePath(user / L"TEKITO");
     const auto localAppData = EnvironmentPath("LOCALAPPDATA");
     if (localAppData.empty()) return {};
-    return AbsolutePath(localAppData / L"TEKITO" / L"data");
+    return AbsolutePath(localAppData / L"TEKITO");
 #else
     const auto home = EnvironmentPath("HOME");
     if (home.empty()) return {};
-    return AbsolutePath(home / ".local" / "share" / "TEKITO" / "data");
+    return AbsolutePath(home / ".local" / "share" / "TEKITO");
 #endif
+}
+
+std::filesystem::path DataPackRoot() {
+    const auto configured = EnvironmentPath("TEKITO_DATA_PACK_DIR");
+    if (!configured.empty()) return AbsolutePath(configured);
+    const auto root = UserDataRoot();
+    return root.empty() ? root : root / L"data";
 }
 
 std::filesystem::path FindDataPack(const std::filesystem::path& root, std::wstring_view packId) {
