@@ -30,6 +30,7 @@
 #include "UserData/DataPackValidation.h"
 #include "UserData/AiModelInstall.h"
 #include "UserData/ImeDictionaryImport.h"
+#include "UserData/LiveWords.h"
 #include "UserData/PostalCodeImport.h"
 #include "sqlite3.h"
 #include "UserData/RuntimeModeState.h"
@@ -1389,6 +1390,49 @@ void TestUserDataRoot() {
             "TEKITO_DATA_PACK_DIR moves only the Data Packs");
 }
 
+// The user's TSV files: words read again as soon as a file changes.
+void TestLiveWords() {
+    using tekito::userdata::LiveWord;
+    const auto words = tekito::userdata::ParseLiveWords(
+        "\xEF\xBB\xBF# weather\n"
+        "てんき\t晴れ 18℃\ta note\n"
+        "テンキ\t曇り\r\n"
+        "weather\tSunny, 18°C\n"
+        "no tab here\n"
+        "かな漢字\tx\n"
+        "ok\t\n");
+    Require(words.size() == 3 && words[0] == LiveWord{L"てんき", L"晴れ 18℃", true} &&
+                words[1] == LiveWord{L"てんき", L"曇り", true} && words[2] == LiveWord{L"weather", L"Sunny, 18°C", false},
+            "a kana reading is a Japanese word, letters an English one; the rest is passed over");
+
+    const auto folder = std::filesystem::temp_directory_path() / L"tekito-live-words-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(folder, ignored);
+    tekito::userdata::LiveWordFiles files(folder);
+    auto now = std::chrono::steady_clock::now();
+    Require(!files.Refresh(now) && files.Words().empty(), "no folder: no words");
+    std::filesystem::create_directories(folder);
+    const auto write = [&](const wchar_t* name, std::string_view text) {
+        std::ofstream output(folder / name, std::ios::binary | std::ios::trunc);
+        output << text;
+    };
+    write(L"weather.tsv", "てんき\t晴れ\n");
+    Require(!files.Refresh(now + std::chrono::milliseconds(10)), "looked at no more often than asked");
+    now += std::chrono::seconds(2);
+    Require(files.Refresh(now) && files.Words().size() == 1 && files.Words()[0].word == L"晴れ", "a new file is read");
+    write(L"weather.tsv", "てんき\t雨のち晴れ\n");
+    write(L"other.txt", "てんき\tx\n");
+    now += std::chrono::seconds(2);
+    Require(files.Refresh(now) && files.Words().size() == 1 && files.Words()[0].word == L"雨のち晴れ",
+            "a changed file is read again; files that are not .tsv are not");
+    now += std::chrono::seconds(2);
+    Require(!files.Refresh(now), "nothing changed: nothing read");
+    std::filesystem::remove(folder / L"weather.tsv", ignored);
+    now += std::chrono::seconds(2);
+    Require(files.Refresh(now) && files.Words().empty(), "a file taken away takes its words");
+    std::filesystem::remove_all(folder, ignored);
+}
+
 void TestInstalledDataPacks() {
     Require(std::filesystem::exists(tekito::ExternalLexiconProvider::DefaultPath()),
             "installed Standard English Data Pack file exists at the default path");
@@ -2637,6 +2681,16 @@ void TestCompositeLexiconProvider() {
     Require(HasFlag(candidates.front().sourceFlags,
                     tekito::CandidateSourceUserDictionary),
             "composite provider preserves user dictionary source metadata");
+
+    // A live word (from the user's TSV files) is offered, never applied.
+    tekito::UserDictionary live;
+    Require(live.Add({1ull << 62, L"weather", L"Sunny, 18°C", tekito::CandidatePolicySuggestOnly}), "a live word is added");
+    const tekito::UserLexiconProvider liveProvider(live);
+    const tekito::CompositeLexiconProvider withLive(liveProvider, builtinProvider);
+    const auto offered = tekito::CandidateGenerator(withLive).Generate(L"weather");
+    const auto liveWord = std::find_if(offered.begin(), offered.end(), [](const auto& c) { return c.text == L"Sunny, 18°C"; });
+    Require(liveWord != offered.end() && HasFlag(liveWord->policyFlags, tekito::CandidatePolicySuggestOnly),
+            "a live word is among the candidates, only to choose");
 }
 
 void TestPolicyEngineBoundary() {
@@ -3396,6 +3450,7 @@ int main() {
     TestEnglishKeys();
     TestEnglishTyping();
     TestUserDataRoot();
+    TestLiveWords();
     TestTabAndShiftTabCandidateSelection();
     TestSemanticCandidateActions();
     TestInputModeDirectPassThrough();

@@ -3,6 +3,10 @@
 
 #include "apps/tekito-settings/SettingsApp.h"
 
+#include "UserData/LiveWords.h"
+
+#include <fstream>
+
 namespace tekito::settings {
 
 bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message) {
@@ -267,6 +271,20 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
             : ShellExecuteW(hwnd_, L"open", L"ms-settings:appsfeatures", nullptr, nullptr, SW_SHOWNORMAL));
         Reply(requestId, result > 32, result > 32 ? L"" : Text(L"The uninstaller could not be opened.", L"アンインストールを開始できませんでした。"));
         if (result > 32 && there) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    } else if (type == L"liveWords.open") {
+        // Made the first time, with an example file that holds only notes.
+        const auto folder = tekito::userdata::LiveWordsFolder();
+        std::error_code error;
+        if (!std::filesystem::exists(folder, error)) {
+            std::filesystem::create_directories(folder, error);
+            std::ofstream example(folder / L"example.tsv", std::ios::binary);
+            example << "# reading<TAB>word, a line each (UTF-8). Remove the # below to use it.\n"
+                       "# 読み<TAB>単語 を1行ずつ。下の行の # を消すと使えます。\n"
+                       "# てんき\t晴れ\n"
+                       "# weather\tSunny\n";
+        }
+        const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+        Reply(requestId, result > 32, result > 32 ? L"" : Text(L"The folder could not be opened.", L"フォルダーを開けませんでした。"));
     } else if (type == L"logs.open") {
         const auto path = LogFolder();
         const auto result = path.empty() ? 0 : reinterpret_cast<INT_PTR>(ShellExecuteW(

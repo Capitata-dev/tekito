@@ -314,6 +314,9 @@ struct UserSettings {
     // The last Japanese conversions are kept (in user.db, the newest 30,
     // none from private windows) for Settings to list and report.
     bool keepRecentConversions{true};
+    // The words of the user's TSV files (UserDataRoot()/live-words), read
+    // again as soon as a file changes, offered as candidates in every mode.
+    bool liveWords{true};
     // Language of TEKITO's own windows: 0 = the Windows display language,
     // 1 = English, 2 = Japanese. See UiLanguage.h.
     int uiLanguage{0};

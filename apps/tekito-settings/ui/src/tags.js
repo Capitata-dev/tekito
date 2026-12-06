@@ -92,6 +92,7 @@ export const settingTags = {
   learn: [...ALL, "dictionary"],
   secret: [...ALL, "dictionary", "privacy"],
   private: [...ALL, "dictionary", "privacy", "apps"],
+  liveWords: [...ALL, "dictionary"],
   encryption: [...ALL, "dictionary", "privacy"],
   // キーと入力
   keyboard: [...ALL, "keys"],

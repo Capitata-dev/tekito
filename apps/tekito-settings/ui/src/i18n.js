@@ -312,6 +312,11 @@ const en = {
     words: "Words",
     japaneseWords: { title: "Japanese words", description: "Add names and words the dictionary lacks." },
     englishWords: { title: "English words", description: "Add words never to fix, and short forms to expand." },
+    liveWords: {
+      title: "Words from files",
+      description: "Words in the TSV files of a folder show as candidates as soon as a file changes.",
+      open: "Open the folder",
+    },
     files: {
       title: "Import and export",
       description: "Reads TEKITO's dictionary files and word lists from Microsoft IME, Google Japanese Input and ATOK.",
@@ -755,6 +760,11 @@ const ja = {
     words: "単語",
     japaneseWords: { title: "日本語の単語", description: "人名や辞書にない語を登録できます" },
     englishWords: { title: "英語の単語", description: "修正させたくない語や、略語の展開を登録できます" },
+    liveWords: {
+      title: "ファイルの単語",
+      description: "フォルダー内の TSV ファイルの単語が、更新されるとすぐ候補に表示されます。",
+      open: "フォルダーを開く",
+    },
     files: {
       title: "辞書の読み込みと書き出し",
       description: "TEKITO の辞書ファイルと、Microsoft IME・Google 日本語入力・ATOK の単語一覧を読み込めます",

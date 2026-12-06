@@ -17,6 +17,7 @@
 #include "Settings/ModeSettings.h"
 #include "UserData/UserDataRepository.h"
 #include "UserData/RuntimeModeState.h"
+#include "UserData/LiveWords.h"
 
 #include <ctfutb.h>
 #include <msctf.h>
@@ -295,8 +296,11 @@ private:
     // The mode shared for the active profile.
     InputMode SharedMode() const noexcept;
     void UpdateActiveProfile();
-    // Puts japaneseUserWords_ into the composer's user dictionary.
+    // Puts japaneseUserWords_ (and the live words) into the composer's
+    // user dictionary.
     void RefreshJapaneseUserWords();
+    // The user's dictionaries with the live words, while they are on.
+    void ApplyLiveWords();
     void SetJapaneseProfile(bool japanese);
     bool ProcessPassesThrough() const noexcept;
     bool LetsKeyThrough(const KeyInput& input) const noexcept;
@@ -329,7 +333,13 @@ private:
     // English typing: English Auto, and an English word typed with Shift
     // in Japanese.
     EnglishTyping english_;
+    // The English words as stored, and with the live words (what the
+    // engine reads).
+    UserDictionary storedDictionary_;
     UserDictionary userDictionary_;
+    // The words of the user's TSV files, and whether they are in use.
+    userdata::LiveWordFiles liveWords_;
+    bool liveWordsOn_{false};
     UserLearningStore userLearning_;
     UserLearningProvider userLearningProvider_;
     SocialLearningStore socialLearning_;

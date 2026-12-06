@@ -185,6 +185,7 @@ const settingDefaults = {
   mixAi: true,
   excludedApps: [],
   keyChanges: "",
+  liveWords: true,
 };
 
 function initialState() {

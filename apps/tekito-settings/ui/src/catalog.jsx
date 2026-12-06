@@ -8,7 +8,7 @@ import React from "react";
 import { Button, Card, Check, Details, Heading, Keycaps, LinkRow, Row, Segmented, Select, Slider, Toggle } from "./ui.jsx";
 import {
   AiModelRow, ExcludedApps, kanjiStop, kanjiStops, NumbersRow, PostalCodes, RowsRow, SpecialRow,
-  EncryptionRow, SwitchOrder, switchKeyCaps, wasFound, WidthsRow,
+  EncryptionRow, LiveWordsRow, SwitchOrder, switchKeyCaps, wasFound, WidthsRow,
 } from "./rows.jsx";
 
 // The pages in the list's order; All settings and About sit at its foot.
@@ -435,6 +435,11 @@ export function catalog(ctx) {
     },
     toggle("secret", "dictionary", "learning", "lock", t.dictionary.secret, "secretMode"),
     toggle("private", "dictionary", "learning", "lock", t.dictionary.private, "noLearningInPrivate"),
+    {
+      id: "liveWords", page: "dictionary", group: "learning", keys: ["liveWords"], title: t.dictionary.liveWords.title,
+      about: t.dictionary.liveWords.description, detail: true,
+      render: () => <LiveWordsRow settings={s} setSetting={set} runAction={ctx.runAction} />,
+    },
     {
       id: "encryption", page: "dictionary", group: "learning", keys: [], title: t.dictionary.encryption.title, detail: true,
       render: () => <EncryptionRow encryption={ctx.encryption} runAction={ctx.runAction} setConfirm={ctx.setConfirm} />,

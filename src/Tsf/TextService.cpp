@@ -83,7 +83,9 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
 
     ResetEngine();
     runtimeMode_.reset();
+    storedDictionary_ = {};
     userDictionary_ = {};
+    liveWordsOn_ = false;
     userLearning_ = {};
     socialLearning_ = {};
     japaneseLearning_.Clear();
@@ -91,7 +93,8 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
     userLearningProvider_.SetEnabled(true);
 
     if (settingsRepository_ && settingsRepository_->Open()) {
-        if (settingsRepository_->Load(userDictionary_)) {
+        if (settingsRepository_->Load(storedDictionary_)) {
+            userDictionary_ = storedDictionary_;
             if (!settingsRepository_->LoadLearning(userLearning_)) {
                 Trace(L"ActivateEx UserLearning load skipped");
             }
@@ -295,8 +298,8 @@ void TextService::SyncRuntimeState() {
             // The engine reads userDictionary_ by reference; refresh it in
             // place rather than rebuilding (a rebuild reloads every Data
             // Pack and stalls typing for seconds).
-            userDictionary_ = std::move(loadedDictionary);
-            if (candidateEngine_) candidateEngine_->RefreshUserDictionary();
+            storedDictionary_ = std::move(loadedDictionary);
+            ApplyLiveWords();
         }
         std::vector<japanese::UserWord> loadedWords;
         if (settingsRepository_->LoadJapaneseUserWords(loadedWords)) {
@@ -307,6 +310,9 @@ void TextService::SyncRuntimeState() {
         if (japaneseProfile_) japanese::ReloadUserRomaji();
         runtimeDictionaryGeneration_ = dictionaryGeneration;
     }
+
+    // The user's TSV files: a script of theirs may have just rewritten one.
+    if (liveWordsOn_ && liveWords_.Refresh(std::chrono::steady_clock::now())) ApplyLiveWords();
 
     const auto learningGeneration = runtimeMode_->LearningGeneration();
     if (learningGeneration != runtimeLearningGeneration_ && settingsLoaded_ &&
@@ -365,6 +371,11 @@ void TextService::ResetEngine() {
 
 void TextService::ApplySettings() {
     RebuildKeymap();
+    if (userSettings_.liveWords != liveWordsOn_) {
+        liveWordsOn_ = userSettings_.liveWords;
+        if (liveWordsOn_) (void)liveWords_.Refresh(std::chrono::steady_clock::now(), {});
+        ApplyLiveWords();
+    }
     UpdateAltHook(altKeys_);
     userLearningProvider_.SetEnabled(userSettings_.learningEnabled);
     socialLearningProvider_.SetProfile(userSettings_.english.socialExpressionRange,

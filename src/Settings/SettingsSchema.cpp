@@ -50,6 +50,7 @@ const Setting kSettings[] = {
     TEKITO_NUMBER(Common, "social_personalization", L"socialPersonalization", socialPersonalization, 0, 2, nullptr),
     TEKITO_SWITCH(Common, "no_learning_in_private", L"noLearningInPrivate", noLearningInPrivate, nullptr),
     TEKITO_SWITCH(Common, "keep_recent_conversions", L"keepRecentConversions", keepRecentConversions, nullptr),
+    TEKITO_SWITCH(Common, "live_words", L"liveWords", liveWords, nullptr),
     TEKITO_SWITCH(Common, "candidate_window_enabled", L"candidateWindowEnabled", candidateWindowEnabled, nullptr),
     TEKITO_NUMBER(Common, "candidate_window_style", L"candidateWindowStyle", candidateWindowStyle, 0, 1, nullptr),
     TEKITO_NUMBER(Common, "candidate_window_scale", L"candidateWindowScale", candidateWindowScale, 50, 200, nullptr),

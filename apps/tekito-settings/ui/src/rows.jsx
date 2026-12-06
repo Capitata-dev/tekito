@@ -74,6 +74,17 @@ export const switchKeyCaps = (toggleKey, japaneseKeyboard, t) =>
   : toggleKey === 3 ? ["Ctrl", "Shift", "Space"]
   : null;
 
+// ファイルの単語: the user's TSV files as candidates (UserSettings::liveWords).
+export function LiveWordsRow({ settings, setSetting, runAction }) {
+  const w = useText().dictionary.liveWords;
+  return (
+    <Row icon="upload_file" title={w.title} description={w.description}>
+      <Button onClick={() => runAction("liveWords.open", {})}>{w.open}</Button>
+      <Toggle label={w.title} checked={settings.liveWords} onChange={(value) => setSetting("liveWords", value)} />
+    </Row>
+  );
+}
+
 // The modes in UserSettings::switchOrder's digits, and their switchModes bits.
 export const orderDigits = { 1: "japanese", 2: "mixed", 3: "auto", 4: "direct" };
 export const modeBits = { japanese: 1, mixed: 2, auto: 4, direct: 8 };

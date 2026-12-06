@@ -15,7 +15,7 @@ import { brandVariables, hueColor, tekitoTheme } from "./theme.js";
 import { mascotRainbow } from "./mascot.jsx";
 import { CatalogPage, footPages, modePages, navIcons, navPages, pageGroups } from "./catalog.jsx";
 import { AllSettingsPage, HomePage } from "./home.jsx";
-import { EncryptionRow } from "./rows.jsx";
+import { EncryptionRow, LiveWordsRow } from "./rows.jsx";
 import { KeymapList, KeymapPage } from "./keymap.jsx";
 import "./styles.css";
 
@@ -741,6 +741,9 @@ function DictionaryPage({ settings, setSetting, runAction, setConfirm, japanese,
         </Row>
       </Card>
       <Details id="dictionary" title={t.details}>
+        <Card label={t.dictionary.liveWords.title}>
+          <LiveWordsRow settings={settings} setSetting={setSetting} runAction={runAction} />
+        </Card>
         <Card label={t.dictionary.encryption.title}>
           <EncryptionRow encryption={encryption} runAction={runAction} setConfirm={setConfirm} />
         </Card>

@@ -12,6 +12,7 @@ tekito_module(tekito_userdata
         AiModelInstall.cpp
         DataPackValidation.cpp
         ImeDictionaryImport.cpp
+        LiveWords.cpp
         PostalCodeImport.cpp
         RuntimeModeState.cpp
         SqliteUserDictionaryRepository.cpp

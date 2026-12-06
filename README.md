@@ -151,6 +151,10 @@ list for the phrase in focus.
 - **Your words and your way.** The conversion you pick comes first next
   time. Add your own words under **Settings → Dictionary & learning**, and
   import words exported from Microsoft IME, Google Japanese Input or ATOK.
+- **Words from files.** Words in TSV files (reading, tab, word) show as
+  candidates as soon as a file changes, so a script of yours can keep words
+  such as the weather up to date. **Settings → Dictionary & learning →
+  Advanced**.
 - **Numbers, dates and symbols.** 3こ becomes 3個 and 100えん 100円, in the
   style set under **Settings → Formatting**, where the kanji used (by
   school year, 常用, 人名用) are set too. きょう and いま offer the date and

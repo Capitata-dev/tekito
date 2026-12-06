@@ -79,12 +79,37 @@ void TextService::RefreshJapaneseUserWords() {
         ForEachComposer([](auto& composer) { composer.SetUserDictionary(nullptr); });
         return;
     }
-    japaneseUserDictionary_.Set(japaneseUserWords_, *parts);
+    if (liveWordsOn_) {
+        // The live words are offered, never given first (Article 2).
+        auto words = japaneseUserWords_;
+        for (const auto& word : liveWords_.Words()) {
+            if (word.japanese) {
+                words.push_back({word.reading, word.word, japanese::UserWordKind::Noun, japanese::UserWordAction::Suggest});
+            }
+        }
+        japaneseUserDictionary_.Set(words, *parts);
+    } else {
+        japaneseUserDictionary_.Set(japaneseUserWords_, *parts);
+    }
     postalCodes_ = japanese::ProcessPostalCodes();
     ForEachComposer([&](auto& composer) {
         composer.SetPostalCodes(postalCodes_.get());
         composer.SetUserDictionary(japaneseUserDictionary_.Empty() ? nullptr : &japaneseUserDictionary_);
     });
+}
+
+void TextService::ApplyLiveWords() {
+    // In English, as the user's own words to suggest: offered, not put in.
+    constexpr UserDictionaryEntryId kFirstLiveWord = 1ull << 62;
+    userDictionary_ = storedDictionary_;
+    if (liveWordsOn_) {
+        auto id = kFirstLiveWord;
+        for (const auto& word : liveWords_.Words()) {
+            if (!word.japanese) (void)userDictionary_.Add({id++, word.reading, word.word, CandidatePolicySuggestOnly});
+        }
+    }
+    if (candidateEngine_) candidateEngine_->RefreshUserDictionary();
+    if (japaneseProfile_) RefreshJapaneseUserWords();
 }
 
 void TextService::HideJapaneseWord(const std::wstring& reading, const std::wstring& surface) {
