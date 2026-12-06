@@ -462,7 +462,7 @@ export function catalog(ctx) {
       render: () => <LinkRow icon="keyboard_command_key" title={t.keysRow} onClick={() => ctx.showKeys("all")} />,
     },
     {
-      id: "keymap", page: "keys", group: "typing", keys: [], title: t.keymap.edit.title, about: t.keymap.edit.description, detail: true,
+      id: "keymap", page: "keys", group: "typing", keys: ["keyChanges"], title: t.keymap.edit.title, about: t.keymap.edit.description, detail: true,
       render: () => <LinkRow icon="edit" title={t.keymap.edit.title} description={t.keymap.edit.description} onClick={ctx.openKeymap} />,
     },
   ];

@@ -18,6 +18,10 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
         if (key == L"secretMode") {
             // Not a saved setting: the session's.
             if (runtime_) runtime_->SetSecret(value);
+        } else if (key == L"keyChanges") {
+            // The user's key changes as a settings code carries them: only
+            // the lines that read, as changes to the preset.
+            settings_.keyChanges = KeyChangesRead(message.String(L"value"));
         } else if (!setting) {
             known = false;
         } else if (key == L"aiModel" && integerValue > 0 &&

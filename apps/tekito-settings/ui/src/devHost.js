@@ -184,6 +184,7 @@ const settingDefaults = {
   mixDoubledWordCheck: true,
   mixAi: true,
   excludedApps: [],
+  keyChanges: "",
 };
 
 function initialState() {

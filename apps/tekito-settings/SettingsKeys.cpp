@@ -49,6 +49,15 @@ std::wstring SettingsApp::KeysJson() const {
     return json + L"]}";
 }
 
+// `changes` (from a settings code) kept as they are: the key settings and
+// switch key the code sets may come after them, and the keymap reads them
+// over whatever those are (lines that do not read are passed over). Only
+// a size no keymap needs is refused.
+std::wstring SettingsApp::KeyChangesRead(std::wstring_view changes) const {
+    constexpr std::size_t kMost = 64 * 1024;
+    return changes.size() > kMost ? settings_.keyChanges : std::wstring(changes);
+}
+
 bool SettingsApp::HandleKeysRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message) {
     if (type != L"keys.assign" && type != L"keys.remove" && type != L"keys.restore" && type != L"keys.reset") return false;
     const auto layout = KeyLayout();

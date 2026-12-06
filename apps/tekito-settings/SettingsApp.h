@@ -123,6 +123,7 @@ private:
     bool HandleKeysRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message);
     tekito::keys::Layout KeyLayout() const;
     std::wstring KeysJson() const;
+    std::wstring KeyChangesRead(std::wstring_view changes) const;
 
     // SettingsDownloads.cpp
     bool HandleDownloadsRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message);
