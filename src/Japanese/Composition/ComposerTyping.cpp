@@ -9,48 +9,7 @@ namespace tekito::japanese {
 void JapaneseComposer::Insert(wchar_t key) {
     lastCommit_.reset();
     if (letterDelayMs_ || kanjiDelayMs_) lastKeyAt_ = Now();
-    mixKanaShown_ = false;
-    if (aiJudge_ && !chunkJudge_ && !Typing()) aiJudge_->Warm();
-    // Mixed typing: a capital is a letter of the chunk like any other; the
-    // chunk keeps it for when it is English.
-    if (chunkJudge_) {
-        // A capital after kana typed without a space (きょうはZ) starts an
-        // English word: the kana before it is a Japanese chunk of its own,
-        // as if Space had come between, not letters with it (kyouhaZ).
-        // Not after a single kana (iPhone, eBay) nor digits alone (100GB), nor
-        // in a word shown as letters or with a capital already.
-        const auto kanaTyped = [&] {
-            const std::wstring reading = Reading();
-            return std::count_if(reading.begin(), reading.end(), [](wchar_t c) { return c >= 0x3041 && c <= 0x30FF; }) >= 2;
-        };
-        if (key >= L'A' && key <= L'Z' && !Live() && Typing() && !IsConverted() && pending_.empty() &&
-            units_.size() >= 2 && caret_ == units_.size() && !TypedLetters() && kanaTyped() &&
-            std::none_of(typedCase_.begin(), typedCase_.end(), [](wchar_t c) { return c >= L'A' && c <= L'Z'; })) {
-            Convert();
-        }
-        // A converted chunk joins the sentence, and a new one starts.
-        if (IsConverted() && !Live()) SettleChunk();
-        if (!Typing()) {
-            typedCase_.clear();
-            typedCaseKept_ = true;
-        }
-        if (caret_ != units_.size()) typedCaseKept_ = false;
-        // Keys taken back since (Backspace) are no longer typed.
-        typedCase_.resize(std::min(typedCase_.size(), Keys(true).size()));
-        typedCase_.push_back(key);
-        if (key >= L'A' && key <= L'Z') key = static_cast<wchar_t>(key - L'A' + L'a');
-    }
-    if (chunkJudge_ && !Live()) {
-        phrases_.clear();
-        listOpen_ = false;
-        if (!JoinSoundMark(key) && !FeedAscii(key)) {
-            RejoinConsonant(key);
-            Feed(key);
-        }
-        SplitAfterCapitals();
-        UpdatePredictions();
-        return;
-    }
+    if (aiJudge_ && AiReadsConversions() && !Typing()) aiJudge_->Warm();
     if (Live()) {
         // Typing on after picking keeps what was picked.
         if (IsConverted() && !preview_) SettleAll();
@@ -75,53 +34,6 @@ void JapaneseComposer::Insert(wchar_t key) {
         Feed(key);
     }
     UpdatePredictions();
-}
-
-void JapaneseComposer::SplitAfterCapitals() {
-    if (!chunkJudge_ || !table_ || !Typing() || IsConverted() || caret_ != units_.size() || !typedCaseKept_) return;
-    const std::wstring typed = typedCase_;
-    const auto upper = [](wchar_t c) { return c >= L'A' && c <= L'Z'; };
-    // Typed with a capital in its first letters (NHK, Zoom, iPhone).
-    if (typed.size() < 3 || std::none_of(typed.begin(), typed.begin() + 2, upper)) return;
-    const auto lowerCase = [](wchar_t c) { return c >= L'a' && c <= L'z'; };
-    // Where the English ends: after two capitals or more (NHK, URL, OK), or
-    // after a word as it is written (Zoom, GitHub), the longest.
-    std::size_t end = 0;
-    std::size_t capitals = 0;
-    while (capitals < typed.size() && (upper(typed[capitals]) || (capitals > 0 && typed[capitals] >= L'0' && typed[capitals] <= L'9'))) {
-        ++capitals;
-    }
-    const auto countUpper = std::count_if(typed.begin(), typed.begin() + static_cast<std::ptrdiff_t>(capitals), upper);
-    std::wstring lower = typed;
-    for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
-    if (countUpper >= 2 && capitals < typed.size()) {
-        end = capitals;
-    } else {
-        for (std::size_t at = typed.size() - 1; at >= 2 && end == 0; --at) {
-            const std::wstring word = typed.substr(0, at);
-            if (!std::all_of(word.begin(), word.end(), [&](wchar_t c) { return upper(c) || lowerCase(c); }) ||
-                std::none_of(word.begin(), word.end(), upper)) {
-                continue;
-            }
-            if (chunkJudge_->EnglishWritten(lower.substr(0, at)) == word) end = at;
-        }
-        // Not while the keys may still be an English word (Zoomed).
-        if (end > 0 && chunkJudge_->MayStartEnglishWord(lower)) end = 0;
-    }
-    if (end == 0 || end >= typed.size()) return;
-    // What follows reads as kana, a whole syllable at least (no, not n).
-    const std::wstring rest = typed.substr(end);
-    if (!std::all_of(rest.begin(), rest.end(), lowerCase)) return;
-    const auto tokens = ReadRomaji(*table_, rest);
-    if (tokens.empty() || std::any_of(tokens.begin(), tokens.end(), [](const RomajiToken& t) { return t.leftover; })) return;
-    // The English a chunk of its own, as Space settles it; the rest typed
-    // again as the next chunk.
-    ClearChunk();
-    typedCase_.clear();
-    for (const wchar_t c : typed.substr(0, end)) Insert(c);
-    Convert();
-    if (IsConverted()) SettleChunk();
-    for (const wchar_t c : rest) Insert(c);
 }
 
 bool JapaneseComposer::JoinSoundMark(wchar_t key) {
@@ -399,7 +311,7 @@ std::size_t JapaneseComposer::CaretOffset() const {
     }
     if (!segments.empty() && segments.front().settled) settled = segments.front().text.size();
     if (const auto address = AddressShown()) return settled + address->size();
-    if (const auto live = MixLiveText()) return settled + (ConversionWaits() ? DisplayTyping().size() : live->size());
+    if (const auto live = LiveChunkShown()) return settled + (ConversionWaits() ? DisplayTyping().size() : live->size());
     if (const auto letters = LettersShown()) return settled + letters->size();
     if (FreshUnits() > 0) return settled + DisplayTyping().size();
     return settled + ReadingOffset(caret_) + pending_.size();
@@ -424,29 +336,7 @@ void JapaneseComposer::Delete() {
     ShowLiveAtEnd();
 }
 
-std::optional<std::wstring> JapaneseComposer::TypedWithCapitals(std::wstring_view keys) const {
-    if (!chunkJudge_ || !typedCaseKept_ || typedCase_.size() < keys.size()) return std::nullopt;
-    const std::wstring_view typed = std::wstring_view(typedCase_).substr(0, keys.size());
-    bool capital = false;
-    for (std::size_t i = 0; i < keys.size(); ++i) {
-        const bool upper = typed[i] >= L'A' && typed[i] <= L'Z';
-        capital = capital || upper;
-        if ((upper ? static_cast<wchar_t>(typed[i] - L'A' + L'a') : typed[i]) != keys[i]) return std::nullopt;
-    }
-    if (!capital) return std::nullopt;
-    return std::wstring(typed);
-}
-
 void JapaneseComposer::Backspace() {
-    if (chunkJudge_ && !Typing() && !settled_.empty()) {
-        const auto chunk = settled_.back();
-        settled_.pop_back();
-        RecountSentence();
-        for (const wchar_t key : chunk.typed) Insert(key);
-        return;
-    }
-    // Mixed typing: what was typed after the caret is kept no longer.
-    if (chunkJudge_ && caret_ != units_.size()) typedCaseKept_ = false;
     if (Live() && IsConverted()) {
         // Live: one kana less, and the rest converted again.
         if (!preview_) SettleAll();
@@ -528,9 +418,9 @@ void JapaneseComposer::StepBack() {
         if (Shown() != shown) return;
     }
     // Mix live conversion: the kana, until typing brings it back.
-    if (!mixKanaShown_ && MixLiveText()) {
+    if (ShowsLiveChunk()) {
         const auto shown = Shown();
-        mixKanaShown_ = true;
+        ShowChunkAsKana();
         if (Shown() != shown) return;
     }
     // The kana: the keys typed next, half-width as typed.
@@ -545,17 +435,7 @@ void JapaneseComposer::StepBack() {
     ClearChunk();
 }
 
-std::wstring JapaneseComposer::ReportReading() const {
-    std::wstring reading;
-    for (const auto& chunk : settled_) {
-        std::wstring kana;
-        if (!chunk.isEnglish && table_) {
-            for (const auto& token : ReadRomaji(*table_, chunk.keys)) kana += token.kana;
-        }
-        reading += (kana.empty() ? chunk.typed : ToHiragana(kana)) + L" ";
-    }
-    return reading + ToHiragana(Reading());
-}
+std::wstring JapaneseComposer::ReportReading() const { return ToHiragana(Reading()); }
 
 std::wstring JapaneseComposer::Reading() const {
     // Keys the table did not turn into kana are full-width, as in Microsoft
@@ -695,9 +575,7 @@ std::wstring JapaneseComposer::RenderTyping(bool includePending) const {
 }
 
 std::wstring JapaneseComposer::TypedKeys() const {
-    std::wstring keys;
-    for (const auto& chunk : settled_) keys += chunk.typed + L" ";
-    keys += typedCaseKept_ && typedCase_.size() == Keys(true).size() ? typedCase_ : Keys(true);
+    std::wstring keys = KeysAsTyped(Keys(true));
     while (!keys.empty() && keys.back() == L' ') keys.pop_back();
     return keys;
 }

@@ -1,7 +1,8 @@
 #pragma once
 
-// Helpers the composer's modules share (JapaneseComposer.cpp and the
-// Composer*.cpp files); private to them.
+// Helpers the composer's modules share (JapaneseComposer.cpp, the
+// Composer*.cpp files, and Modes/Mix, which composes on it); private to
+// them.
 
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Learning/JapaneseLearning.h"

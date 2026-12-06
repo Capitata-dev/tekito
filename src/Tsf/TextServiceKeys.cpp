@@ -28,11 +28,11 @@ void TextService::FinishCompositionLater() {
     if (!compositionContext_) {
         state_.Reset();
         rawText_.clear();
-        japanese_.Clear();
+        ForEachComposer([](auto& composer) { composer.Clear(); });
         return;
     }
     KeyInput input{};
-    input.type = japanese_.IsComposing() ? KeyInput::Type::JapaneseCommit
+    input.type = Composer().IsComposing() ? KeyInput::Type::JapaneseCommit
                                          : KeyInput::Type::EndComposition;
     auto* session = new (std::nothrow) KeyEditSession(this, compositionContext_, input);
     HRESULT sessionResult = E_FAIL;
@@ -45,7 +45,7 @@ void TextService::FinishCompositionLater() {
         TraceHr(L"FinishCompositionLater RequestEditSession failed", hr);
         state_.Reset();
         rawText_.clear();
-        japanese_.Clear();
+        ForEachComposer([](auto& composer) { composer.Clear(); });
     }
 }
 
@@ -222,13 +222,13 @@ HRESULT TextService::HandleKeyInEditSession(ITfContext* context, TfEditCookie ed
                                             const KeyInput& input) {
     const HRESULT hr = HandleKeyInEditSessionCore(context, editCookie, input);
     if (input.type != KeyInput::Type::JapaneseRefine && input.type != KeyInput::Type::JapaneseAiAnswer) {
-        if (japanese_.RefinesOnPause()) {
+        if (Composer().RefinesOnPause()) {
             ScheduleJapaneseRefine();
         } else {
             CancelJapaneseRefine();
         }
     }
-    if (japanese_.IsComposing() && japanese_.WaitsForAi()) {
+    if (Composer().IsComposing() && Composer().WaitsForAi()) {
         WatchAiAnswer();
     } else {
         StopWatchingAiAnswer();

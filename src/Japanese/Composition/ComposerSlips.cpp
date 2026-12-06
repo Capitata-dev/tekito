@@ -14,7 +14,7 @@ bool JapaneseComposer::FixSlips() {
     // A Mix chunk is shorter than a sentence and has less to go on: 8.
     // (Chosen on eval/ja/mix_long_keys.tsv with two slips a sentence: more
     // slips put right, no more text typed right changed.)
-    const double kSlipGate = chunkJudge_ ? 8.0 : 12.0;
+    const double kSlipGate = SlipGate();
     // ...and the corrected conversion must then win by this much. More
     // than one corrected reading tried loses: the sentence model likes the
     // shorter ones.

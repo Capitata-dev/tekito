@@ -1,0 +1,471 @@
+#include "Modes/Mix/MixComposer.h"
+#include "Japanese/Composition/ComposerShared.h"
+
+// Mix: the sentence held until Enter, judged again as a whole, converted
+// again where Japanese chunks run on, and committed.
+
+namespace tekito::mix {
+
+using namespace tekito::japanese;
+
+void MixComposer::LowerSentenceStarts() {
+    for (std::size_t first = 0; first < settled_.size();) {
+        std::size_t end = first + 1;
+        while (end < settled_.size() && !settled_[end].sentenceStart) ++end;
+        const bool japanese = std::any_of(settled_.begin() + static_cast<std::ptrdiff_t>(first),
+                                          settled_.begin() + static_cast<std::ptrdiff_t>(end),
+                                          [](const SettledChunk& c) { return !c.isEnglish && !c.marksOnly; });
+        for (std::size_t i = first; japanese && i < end; ++i) {
+            auto& chunk = settled_[i];
+            if (!chunk.capitalized || !chunk.isEnglish || chunk.english.empty()) continue;
+            const auto lower = [](std::wstring& text) {
+                if (!text.empty() && text.front() >= L'A' && text.front() <= L'Z') {
+                    text.front() = static_cast<wchar_t>(text.front() - L'A' + L'a');
+                }
+            };
+            lower(chunk.english);
+            lower(chunk.ownEnglish);
+            chunk.capitalized = false;
+        }
+        first = end;
+    }
+}
+
+std::wstring MixComposer::SettledText() const {
+    return JoinChunks(settled_);
+}
+
+std::wstring MixComposer::JoinChunks(const std::vector<SettledChunk>& chunks) {
+    std::wstring text;
+    bool englishBefore = false;
+    for (const auto& chunk : chunks) {
+        const bool english = chunk.marksOnly ? englishBefore : chunk.isEnglish;
+        // A word taken out (the the): nothing, and no space for it.
+        if (english && !chunk.marksOnly && chunk.english.empty()) continue;
+        // English words apart; punctuation and Japanese against what is before.
+        if (!text.empty() && englishBefore && english && !chunk.marksOnly) text.push_back(L' ');
+        text += english ? chunk.english : chunk.japanese;
+        englishBefore = english;
+    }
+    return text;
+}
+
+std::vector<std::wstring> MixComposer::WordsWithEnglish(std::size_t before) const {
+    // The words before, and the English typed right before what is
+    // converted (error を直す): conversion reads that through English. Only
+    // that one: English further off is no object of the verb (AI に…を直す).
+    auto words = contextWords_;
+    if (before > settled_.size()) before = settled_.size();
+    if (before > 0 && settled_[before - 1].isEnglish && settled_[before - 1].english.size() >= 2) {
+        words.push_back(settled_[before - 1].english);
+    }
+    return words;
+}
+
+void MixComposer::ConvertJapaneseRuns() {
+    if (!converter_) return;
+    const auto convertible = [](const SettledChunk& chunk) {
+        return !chunk.isEnglish && !chunk.marksOnly && !chunk.locked && !chunk.reading.empty() &&
+               std::none_of(chunk.reading.begin(), chunk.reading.end(), IsDigit);
+    };
+    for (std::size_t first = 0; first < settled_.size();) {
+        if (!convertible(settled_[first])) {
+            ++first;
+            continue;
+        }
+        std::size_t end = first;
+        std::wstring reading;
+        std::vector<std::size_t> breaks;
+        while (end < settled_.size() && convertible(settled_[end])) {
+            if (end > first) breaks.push_back(reading.size());
+            reading += settled_[end].reading;
+            ++end;
+        }
+        if (end - first < 2) {
+            first = end;
+            continue;
+        }
+        SyncEdgeContext();
+        const auto phrases =
+            converter_->Convert(reading, {}, settled_[first].context, WordsWithEnglish(first), userDictionary_, breaks);
+        // Each chunk's phrases, as the breaks keep them.
+        std::size_t p = 0, at = 0;
+        bool whole = true;
+        std::vector<std::vector<Phrase>> perChunk(end - first);
+        for (std::size_t c = first; c < end && whole; ++c) {
+            const std::size_t chunkEnd = at + settled_[c].reading.size();
+            while (p < phrases.size() && phrases[p].begin + phrases[p].length <= chunkEnd) {
+                PhraseState state{phrases[p].begin, phrases[p].length, phrases[p].candidates};
+                // As a chunk's own conversion has them (AddPhrases): what the
+                // user chose before, loanwords, katakana typed with a vowel
+                // for ー (first: nyuusu was shown ニュース).
+                const auto phraseReading = std::wstring_view(reading).substr(state.begin, state.length);
+                if (learning_) learning_->Reorder(LearningReading(reading, state.begin, state.length), state.candidates);
+                AddLoanwords(state.candidates, phraseReading);
+                AddLongVowelWords(state.candidates, phraseReading, true);
+                StyleKanaNumbers(state.candidates);
+                KeepKanjiInRange(state, reading);
+                perChunk[c - first].push_back({state.begin, state.length, std::move(state.candidates)});
+                ++p;
+            }
+            whole = !perChunk[c - first].empty() && perChunk[c - first].back().begin + perChunk[c - first].back().length == chunkEnd;
+            at = chunkEnd;
+        }
+        if (!whole) {
+            first = end;
+            continue;
+        }
+        constexpr std::size_t kChoices = 6;
+        for (std::size_t c = first; c < end; ++c) {
+            auto& chunk = settled_[c];
+            std::wstring text;
+            for (const auto& phrase : perChunk[c - first]) {
+                if (phrase.candidates.empty()) {
+                    text.clear();
+                    break;
+                }
+                text += phrase.candidates.front().text;
+            }
+            if (text.empty() || text == chunk.japanese) continue;
+            // The chunk as the whole run reads it first; what it was before
+            // stays a choice for the sentence check.
+            auto choices = TopConversions(perChunk[c - first], kChoices);
+            for (const auto& before : chunk.japaneseChoices) {
+                if (std::find(choices.begin(), choices.end(), before) == choices.end()) choices.push_back(before);
+            }
+            chunk.japanese = std::move(text);
+            chunk.japaneseChoices = std::move(choices);
+        }
+        first = end;
+    }
+}
+
+void MixComposer::CheckMixedSentence() {
+    // Each chunk as taken first, then its other conversions when it was
+    // taken as Japanese. Picked or typed with capitals stays as it is. The
+    // model knows little English: an English chunk is read as a common
+    // loanword or それ (EnglishForModel).
+    std::vector<std::vector<std::wstring>> parts;
+    for (const auto& chunk : settled_) {
+        if (chunk.isEnglish && !chunk.marksOnly) {
+            parts.push_back({EnglishForModel(chunk.english, chunk.named)});
+        } else if (chunk.marksOnly || chunk.locked || chunk.japaneseChoices.empty()) {
+            parts.push_back({chunk.japanese});
+        } else {
+            parts.push_back(chunk.japaneseChoices);
+        }
+    }
+    // And the sentence with one chunk's whole reading broken elsewhere,
+    // the others as taken first.
+    std::vector<std::wstring> wholes;
+    std::vector<std::pair<std::size_t, std::wstring>> wholeOf;
+    for (std::size_t i = 0; i < settled_.size(); ++i) {
+        const auto& chunk = settled_[i];
+        if (chunk.isEnglish || chunk.marksOnly || chunk.locked) continue;
+        for (const auto& guess : chunk.japaneseWholes) {
+            std::wstring text;
+            for (std::size_t k = 0; k < parts.size(); ++k) text += k == i ? guess : parts[k].front();
+            if (std::find(wholes.begin(), wholes.end(), text) != wholes.end()) continue;
+            wholes.push_back(std::move(text));
+            wholeOf.emplace_back(i, guess);
+        }
+    }
+    std::wstring written;
+    const auto picks = ReadBest(parts, nullptr, false, wholes.empty() ? nullptr : &written, wholes);
+    if (const auto whole = std::find(wholes.begin(), wholes.end(), written); !written.empty() && whole != wholes.end()) {
+        const auto& [i, guess] = wholeOf[static_cast<std::size_t>(whole - wholes.begin())];
+        settled_[i].japanese = guess;
+        parts[i] = {guess};
+    }
+    for (std::size_t i = 0; i < settled_.size(); ++i) {
+        if (picks[i] > 0) settled_[i].japanese = parts[i][picks[i]];
+    }
+    // A chunk taken as Japanese that reads as English too (data: 立たを
+    // 更新する) becomes English when the sentence reads clearly better with
+    // the word in it, as Japanese writes it in katakana (データを更新する).
+    // A word without a katakana form stays (mou: もう); それ would fit any.
+    if (!loanwords_) return;
+    constexpr double kLanguageMargin = 5.0;
+    // Loanwords pack scores (Loanwords::Spelling): a common loanword is 6.
+    constexpr double kCommonLoanword = 6.0;
+    constexpr double kPerKnown = 8.0;
+    std::vector<std::wstring> read(parts.size());
+    for (std::size_t i = 0; i < parts.size(); ++i) read[i] = parts[i][picks[i]];
+    const auto join = [](const std::vector<std::wstring>& texts) {
+        std::wstring text;
+        for (const auto& part : texts) text += part;
+        return text;
+    };
+    for (std::size_t i = 0; i < settled_.size(); ++i) {
+        auto& chunk = settled_[i];
+        if (chunk.isEnglish || !chunk.either || chunk.locked || chunk.marksOnly) continue;
+        const auto katakana = loanwords_->ForEnglish(chunk.keys, 1);
+        if (katakana.empty() || katakana.front().katakana.empty()) continue;
+        // With the word in, the other chunks may read better another way
+        // too (去年のデータをもとに, not データを下に): the sentence is
+        // checked again with it.
+        auto withWord = parts;
+        for (std::size_t k = 0; k < withWord.size(); ++k) {
+            if (k != i && settled_[k].isEnglish && !settled_[k].marksOnly) withWord[k] = {read[k]};
+        }
+        // The marks after the chunk stay with the word (kite, : カイト、,
+        // not カイト), or the sentence reads worse for the comma lost.
+        const auto marksAt = [](std::wstring_view text) {
+            std::size_t end = text.size();
+            while (end > 0 && std::wstring_view(L"、。，．！？!?,.").find(text[end - 1]) != std::wstring_view::npos) --end;
+            return end;
+        };
+        const std::wstring word = katakana.front().katakana + read[i].substr(marksAt(read[i]));
+        withWord[i] = {word};
+        const auto again = ReadBest(withWord);
+        std::vector<std::wstring> english(parts.size());
+        for (std::size_t k = 0; k < parts.size(); ++k) english[k] = withWord[k][again[k]];
+        const std::wstring both[] = {join(read), join(english)};
+        const auto scores = reranker_->LogProbabilities(both, precedingText_, &rerankerMemory_);
+        // The model reads katakana easily (果てに vs ヘイトに, 当て vs
+        // アーテー), so a loanword less well known than a common one
+        // (score 6: データ, ゲーム) takes more: ヘイト at 3 needs 29.
+        const double margin = kLanguageMargin + kPerKnown * std::max(0.0, kCommonLoanword - katakana.front().score);
+        if (scores.size() == 2 && scores[1] - scores[0] > margin) {
+            // Its reading spells the word itself (manga: マンガ): Japanese,
+            // in katakana.
+            const auto reading = ToKatakana(chunk.reading);
+            const bool japanese = std::wstring_view(reading).substr(0, marksAt(reading)) == katakana.front().katakana;
+            if (japanese) {
+                chunk.japanese = word;
+            } else {
+                chunk.isEnglish = true;
+            }
+            for (std::size_t k = 0; k < parts.size(); ++k) {
+                if (k != i && !settled_[k].isEnglish && !settled_[k].marksOnly) settled_[k].japanese = english[k];
+                read[k] = english[k];
+            }
+            if (!japanese) read[i] = EnglishForModel(chunk.english, chunk.named);
+        }
+    }
+}
+
+std::vector<std::vector<MixComposer::MixedOption>> MixComposer::MixedOptions() const {
+    std::vector<std::vector<MixedOption>> options;
+    for (const auto& chunk : settled_) {
+        std::vector<MixedOption> own{{chunk.isEnglish, chunk.isEnglish ? chunk.english : chunk.japanese}};
+        const auto add = [&](bool english, const std::wstring& text) {
+            if (text.empty()) return;
+            const bool listed = std::any_of(own.begin(), own.end(),
+                                            [&](const MixedOption& o) { return o.english == english && o.text == text; });
+            if (!listed) own.push_back({english, text});
+        };
+        if (!chunk.marksOnly && !chunk.locked) {
+            if (chunk.either && !chunk.isEnglish) add(true, chunk.english);
+            for (const auto& choice : chunk.japaneseChoices) add(false, choice);
+            if (chunk.either && chunk.isEnglish) add(false, chunk.japanese);
+        }
+        options.push_back(std::move(own));
+    }
+    return options;
+}
+
+std::vector<std::wstring> MixComposer::MixedSentences(std::size_t count,
+                                                           std::vector<std::vector<std::size_t>>* picks) const {
+    std::vector<std::wstring> texts;
+    if (settled_.empty() || count == 0) return texts;
+    const auto options = MixedOptions();
+    std::vector<std::size_t> sizes;
+    for (const auto& own : options) sizes.push_back(own.size());
+    ForPicksByRank(sizes, [&](const std::vector<std::size_t>& chosen) {
+        auto chunks = settled_;
+        for (std::size_t i = 0; i < chunks.size(); ++i) {
+            const auto& option = options[i][chosen[i]];
+            chunks[i].isEnglish = option.english && !chunks[i].marksOnly;
+            (option.english ? chunks[i].english : chunks[i].japanese) = option.text;
+        }
+        auto text = JoinChunks(chunks);
+        if (std::find(texts.begin(), texts.end(), text) == texts.end()) {
+            texts.push_back(std::move(text));
+            if (picks) picks->push_back(chosen);
+        }
+        return texts.size() < count;
+    });
+    return texts;
+}
+
+void MixComposer::CheckMixedByAi() {
+    if (!aiJudge_ || !mixAi_ || !aiJudge_->Writes() || settled_.empty()) return;
+    std::vector<std::vector<std::size_t>> picks;
+    const auto texts = MixedSentences(std::min(mixAiCount_, aihelper::kMaxSentences), &picks);
+    if (texts.size() < 2) return;
+    const std::wstring keys = SettledKeys();
+    if (keys.size() > aihelper::kMaxCharacters) return;
+    // As the model writes the text: no space after the last English word.
+    std::vector<std::wstring> asked;
+    for (auto text : texts) {
+        while (!text.empty() && text.back() == L' ') text.pop_back();
+        asked.push_back(std::move(text));
+    }
+    // Only the scores: the model's own writings are not offered here. Enter
+    // waits for them, as an answer after the text is committed is too late,
+    // but only briefly: the application waits with it, and a late answer
+    // leaves the sentence as the sentence check chose it. (The evaluation,
+    // which waits for every answer, waits for this one too.)
+    constexpr std::chrono::milliseconds kEnterWait{500};
+    const auto answer = aiWaits_ ? aiJudge_->Convert(keys, asked, mixContext_, false)
+                                 : aiJudge_->ConvertWithin(keys, asked, mixContext_, false, kEnterWait);
+    if (!answer || answer->scores.size() != asked.size()) return;
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < asked.size(); ++i) {
+        if (mixAiKeepNotation_ && OnlyNotationDiffers(asked[0], asked[i]) && !LanguageDiffers(asked[0], asked[i])) continue;
+        if (answer->scores[i] > answer->scores[best]) best = i;
+    }
+    if (best == 0 || answer->scores[best] - answer->scores[0] <= mixAiMargin_) return;
+    const auto options = MixedOptions();
+    for (std::size_t i = 0; i < settled_.size(); ++i) {
+        auto& chunk = settled_[i];
+        if (chunk.marksOnly) continue;
+        const auto& option = options[i][picks[best][i]];
+        chunk.isEnglish = option.english;
+        (option.english ? chunk.english : chunk.japanese) = option.text;
+    }
+}
+
+std::wstring MixComposer::SettledKeys() const {
+    std::wstring keys;
+    for (const auto& chunk : settled_) {
+        if (!keys.empty() && !chunk.marksOnly) keys.push_back(L' ');
+        keys += chunk.typed;
+    }
+    return keys;
+}
+
+std::wstring MixComposer::CommitSentence() {
+    // As the chunks were shown when each settled, before Enter judges them again.
+    lastShown_ = SettledText();
+    // Enter commits the chunks as they were shown, not judged or converted
+    // again.
+    LowerSentenceStarts();
+    if (keepMixed_ > 0) {
+        lastMixed_ = MixedSentences(keepMixed_);
+        lastMixedKeys_ = SettledKeys();
+    }
+    std::wstring text = SettledText();
+    const bool firstJapanese = !settled_.front().marksOnly && !settled_.front().isEnglish;
+    bool lastEnglish = false;
+    for (const auto& chunk : settled_) {
+        if (!chunk.marksOnly) lastEnglish = chunk.isEnglish;
+    }
+    const bool japaneseMark = !text.empty() && text.back() >= 0x3000;
+    // As a chunk of its own would be: a space after English, taken back
+    // when Japanese follows; the space before the sentence taken back when
+    // it starts with Japanese.
+    if (lastEnglish && !japaneseMark) text.push_back(L' ');
+    dropSpaceBefore_ = spaceBeforeSentence_ && firstJapanese;
+    spaceAfterEnglish_ = lastEnglish && !japaneseMark;
+    settled_.clear();
+    spaceBeforeSentence_ = false;
+    SetSentenceStart(EndsSentence(text));
+    lastCommit_.reset();
+    return text;
+}
+
+void MixComposer::RecountSentence() {
+    englishRun_ = 0;
+    englishText_.clear();
+    japaneseInSentence_ = false;
+    for (const auto& chunk : settled_) {
+        if (chunk.marksOnly) continue;
+        if (chunk.isEnglish) {
+            ++englishRun_;
+            englishText_ += chunk.english + L" ";
+        } else {
+            englishRun_ = 0;
+            englishText_.clear();
+            japaneseInSentence_ = true;
+        }
+    }
+    LowerSentenceStarts();
+}
+
+void MixComposer::JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& current, std::wstring_view currentKeys) {
+    if (!chunkJudge_ || settled_.empty()) return;
+    std::vector<std::wstring> keys;
+    std::vector<std::size_t> at;  // the settled chunk each key is from
+    for (std::size_t i = 0; i < settled_.size(); ++i) {
+        if (settled_[i].marksOnly) continue;
+        keys.push_back(settled_[i].keys);
+        at.push_back(i);
+    }
+    keys.emplace_back(currentKeys);
+    auto whole = chunkJudge_->JudgeSentence(keys, englishCorrection_ ? englishSpelling_ : nullptr, spacelessEnglish_);
+    for (std::size_t k = 0; k < whole.size(); ++k) ApplyLearnedLanguage(whole[k], keys[k]);
+    // A vowel typed alone stays kana (SetSingleVowelKana) unless an English
+    // word other than such a vowel is beside it: i ga itai is い, i think so
+    // is I, a i u e o stays kana.
+    const auto vowel = [](std::wstring_view typed) {
+        return typed.size() == 1 && std::wstring_view(L"aiueo").find(typed[0]) != std::wstring_view::npos;
+    };
+    const auto englishWord = [&](std::size_t k) { return k < whole.size() && whole[k].english && !vowel(keys[k]); };
+    // An English sentence (every chunk English): the chunks taken as
+    // Japanese are written as English, and its punctuation stays as typed
+    // (to, home, morning.; not と, 褒め, morning。).
+    const bool englishSentence =
+        std::all_of(whole.begin(), whole.end(), [](const ChunkJudge::Judgement& j) { return j.english; });
+    // No English sentence (any more): each chunk's English as it was taken.
+    if (!englishSentence) {
+        for (auto& chunk : settled_) {
+            if (!chunk.ownEnglish.empty()) chunk.english = chunk.ownEnglish;
+        }
+    }
+    const auto typedMarks = [](const std::wstring& typed) {
+        std::size_t end = typed.size();
+        while (end > 0 && std::wstring_view(L".,!?").find(typed[end - 1]) != std::wstring_view::npos) --end;
+        return typed.substr(end);
+    };
+    const auto withoutMarks = [](std::wstring text) {
+        while (!text.empty() && std::wstring_view(L".,!?。、！？．，").find(text.back()) != std::wstring_view::npos) text.pop_back();
+        return text;
+    };
+    for (std::size_t k = 0; k < at.size(); ++k) {
+        auto& chunk = settled_[at[k]];
+        if (chunk.locked) {
+            if (englishSentence && chunk.isEnglish) {
+                // Typed with a capital (Monda, GtiHub), not picked: a slip
+                // is put right in its capitals.
+                std::wstring lower = whole[k].written;
+                for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+                std::wstring text = withoutMarks(chunk.english);
+                if (!chunk.picked && lower != chunk.keys && !whole[k].written.empty()) {
+                    text = whole[k].written;
+                    if (chunk.typed.size() > 0 && std::iswupper(chunk.typed[0]) && text[0] >= L'a' && text[0] <= L'z') {
+                        text[0] = static_cast<wchar_t>(text[0] - L'a' + L'A');
+                    }
+                }
+                chunk.english = text + typedMarks(chunk.typed);
+            }
+            continue;
+        }
+        bool english = whole[k].english;
+        if (english && singleVowelKana_ && vowel(chunk.keys)) english = (k > 0 && englishWord(k - 1)) || englishWord(k + 1);
+        if (englishSentence && english) {
+            // As English Auto writes it in the sentence (slips put right;
+            // i is I wherever it is).
+            std::wstring written = withoutMarks(whole[k].written);
+            if (written == L"i") written = L"I";
+            if (chunk.sentenceStart && !written.empty() && written.front() >= L'a' && written.front() <= L'z') {
+                written.front() = static_cast<wchar_t>(written.front() - L'a' + L'A');
+            }
+            chunk.english = written + typedMarks(chunk.typed);
+        }
+        chunk.isEnglish = english;
+    }
+    if (englishSentence) {
+        for (auto& chunk : settled_) {
+            if (chunk.marksOnly) chunk.english = typedMarks(chunk.typed);
+        }
+    }
+    if (current && !TypedWithCapitals(currentKeys) && whole.back().english != current->english &&
+        !(SingleVowelKana(currentKeys) && whole.back().english)) {
+        current = whole.back();
+    }
+    RecountSentence();
+}
+
+}  // namespace tekito::mix

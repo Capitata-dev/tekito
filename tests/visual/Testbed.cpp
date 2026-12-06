@@ -24,6 +24,7 @@
 #include "Foundation/DataPacks.h"
 #include "Modes/Auto/InputStateMachine.h"
 #include "Japanese/Composition/JapaneseComposer.h"
+#include "Modes/Mix/MixComposer.h"
 #include "Japanese/Composition/JapaneseData.h"
 #include "Japanese/Composition/JapaneseKeys.h"
 #include "Japanese/Learning/JapaneseLearning.h"
@@ -93,7 +94,14 @@ struct Testbed {
     ja::JapaneseLearningStore learning;
     ja::JapaneseUserDictionary userWords;
     std::shared_ptr<const ja::PostalCodes> postalCodes;
-    ja::JapaneseComposer composer;
+    // Japanese mode's composer and Mix's; `mixed`: Mix types.
+    ja::JapaneseComposer japanese;
+    tekito::mix::MixComposer mix;
+    bool mixed{false};
+    ja::JapaneseComposer& Composer() noexcept { return mixed ? static_cast<ja::JapaneseComposer&>(mix) : japanese; }
+    const ja::JapaneseComposer& Composer() const noexcept {
+        return mixed ? static_cast<const ja::JapaneseComposer&>(mix) : japanese;
+    }
     // English: your words and what was learned, read only.
     tekito::UserDictionary englishWords;
     tekito::UserLearningStore englishLearning;
@@ -183,18 +191,22 @@ bool EnsureEngine(Testbed& bed) {
     SetCursor(old);
     if (!bed.en.engine) return false;
     bed.en.spelling = std::make_unique<tekito::EnglishSpelling>(*bed.en.engine);
-    bed.composer.SetEnglishSpelling(bed.en.spelling.get());
+    bed.mix.SetEnglishSpelling(bed.en.spelling.get());
     return true;
 }
 
 void SetUpComposer(Testbed& bed) {
-    bed.composer.SetTable(ja::ProcessRomajiTable());
-    ja::AttachJapaneseData(bed.composer);
-    // Learning is kept for this session only: nothing is written back.
-    tekito::userdata::ApplyJapaneseSettings(bed.composer, bed.settings, &bed.learning);
-    bed.composer.SetUserDictionary(bed.userWords.Empty() ? nullptr : &bed.userWords);
     bed.postalCodes = ja::ProcessPostalCodes();
-    bed.composer.SetPostalCodes(bed.postalCodes.get());
+    for (ja::JapaneseComposer* composer : {&bed.japanese, static_cast<ja::JapaneseComposer*>(&bed.mix)}) {
+        composer->SetTable(ja::ProcessRomajiTable());
+        ja::AttachJapaneseData(*composer);
+        composer->SetUserDictionary(bed.userWords.Empty() ? nullptr : &bed.userWords);
+        composer->SetPostalCodes(bed.postalCodes.get());
+    }
+    tekito::mix::AttachMixData(bed.mix);
+    // Learning is kept for this session only: nothing is written back.
+    tekito::userdata::ApplyJapaneseSettings(bed.japanese, bed.settings, &bed.learning);
+    tekito::userdata::ApplyMixSettings(bed.mix, bed.settings, &bed.learning);
 }
 
 void EnsureFonts(Testbed& bed) {
@@ -215,7 +227,7 @@ int Scale(const Testbed& bed, int value) { return MulDiv(value, static_cast<int>
 
 std::wstring StatusLine(const Testbed& bed) {
     std::wstring line = bed.english                   ? L"TEKITO Testbed  |  English  |  "
-                        : bed.composer.MixedTyping() ? L"TEKITO Testbed  |  Mix  |  "
+                        : bed.mixed ? L"TEKITO Testbed  |  Mix  |  "
                                                      : L"TEKITO Testbed  |  Japanese  |  ";
     line += bed.userData ? L"your settings, words and learning (read only)" : L"default settings";
     if (bed.english) {
@@ -234,8 +246,8 @@ std::wstring StatusLine(const Testbed& bed) {
         line += L"  |  missing:";
         for (const auto part : missing) line += L" " + std::wstring(part);
     }
-    line += bed.composer.LiveConversion() ? L"  |  live conversion on (F12)" : L"  |  live conversion off (F12)";
-    line += bed.composer.MixedTyping() ? L"  |  Japanese (F2)" : L"  |  Mix (F2)";
+    line += bed.Composer().LiveConversion() ? L"  |  live conversion on (F12)" : L"  |  live conversion off (F12)";
+    line += bed.mixed ? L"  |  Japanese (F2)" : L"  |  Mix (F2)";
     line += L"  |  English (F11)  |  Ctrl+L clears";
     return line;
 }
@@ -248,7 +260,7 @@ std::vector<Cell> Layout(const Testbed& bed, HDC dc, int top, int width, std::si
     if (bed.english) {
         for (const wchar_t ch : bed.en.composition) chars.push_back({ch, Style::Input});
     } else {
-        for (const auto& segment : bed.composer.Segments()) {
+        for (const auto& segment : bed.Composer().Segments()) {
             const Style style = segment.settled && bed.settings.mix.settledMarker ? Style::Settled
                                 : segment.settled    ? Style::Held
                                 : !segment.converted ? Style::Input
@@ -257,8 +269,8 @@ std::vector<Cell> Layout(const Testbed& bed, HDC dc, int top, int width, std::si
             for (const wchar_t ch : segment.text) chars.push_back({ch, style});
         }
     }
-    const std::size_t caretUnit = !bed.english && bed.composer.IsComposing()
-                                      ? compositionStart + bed.composer.CaretOffset()
+    const std::size_t caretUnit = !bed.english && bed.Composer().IsComposing()
+                                      ? compositionStart + bed.Composer().CaretOffset()
                                       : chars.size();
     // Units drawn together: surrogate pairs, variation selectors, joined
     // emoji and skin tones.
@@ -337,7 +349,7 @@ void Paint(Testbed& bed, HDC target) {
     const COLORREF ink = g_darkPage ? RGB(220, 220, 220) : RGB(40, 40, 40);
     const COLORREF underline = !bed.settings.modeUnderlineColors ? ink
                           : bed.english                     ? RGB(0, 103, 248)
-                          : bed.composer.MixedTyping()      ? RGB(245, 150, 25)
+                          : bed.mixed      ? RGB(245, 150, 25)
                                                             : ink;
     HPEN thin = CreatePen(PS_SOLID, Scale(bed, 1), underline);
     // Mix's sentence held until Enter, without the marker: light grey.
@@ -429,7 +441,7 @@ tekito::tsf::CandidateDetail MeaningFor(const Testbed& bed, const std::wstring& 
 // The candidate window, as the text service shows it (ShowJapaneseCandidates).
 void ShowCandidates(Testbed& bed) {
     using Kind = ja::CandidateList::Kind;
-    const auto list = ja::CandidateListFor(bed.composer, tekito::userdata::JapanesePageSize(bed.settings));
+    const auto list = ja::CandidateListFor(bed.Composer(), tekito::userdata::JapanesePageSize(bed.settings));
     if (list.kind == Kind::None || !bed.settings.candidateWindowEnabled) {
         bed.candidates.Hide();
         return;
@@ -492,20 +504,20 @@ void Refresh(Testbed& bed) {
 void Apply(Testbed& bed, const ja::KeyCommand& command) {
     if (command.action == ja::KeyCommand::Action::Reconvert) {
         // No selection here: Henkan takes back the text just committed.
-        const auto* last = bed.composer.LastCommit();
+        const auto* last = bed.Composer().LastCommit();
         if (!last || !bed.text.ends_with(*last)) return;
         const std::wstring text = *last;
-        if (bed.composer.Reconvert(text)) bed.text.erase(bed.text.size() - text.size());
+        if (bed.Composer().Reconvert(text)) bed.text.erase(bed.text.size() - text.size());
         return;
     }
-    const auto outcome = ja::ApplyKey(bed.composer, command);
+    const auto outcome = ja::ApplyKey(bed.Composer(), command);
     if (outcome.uncommitted && bed.text.ends_with(*outcome.uncommitted)) {
         bed.text.erase(bed.text.size() - outcome.uncommitted->size());
     }
     if (outcome.committed) {
         // Mix: Japanese after English takes back the space after it, unless
         // Settings spaces English from Japanese.
-        const bool takeSpace = bed.composer.TakeSpaceBefore();
+        const bool takeSpace = bed.Composer().TakeSpaceBefore();
         if (bed.settings.japanese.englishSpacing && !outcome.committed->empty()) {
             bed.text += ja::JapaneseComposer::SpacedEnglish(bed.text, *outcome.committed);
         } else {
@@ -523,19 +535,19 @@ bool PlainKey(Testbed& bed, WPARAM key) {
     if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
         if (key != 'L') return false;
         bed.text.clear();
-        bed.composer.Clear();
-        bed.composer.ForgetContext();
+        bed.Composer().Clear();
+        bed.Composer().ForgetContext();
         return true;
     }
     switch (key) {
     case VK_RETURN:
         bed.text += L'\n';
         // A new line starts a new sentence.
-        bed.composer.ForgetContext();
+        bed.Composer().ForgetContext();
         return true;
     case VK_BACK:
         if (!bed.text.empty()) bed.text.pop_back();
-        bed.composer.ForgetContext();
+        bed.Composer().ForgetContext();
         return true;
     case VK_SPACE:
         bed.text += L' ';
@@ -1013,11 +1025,11 @@ void SwitchMode(Testbed& bed) {
     if (bed.english) {
         FinishWord(bed);
     } else {
-        const auto committed = bed.composer.Commit();
-        if (bed.composer.TakeSpaceBefore() && !committed.empty() && bed.text.ends_with(L' ')) bed.text.pop_back();
+        const auto committed = bed.Composer().Commit();
+        if (bed.Composer().TakeSpaceBefore() && !committed.empty() && bed.text.ends_with(L' ')) bed.text.pop_back();
         bed.text += committed;
-        bed.composer.ForgetCommit();
-        bed.composer.ForgetContext();
+        bed.Composer().ForgetCommit();
+        bed.Composer().ForgetContext();
     }
     bed.candidates.Hide();
     bed.english = !bed.english;
@@ -1033,23 +1045,23 @@ bool OnKey(Testbed& bed, WPARAM key) {
     }
     if (bed.english) return OnEnglishKey(bed, key);
     if (key == VK_F12) {
-        bed.composer.SetLiveConversion(!bed.composer.LiveConversion());
+        bed.Composer().SetLiveConversion(!bed.Composer().LiveConversion());
         Refresh(bed);
         return true;
     }
-    if (key == VK_F2 && !bed.composer.IsComposing()) {
-        if (!bed.composer.MixedTyping()) (void)EnsureEngine(bed);
-        ja::AttachMixedTyping(bed.composer, !bed.composer.MixedTyping());
+    if (key == VK_F2 && !bed.Composer().IsComposing()) {
+        if (!bed.mixed) (void)EnsureEngine(bed);
+        bed.mixed = !bed.mixed;
         Refresh(bed);
         return true;
     }
-    const bool mixed = bed.composer.MixedTyping();
+    const bool mixed = bed.mixed;
     const auto command = ja::TranslateKey(
-        bed.composer, tekito::tsf::JapaneseKeyPressFor(key, tekito::userdata::ModeOptions(bed.settings, mixed).ignoreCapsLock),
+        bed.Composer(), tekito::tsf::JapaneseKeyPressFor(key, tekito::userdata::ModeOptions(bed.settings, mixed).ignoreCapsLock),
         tekito::userdata::JapaneseKeyOptions(bed.settings, mixed));
     bool used = true;
     if (!command) {
-        bed.composer.ForgetCommit();
+        bed.Composer().ForgetCommit();
         used = PlainKey(bed, key);
     } else {
         Apply(bed, *command);
@@ -1261,7 +1273,7 @@ int RunScript(Testbed& bed, const std::filesystem::path& script, const std::file
         } else if (command == L"mode") {
             bed.english = rest == L"english";
             if (bed.english || rest == L"mixed") (void)EnsureEngine(bed);
-            ja::AttachMixedTyping(bed.composer, rest == L"mixed");
+            bed.mixed = rest == L"mixed";
             Refresh(bed);
         } else if (command == L"live" || command == L"set") {
             // set <setting> on|off; "live on" is "set live on".
@@ -1302,7 +1314,8 @@ int RunScript(Testbed& bed, const std::filesystem::path& script, const std::file
             }
             if (std::find(settings.begin(), settings.end(), nullptr) != settings.end()) return 3;
             for (const auto* setting : settings) setting->set(bed.settings, on ? 1 : 0);
-            tekito::userdata::ApplyJapaneseSettings(bed.composer, bed.settings, &bed.learning, bed.composer.MixedTyping());
+            tekito::userdata::ApplyJapaneseSettings(bed.japanese, bed.settings, &bed.learning);
+            tekito::userdata::ApplyMixSettings(bed.mix, bed.settings, &bed.learning);
         } else if (command == L"speed") {
             speed = std::max(1, _wtoi(rest.c_str()));
         } else if (command == L"hold") {
@@ -1356,7 +1369,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) 
     if (options.find(L"--english") != std::wstring_view::npos) bed->english = EnsureEngine(*bed);
     if (options.find(L"--mixed") != std::wstring_view::npos) {
         (void)EnsureEngine(*bed);
-        ja::AttachMixedTyping(bed->composer, true);
+        bed->mixed = true;
     }
 
     WNDCLASSEXW windowClass{sizeof(windowClass)};

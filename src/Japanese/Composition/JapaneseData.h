@@ -9,6 +9,7 @@
 namespace tekito::japanese {
 
 class AiJudge;
+class ChunkJudge;
 enum class AiModel : int;
 enum class AiDevice : int;
 class JapaneseComposer;
@@ -52,9 +53,13 @@ void ReloadUserRomaji();
 // AiModel::None or while its pack is not installed.
 [[nodiscard]] const AiJudge* ProcessAiJudge(AiModel model, AiDevice device, std::uint32_t gpu = 0);
 
-// Mixed typing (JapaneseComposer::SetMixedTyping) on or off for `composer`;
-// stays off when the English word scores are missing.
-void AttachMixedTyping(JapaneseComposer& composer, bool on);
+// What Mix judges each chunk with (null when the English word scores are
+// missing), and the part of speech Japanese after English reads on from.
+struct MixData {
+    const ChunkJudge* chunks{nullptr};
+    std::uint16_t nounContext{0};
+};
+[[nodiscard]] MixData ProcessMixData();
 
 // Gives `composer` the converter, slip correction and the loanwords, as far
 // as they are installed (set its table first: SetTable clears it).

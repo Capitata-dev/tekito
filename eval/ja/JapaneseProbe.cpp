@@ -17,6 +17,7 @@
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Composition/JapaneseData.h"
 #include "Japanese/Composition/JapaneseKeys.h"
+#include "Modes/Mix/MixComposer.h"
 #include "Japanese/Learning/JapaneseLearning.h"
 #include "Japanese/Text/KanaText.h"
 #include "Japanese/Conversion/LanguageModel.h"
@@ -152,14 +153,18 @@ int main(int argc, char** argv) {
         return 0;
     }
     const std::size_t rows = argc > 2 && std::isdigit(static_cast<unsigned char>(argv[2][0])) ? std::stoul(argv[2]) : 27;
-    tekito::japanese::JapaneseComposer composer(tekito::japanese::ProcessRomajiTable());
-    tekito::japanese::AttachJapaneseData(composer);
+    // Japanese mode's composer and Mix's, as the text service has them.
+    tekito::japanese::JapaneseComposer japaneseComposer(tekito::japanese::ProcessRomajiTable());
+    tekito::mix::MixComposer mixComposer(tekito::japanese::ProcessRomajiTable());
+    tekito::japanese::AttachJapaneseData(japaneseComposer);
+    tekito::japanese::AttachJapaneseData(mixComposer);
+    tekito::mix::AttachMixData(mixComposer);
     // "lattice" as the second argument: each line is a reading in kana,
     // printed with the converter's likeliest path, each word's cost and the
     // join into it (connection, pairs, compounds), and beside each the other
     // words over the same span with their joins from the word before.
     if (argc > 2 && std::string(argv[2]) == "lattice") {
-        const auto* converter = composer.Converter();
+        const auto* converter = japaneseComposer.Converter();
         if (!converter) return 3;
         std::ifstream lines(argv[1], std::ios::binary);
         for (std::string line; std::getline(lines, line);) {
@@ -236,8 +241,10 @@ int main(int argc, char** argv) {
         }
     }
     // Mix with its own ways of writing, as the text service sets it.
-    tekito::userdata::ApplyJapaneseSettings(composer, settings, nullptr, mix);
-    tekito::japanese::AttachMixedTyping(composer, mix);
+    tekito::userdata::ApplyJapaneseSettings(japaneseComposer, settings, nullptr);
+    tekito::userdata::ApplyMixSettings(mixComposer, settings, nullptr);
+    tekito::japanese::JapaneseComposer& composer =
+        mix ? static_cast<tekito::japanese::JapaneseComposer&>(mixComposer) : japaneseComposer;
     // English Auto's spelling for Mix's English, as the text service gives it.
     std::unique_ptr<tekito::IConversionEngine> englishEngine;
     std::unique_ptr<tekito::EnglishSpelling> englishSpelling;
@@ -246,7 +253,7 @@ int main(int argc, char** argv) {
         englishEngine = tekito::CreateDefaultConversionEngine();
         if (englishEngine) {
             englishSpelling = std::make_unique<tekito::EnglishSpelling>(*englishEngine);
-            composer.SetEnglishSpelling(englishSpelling.get());
+            mixComposer.SetEnglishSpelling(englishSpelling.get());
         }
     }
     // "keys": each line is keys pressed, through the text service's key

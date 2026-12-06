@@ -3,6 +3,7 @@
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Conversion/JapaneseConverter.h"
 #include "Japanese/Composition/JapaneseKeys.h"
+#include "Modes/Mix/MixComposer.h"
 #include "Japanese/Dictionary/JapaneseDictionary.h"
 #include "Japanese/Learning/JapaneseLearning.h"
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
@@ -48,6 +49,7 @@
 namespace {
 
 using tekito::japanese::JapaneseComposer;
+using tekito::mix::MixComposer;
 using tekito::japanese::KanaForm;
 using tekito::japanese::PunctuationStyle;
 using tekito::japanese::RomajiTable;
@@ -1374,9 +1376,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     Require(!judge.Split(L"pushin"), "two keys after it that are no particle are not Japanese");
     {
         // Mix live conversion shows English run into Japanese as Space splits it.
-        JapaneseComposer live(&table);
+        MixComposer live(&table);
         live.SetConverter(&converter);
-        live.SetMixedTyping(&judge);
+        live.SetChunkJudge(&judge);
         live.SetMixLiveConversion(true);
         Type(live, L"pushsimasita");
         std::wstring shown;
@@ -1396,9 +1398,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         // will split it, with the Japanese as kana, not all of it as letters;
         // each run between punctuation on its own, and an English word still
         // being typed at the end as typed.
-        JapaneseComposer typing(&table);
+        MixComposer typing(&table);
         typing.SetConverter(&converter);
-        typing.SetMixedTyping(&judge);
+        typing.SetChunkJudge(&judge);
         const auto shown = [&] {
             std::wstring text;
             for (const auto& segment : typing.Segments()) text += segment.text;
@@ -1431,10 +1433,10 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         Require(!brackets.BracketPair(L'a'), "a letter opens no bracket");
         // While typing, the pair goes into the text: nothing is committed.
         for (const int way : {0, 1, 2}) {
-            JapaneseComposer typing(&table);
+            MixComposer typing(&table);
             typing.SetConverter(&converter);
             typing.SetLiveConversion(way == 1);
-            if (way == 2) typing.SetMixedTyping(&judge);
+            if (way == 2) typing.SetChunkJudge(&judge);
             Type(typing, L"kaigi");
             Require(typing.InsertBracketPair(L'['), "the pair goes in while typing");
             Type(typing, L"naiyou");
@@ -1443,9 +1445,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         }
     }
 
-    JapaneseComposer composer(&table);
+    MixComposer composer(&table);
     composer.SetConverter(&converter);
-    composer.SetMixedTyping(&judge);
+    composer.SetChunkJudge(&judge);
     Type(composer, L"push");
     composer.Convert();
     RequireText(composer.Commit(), L"Push", "English that starts a sentence gets a capital, and no space after");
@@ -1518,9 +1520,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
             }
             mutable std::vector<std::wstring> asked;
         } picker;
-        JapaneseComposer mixed(&table);
+        MixComposer mixed(&table);
         mixed.SetConverter(&converter);
-        mixed.SetMixedTyping(&judge);
+        mixed.SetChunkJudge(&judge);
         mixed.SetRecentText(L"前の文。");
         mixed.SetAiJudge(&picker, false);
         mixed.SetMixAi(true, 2.0);
@@ -1645,9 +1647,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         } both;
         const tekito::japanese::ChunkJudge bothJudge(table, converter, nullptr, both, nullptr);
         tekito::japanese::JapaneseLearningStore learning;
-        JapaneseComposer learner(&table);
+        MixComposer learner(&table);
         learner.SetConverter(&converter);
-        learner.SetMixedTyping(&bothJudge);
+        learner.SetChunkJudge(&bothJudge);
         learner.SetLearning(&learning);
         const auto typed = [&] {
             learner.ForgetContext();
@@ -1687,7 +1689,7 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         Require(typed().find(L"kikai") == std::wstring::npos, "and Japanese again once Japanese is picked over it");
         learner.Clear();
     }
-    composer.SetMixedTyping(nullptr);
+    composer.SetChunkJudge(nullptr);
     Type(composer, L"push");
     composer.Convert();
     Require(composer.Preedit() != L"push", "without mixed typing the keys are romaji");
@@ -1843,7 +1845,7 @@ void TestPrediction(const RomajiTable& table, const MiniPack& pack) {
             "words that start with ありが are predicted");
 
     tekito::japanese::JapaneseLearningStore learning;
-    JapaneseComposer composer(&table);
+    MixComposer composer(&table);
     composer.SetConverter(&converter);
     composer.SetLearning(&learning);
     Type(composer, L"a");
@@ -1891,7 +1893,7 @@ void TestPrediction(const RomajiTable& table, const MiniPack& pack) {
         double Score(std::wstring_view) const noexcept override { return 0.0; }
     } noWords;
     const tekito::japanese::ChunkJudge judge(table, converter, nullptr, noWords, nullptr);
-    composer.SetMixedTyping(&judge, 0);
+    composer.SetChunkJudge(&judge, 0);
     Type(composer, L"ariga");
     composer.NextPrediction();
     const auto picked = composer.Predictions()[*composer.ChosenPrediction()].text;
@@ -1903,7 +1905,7 @@ void TestPrediction(const RomajiTable& table, const MiniPack& pack) {
     const auto second = composer.Predictions()[*composer.ChosenPrediction()].text;
     const auto sentence = composer.Commit();
     Require(sentence.ends_with(second), "after another chunk too");
-    composer.SetMixedTyping(nullptr, 0);
+    composer.SetChunkJudge(nullptr, 0);
 }
 
 void TestUserWords(const RomajiTable& table, const MiniPack& pack) {
@@ -3149,10 +3151,10 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
     Require(!sake.english && sake.either, "sake reads both ways and is taken as Japanese");
     const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);
     {
-        JapaneseComposer composer(&table);
+        MixComposer composer(&table);
         composer.SetConverter(&converter);
         composer.SetKeyConverter(&keys);
-        composer.SetMixedTyping(&judge);
+        composer.SetChunkJudge(&judge);
         Type(composer, L"sake");
         composer.Convert();
         composer.ShowCandidates();

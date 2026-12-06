@@ -5,7 +5,7 @@ namespace tekito {
 // Direct types the keys as pressed; Convert is English Auto. Japanese
 // exists only in the ja-JP profile, which switches among all of them.
 // Mixed is Japanese typed with English words in it, a chunk before each
-// Space (JapaneseComposer::SetMixedTyping), when Settings turns it on.
+// Space (mix::MixComposer), when Settings turns it on.
 enum class InputMode {
     Direct,
     Convert,

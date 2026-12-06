@@ -45,6 +45,7 @@
 #include "Japanese/Dictionary/UnusualReadings.h"
 #include "Japanese/Composition/JapaneseData.h"
 #include "Japanese/Composition/JapaneseComposer.h"
+#include "Modes/Mix/MixComposer.h"
 #include "Japanese/Conversion/JapaneseConverter.h"
 #include "Japanese/Dictionary/JapaneseDictionary.h"
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
@@ -544,7 +545,7 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
     // (UserSettings's defaults: digit and letter widths, number style,
     // special conversions), learning and the AI aside.
     if (const char* product = std::getenv("TEKITO_EVAL_PRODUCT"); product && *product == '1') {
-        tekito::userdata::ApplyJapaneseSettings(composer, tekito::userdata::UserSettings{}, nullptr, false);
+        tekito::userdata::ApplyJapaneseSettings(composer, tekito::userdata::UserSettings{}, nullptr);
         UndoProductSettings(composer);
     }
     composer.SetNotationLevel(NotationLevel());
@@ -1045,13 +1046,19 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
         return 1;
     }
     const tekito::japanese::KeyConverter keyConverter(dictionary, matrix, converter, *table, costs);
-    tekito::japanese::JapaneseComposer composer(table.get());
+    // Mix's composer; with --japanese-mode it has no chunk judge and
+    // composes as Japanese mode does.
+    tekito::mix::MixComposer composer(table.get());
     composer.SetConverter(&converter);
     // TEKITO_EVAL_PRODUCT=1: the settings the input method starts with
     // (UserSettings's defaults: digit and letter widths, number style,
     // special conversions), learning and the AI aside.
     if (const char* product = std::getenv("TEKITO_EVAL_PRODUCT"); product && *product == '1') {
-        tekito::userdata::ApplyJapaneseSettings(composer, tekito::userdata::UserSettings{}, nullptr, !options.japaneseMode);
+        if (options.japaneseMode) {
+            tekito::userdata::ApplyJapaneseSettings(composer, tekito::userdata::UserSettings{}, nullptr);
+        } else {
+            tekito::userdata::ApplyMixSettings(composer, tekito::userdata::UserSettings{}, nullptr);
+        }
         UndoProductSettings(composer);
     }
     composer.SetNotationLevel(NotationLevel());
@@ -1136,7 +1143,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     }
     const auto parts = tekito::japanese::UserPartsOfSpeech::Load(options.pack / "pos.tsv");
     const auto noun = parts.For(tekito::japanese::UserWordKind::ProperNoun);
-    if (!options.japaneseMode) composer.SetMixedTyping(&judge, noun ? noun->right : 0);
+    if (!options.japaneseMode) composer.SetChunkJudge(&judge, noun ? noun->right : 0);
     if (options.runTogether) composer.SetRunTogether(&judge);
     // TEKITO_EVAL_SPECIAL=1: dates, symbols and emoji by their readings, as
     // the text service offers them (the special-conversions pack beside the

@@ -97,7 +97,8 @@ void TextService::UpdateActiveProfile() {
     }
     japaneseProfile_ = japanese;
     if (japanese) {
-        AttachJapanese(japanese_);
+        ForEachComposer([](auto& composer) { AttachJapanese(composer); });
+        mix::AttachMixData(mix_);
         RefreshJapaneseUserWords();
     }
 }
@@ -105,13 +106,15 @@ void TextService::UpdateActiveProfile() {
 void TextService::RefreshJapaneseUserWords() {
     const auto* parts = japanese::ProcessUserParts();
     if (!parts) {
-        japanese_.SetUserDictionary(nullptr);
+        ForEachComposer([](auto& composer) { composer.SetUserDictionary(nullptr); });
         return;
     }
     japaneseUserDictionary_.Set(japaneseUserWords_, *parts);
     postalCodes_ = japanese::ProcessPostalCodes();
-    japanese_.SetPostalCodes(postalCodes_.get());
-    japanese_.SetUserDictionary(japaneseUserDictionary_.Empty() ? nullptr : &japaneseUserDictionary_);
+    ForEachComposer([&](auto& composer) {
+        composer.SetPostalCodes(postalCodes_.get());
+        composer.SetUserDictionary(japaneseUserDictionary_.Empty() ? nullptr : &japaneseUserDictionary_);
+    });
 }
 
 void TextService::HideJapaneseWord(const std::wstring& reading, const std::wstring& surface) {
@@ -129,11 +132,12 @@ void TextService::HideJapaneseWord(const std::wstring& reading, const std::wstri
 void TextService::SetJapaneseProfile(bool japanese) {
     if (japanese == japaneseProfile_) return;
     Trace(japanese ? L"Profile Japanese" : L"Profile English");
-    if (japanese_.IsComposing() || state_.IsActive()) FinishCompositionLater();
+    if (Composer().IsComposing() || state_.IsActive()) FinishCompositionLater();
     japaneseProfile_ = japanese;
     activationSettling_ = japanese;
     if (japanese) {
-        AttachJapanese(japanese_);
+        ForEachComposer([](auto& composer) { AttachJapanese(composer); });
+        mix::AttachMixData(mix_);
         RefreshJapaneseUserWords();
     }
     SetInputMode(SharedMode());
@@ -158,7 +162,7 @@ void TextService::SyncModeCompartments() {
         LONG conversion = TF_CONVERSIONMODE_ALPHANUMERIC;
         if (TypesJapanese(mode_)) {
             conversion = TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_FULLSHAPE | TF_CONVERSIONMODE_ROMAN;
-            if (japanese_.InputForm() == japanese::KanaForm::Katakana) {
+            if (Composer().InputForm() == japanese::KanaForm::Katakana) {
                 conversion |= TF_CONVERSIONMODE_KATAKANA;
             }
         }
@@ -209,9 +213,9 @@ HRESULT TextService::OnChange(REFGUID compartment) {
         }
         if ((conversion & TF_CONVERSIONMODE_NATIVE) != 0) {
             target = TypesJapanese(mode_) ? mode_ : InputMode::Japanese;
-            japanese_.SetInputForm((conversion & TF_CONVERSIONMODE_KATAKANA) != 0
-                                       ? japanese::KanaForm::Katakana
-                                       : japanese::KanaForm::Hiragana);
+            const auto form = (conversion & TF_CONVERSIONMODE_KATAKANA) != 0 ? japanese::KanaForm::Katakana
+                                                                              : japanese::KanaForm::Hiragana;
+            ForEachComposer([&](auto& composer) { composer.SetInputForm(form); });
         } else {
             target = InputMode::Convert;
         }
@@ -248,11 +252,11 @@ bool TextService::TranslateModeKey(WPARAM wParam, ModeKey& key) const {
     switch (wParam) {
     case VK_CONVERT:
         // In a composition Henkan converts; in Japanese it has nothing to do.
-        if (japanese_.IsComposing() || TypesJapanese(mode_)) return false;
+        if (Composer().IsComposing() || TypesJapanese(mode_)) return false;
         key.mode = InputMode::Japanese;
         return true;
     case VK_NONCONVERT:
-        if (japanese_.IsComposing()) return false;
+        if (Composer().IsComposing()) return false;
         // To English; pressed again in English, between Auto and Direct.
         key.mode = TypesJapanese(mode_) ? english
                    : mode_ == InputMode::Convert ? InputMode::Direct
@@ -384,13 +388,13 @@ void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
 void TextService::ApplyModeKey(ITfContext* context, const ModeKey& key) {
     if (key.ignored) return;
     // What is being typed is committed as it stands before the switch.
-    if (context && (japanese_.IsComposing() || state_.IsActive())) {
+    if (context && (Composer().IsComposing() || state_.IsActive())) {
         KeyInput commit{};
-        commit.type = japanese_.IsComposing() ? KeyInput::Type::JapaneseCommit
+        commit.type = Composer().IsComposing() ? KeyInput::Type::JapaneseCommit
                                               : KeyInput::Type::EndComposition;
         [[maybe_unused]] const auto ignored = RequestKeyEditSession(context, commit);
     }
-    if (key.setsInputForm) japanese_.SetInputForm(key.inputForm);
+    if (key.setsInputForm) ForEachComposer([&](auto& composer) { composer.SetInputForm(key.inputForm); });
     if (key.mode != mode_) {
         ChangeInputMode(key.mode);
     } else {
@@ -422,7 +426,7 @@ bool TextService::TranslateEnglishSegmentKey(WPARAM wParam, KeyInput& input) {
     }
     if (!englishSegment_) {
         // Shift+letter with nothing typed starts an English word.
-        if (japanese_.IsComposing() || !KeyDown(VK_SHIFT)) return false;
+        if (Composer().IsComposing() || !KeyDown(VK_SHIFT)) return false;
         const wchar_t ch = TypedCharacter(wParam);
         if (!(ch >= L'A' && ch <= L'Z')) return false;
         if (!TranslateEnglishKey(wParam, input)) return false;
@@ -480,21 +484,21 @@ bool TextService::TranslateJapaneseKey(WPARAM wParam, KeyInput& input) {
     // With the candidate list open its digits still choose.
     const bool keypad = (wParam >= VK_NUMPAD0 && wParam <= VK_DIVIDE) && wParam != VK_SEPARATOR;
     const auto& modeOptions = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed);
-    if (modeOptions.numpadDirect && keypad && !HasCommandModifier() && !japanese_.IsCandidateListOpen()) {
-        if (!japanese_.IsComposing()) return false;
+    if (modeOptions.numpadDirect && keypad && !HasCommandModifier() && !Composer().IsCandidateListOpen()) {
+        if (!Composer().IsComposing()) return false;
         input.type = KeyInput::Type::EndComposition;
         return true;
     }
     japanese::KeyOptions options = userdata::JapaneseKeyOptions(userSettings_, mode_ == InputMode::Mixed);
     options.pageSize = japanesePage_;
     const auto command = japanese::TranslateKey(
-        japanese_,
+        Composer(),
         JapaneseKeyPressFor(wParam, modeOptions.ignoreCapsLock,
                             userSettings_.japanese.kanaInput && mode_ == InputMode::Japanese),
         options);
     if (!command) {
         // Any other key ends the chance to take the last commit back.
-        if (!IsModifierKey(wParam)) japanese_.ForgetCommit();
+        if (!IsModifierKey(wParam)) ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
         return false;
     }
     // A key that only ends the text goes on to the application (LetsKeyThrough).
@@ -539,12 +543,12 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
     // typing, both go into the text and nothing is committed; after a
     // conversion, typing on commits it as any key does.
     if (command.action == Action::Insert && userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).bracketPairs) {
-        if (const auto pair = japanese_.BracketPair(command.character)) {
-            if (japanese_.IsComposing() && !japanese_.CommitsBeforeTyping()) {
-                (void)japanese_.InsertBracketPair(command.character);
+        if (const auto pair = Composer().BracketPair(command.character)) {
+            if (Composer().IsComposing() && !Composer().CommitsBeforeTyping()) {
+                (void)Composer().InsertBracketPair(command.character);
                 return ShowJapanesePreedit(context, editCookie);
             }
-            if (japanese_.IsComposing()) {
+            if (Composer().IsComposing()) {
                 const HRESULT hr = CommitJapanese(context, editCookie);
                 if (FAILED(hr)) return hr;
             }
@@ -555,29 +559,29 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
     if (command.action == Action::Insert) {
         // After a conversion, typing on commits it and starts anew (live
         // conversion types on).
-        if (japanese_.CommitsBeforeTyping()) {
+        if (Composer().CommitsBeforeTyping()) {
             const HRESULT hr = CommitJapanese(context, editCookie);
             if (FAILED(hr)) return hr;
         }
-        if (!japanese_.IsComposing()) CheckJapaneseContext(context, editCookie);
+        if (!Composer().IsComposing()) CheckJapaneseContext(context, editCookie);
         const HRESULT hr = EnsureComposition(context, editCookie);
         if (FAILED(hr)) return hr;
     }
     if (TraceEnabled()) {
         wchar_t line[96]{};
         swprintf_s(line, L"Japanese key action=%d delta=%d converted=%d", static_cast<int>(command.action), command.delta,
-                   japanese_.IsConverted() ? 1 : 0);
+                   Composer().IsConverted() ? 1 : 0);
         Trace(line);
     }
-    const std::wstring readingBefore = japanese_.ReportReading();
-    const auto outcome = japanese::ApplyKey(japanese_, command);
+    const std::wstring readingBefore = Composer().ReportReading();
+    const auto outcome = japanese::ApplyKey(Composer(), command);
     if (outcome.hidden) HideJapaneseWord(outcome.hidden->first, outcome.hidden->second);
     if (!outcome.outside.empty()) return InsertAtSelection(context, editCookie, outcome.outside);
     if (outcome.committed) {
         // A prediction chosen with a click.
         candidateWindow_.Hide();
         // Shift+Enter: the rest stays to convert, in a composition of its own.
-        const bool rest = japanese_.IsComposing();
+        const bool rest = Composer().IsComposing();
         if (!rest) NoteConversion(readingBefore, *outcome.committed);
         const HRESULT hr = WriteJapaneseCommit(context, editCookie, *outcome.committed);
         if (FAILED(hr) || !rest) return hr;
@@ -600,7 +604,7 @@ thread_local TextService* redisplayOwner = nullptr;
 }  // namespace
 
 void TextService::ScheduleJapaneseRedisplay() {
-    const auto next = japanese_.IsComposing() ? japanese_.NextDisplayChange() : std::nullopt;
+    const auto next = Composer().IsComposing() ? Composer().NextDisplayChange() : std::nullopt;
     if (!next) {
         StopJapaneseRedisplay();
         return;
@@ -669,7 +673,7 @@ void CALLBACK TextService::OnAiAnswerTimer(HWND, UINT, UINT_PTR id, DWORD) {
         KillTimer(nullptr, id);
         return;
     }
-    if (!self->japanese_.AiAnswerCame()) return;
+    if (!self->Composer().AiAnswerCame()) return;
     self->StopWatchingAiAnswer();
     if (!self->compositionContext_) return;
     KeyInput input{};
@@ -689,7 +693,7 @@ void CALLBACK TextService::OnJapaneseRefineTimer(HWND, UINT, UINT_PTR id, DWORD)
         return;
     }
     self->CancelJapaneseRefine();
-    if (!self->compositionContext_ || !self->japanese_.RefinesOnPause()) return;
+    if (!self->compositionContext_ || !self->Composer().RefinesOnPause()) return;
     KeyInput input{};
     input.type = KeyInput::Type::JapaneseRefine;
     auto* session = new (std::nothrow) KeyEditSession(self, self->compositionContext_, input);
@@ -701,7 +705,7 @@ void CALLBACK TextService::OnJapaneseRefineTimer(HWND, UINT, UINT_PTR id, DWORD)
 }
 
 HRESULT TextService::ShowJapanesePreedit(ITfContext* context, TfEditCookie editCookie) {
-    if (!japanese_.IsComposing()) {
+    if (!Composer().IsComposing()) {
         candidateWindow_.Hide();
         if (composition_) {
             // The underline off while it still has text to come off: once
@@ -726,7 +730,7 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
     ComPtr<ITfRange> range;
     HRESULT hr = composition_->GetRange(range.Put());
     if (FAILED(hr)) return hr;
-    const auto segments = japanese_.Segments();
+    const auto segments = Composer().Segments();
     std::wstring text;
     for (const auto& segment : segments) text += segment.text;
     hr = range->SetText(editCookie, 0, text.c_str(), static_cast<LONG>(text.size()));
@@ -769,7 +773,7 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
     hr = range->Collapse(editCookie, TF_ANCHOR_START);
     if (FAILED(hr)) return hr;
     LONG moved = 0;
-    hr = range->ShiftStart(editCookie, static_cast<LONG>(japanese_.CaretOffset()), &moved, nullptr);
+    hr = range->ShiftStart(editCookie, static_cast<LONG>(Composer().CaretOffset()), &moved, nullptr);
     if (FAILED(hr)) return hr;
     hr = range->Collapse(editCookie, TF_ANCHOR_START);
     if (FAILED(hr)) return hr;
@@ -784,7 +788,7 @@ RECT TextService::JapaneseCandidateAnchor(ITfContext* context, TfEditCookie edit
     // Under the phrase being converted.
     LONG offset = 0;
     LONG length = 0;
-    for (const auto& segment : japanese_.Segments()) {
+    for (const auto& segment : Composer().Segments()) {
         if (segment.focused) {
             length = static_cast<LONG>(segment.text.size());
             break;
@@ -882,15 +886,15 @@ CandidateDetail TextService::SelectedEnglishMeaning() const {
 
 void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editCookie) {
     using Kind = japanese::CandidateList::Kind;
-    const auto list = japanese::CandidateListFor(japanese_, japanesePage_);
+    const auto list = japanese::CandidateListFor(Composer(), japanesePage_);
     if (TraceEnabled()) {
         wchar_t line[96]{};
-        swprintf_s(line, L"Japanese list converted=%d open=%d predictions=%zu", japanese_.IsConverted() ? 1 : 0,
-                   japanese_.IsCandidateListOpen() ? 1 : 0, japanese_.Predictions().size());
+        swprintf_s(line, L"Japanese list converted=%d open=%d predictions=%zu", Composer().IsConverted() ? 1 : 0,
+                   Composer().IsCandidateListOpen() ? 1 : 0, Composer().Predictions().size());
         Trace(line);
     }
     // The keys typed, small above the list, or alone (JapaneseOptions::showTypedKeys).
-    const std::wstring caption = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).showTypedKeys && japanese_.IsComposing() ? japanese_.TypedKeys() : std::wstring{};
+    const std::wstring caption = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).showTypedKeys && Composer().IsComposing() ? Composer().TypedKeys() : std::wstring{};
     if (!userSettings_.candidateWindowEnabled || (list.kind == Kind::None && caption.empty())) {
         candidateWindow_.Hide();
         return;
@@ -951,9 +955,9 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
 
 HRESULT TextService::CommitJapanese(ITfContext* context, TfEditCookie editCookie) {
     candidateWindow_.Hide();
-    if (!japanese_.IsComposing()) return EndComposition(editCookie);
-    std::wstring reading = japanese_.ReportReading();
-    std::wstring text = japanese_.Commit();
+    if (!Composer().IsComposing()) return EndComposition(editCookie);
+    std::wstring reading = Composer().ReportReading();
+    std::wstring text = Composer().Commit();
     NoteConversion(std::move(reading), text);
     return WriteJapaneseCommit(context, editCookie, text);
 }
@@ -962,7 +966,7 @@ HRESULT TextService::WriteJapaneseCommit(ITfContext* context, TfEditCookie editC
     std::wstring text = committed;
     // Mix: Japanese after English takes back the space typed after it,
     // unless Settings spaces English from Japanese.
-    const bool takeSpace = japanese_.TakeSpaceBefore();
+    const bool takeSpace = Composer().TakeSpaceBefore();
     if (userdata::SpacesEnglish(userSettings_, mode_ == InputMode::Mixed) && !text.empty()) {
         text = japanese::JapaneseComposer::SpacedEnglish(CommitContext(context, editCookie), text);
     } else if (takeSpace && !text.empty()) {
@@ -978,7 +982,7 @@ HRESULT TextService::WriteJapaneseCommit(ITfContext* context, TfEditCookie editC
     }
     // Committed between a bracket pair just put in: the caret past its
     // closing bracket. Not with the rest still to convert (Shift+Enter).
-    if (SUCCEEDED(hr) && !japanese_.IsComposing()) StepOutOfPair(context, editCookie);
+    if (SUCCEEDED(hr) && !Composer().IsComposing()) StepOutOfPair(context, editCookie);
     return hr;
 }
 
@@ -1013,13 +1017,16 @@ void TextService::StepOutOfPair(ITfContext* context, TfEditCookie editCookie) {
 void TextService::CheckJapaneseContext(ITfContext* context, TfEditCookie editCookie) {
     const std::wstring before = ReadSelectionContext(context, editCookie);
     // Mix: English there starts with a capital when a sentence starts.
-    japanese_.SetSentenceStart(japanese::JapaneseComposer::EndsSentence(before));
-    if (lastJapaneseCommit_.empty() || !before.ends_with(lastJapaneseCommit_)) {
-        japanese_.ForgetContext();
-    }
-    // The text before the caret, for conversion and the sentence check to
-    // read on from; kept in memory only, and not read in a private field.
-    if (!privateField_) japanese_.SetPrecedingText(before);
+    // Both modes' composers, so that either reads on from the document.
+    const bool forget = lastJapaneseCommit_.empty() || !before.ends_with(lastJapaneseCommit_);
+    ForEachComposer([&](auto& composer) {
+        composer.SetSentenceStart(japanese::JapaneseComposer::EndsSentence(before));
+        if (forget) composer.ForgetContext();
+        // The text before the caret, for conversion and the sentence check
+        // to read on from; kept in memory only, and not read in a private
+        // field.
+        if (!privateField_) composer.SetPrecedingText(before);
+    });
 }
 
 HRESULT TextService::ReconvertJapanese(ITfContext* context, TfEditCookie editCookie) {
@@ -1044,13 +1051,13 @@ HRESULT TextService::ReconvertJapanese(ITfContext* context, TfEditCookie editCoo
     constexpr std::size_t kLongest = 64;
     // An embedded object (a picture in Word) shows as U+FFFC: never replaced.
     if (text.size() > kLongest || text.find_first_of(L"\r\n\t\xFFFC") != std::wstring::npos) return S_OK;
-    if (!japanese_.Reconvert(text)) return S_OK;
-    japanese_.ForgetCommit();
+    if (!Composer().Reconvert(text)) return S_OK;
+    ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
     lastJapaneseCommit_.clear();
     const HRESULT hr = committed ? StartCompositionBefore(context, editCookie, text.size())
                                  : EnsureComposition(context, editCookie);
     if (FAILED(hr)) {
-        japanese_.Clear();
+        ForEachComposer([](auto& composer) { composer.Clear(); });
         return hr;
     }
     return ShowJapanesePreedit(context, editCookie);
@@ -1058,15 +1065,15 @@ HRESULT TextService::ReconvertJapanese(ITfContext* context, TfEditCookie editCoo
 
 HRESULT TextService::UndoJapaneseCommit(ITfContext* context, TfEditCookie editCookie) {
     // Only while the caret is still right after the text.
-    const auto* last = japanese_.LastCommit();
+    const auto* last = Composer().LastCommit();
     if (!last || !ReadSelectionContext(context, editCookie).ends_with(*last)) {
-        japanese_.ForgetCommit();
+        ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
         return S_OK;
     }
     const std::wstring text = *last;
     HRESULT hr = ReplaceTrailingWhitespaceAtSelection(context, editCookie, text.size(), std::wstring{});
     if (FAILED(hr)) return hr;
-    japanese_.UndoCommit();
+    Composer().UndoCommit();
     lastJapaneseCommit_.clear();
     hr = EnsureComposition(context, editCookie);
     if (FAILED(hr)) return hr;

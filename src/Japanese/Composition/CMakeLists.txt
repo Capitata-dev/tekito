@@ -4,8 +4,8 @@ tekito_module(tekito_japanese_composition
     SOURCES
         ComposerCandidates.cpp
         ComposerConversion.cpp
+        ComposerEnglish.cpp
         ComposerLive.cpp
-        ComposerMix.cpp
         ComposerPredictions.cpp
         ComposerSentenceCheck.cpp
         ComposerSlips.cpp

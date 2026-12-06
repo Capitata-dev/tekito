@@ -244,7 +244,7 @@ void JapaneseComposer::UpdateLive() {
 }
 
 bool JapaneseComposer::CheckBeforeSettling() {
-    if (!liveRefine_ || !reranker_ || !sentenceCheck_ || chunkJudge_ || reconverted_ || phrases_.empty()) return false;
+    if (!liveRefine_ || !reranker_ || !sentenceCheck_ || reconverted_ || phrases_.empty()) return false;
     const std::wstring reading = conversionReading_;
     // The check's choices, each its phrase's first: nothing was picked.
     auto kept = phrases_;
@@ -284,14 +284,6 @@ bool JapaneseComposer::CheckBeforeSettling() {
 bool JapaneseComposer::RefineLive() {
     if (!liveRefine_ || !pending_.empty()) return false;
     const std::wstring before = Preedit();
-    // Mix's live conversion: all of it converted again, as one, once
-    // phrases stayed while typing on (MixLiveText).
-    if (chunkJudge_ && mixLive_ && !IsConverted()) {
-        if (mixLivePhrases_.size() <= liveOpenPhrases_) return false;
-        mixLiveReading_.clear();
-        mixLivePhrases_.clear();
-        return Preedit() != before;
-    }
     return RebuildLive() && Preedit() != before;
 }
 

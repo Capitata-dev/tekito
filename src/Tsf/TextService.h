@@ -3,6 +3,7 @@
 #include "English/ConversionEngine.h"
 #include "English/EnglishSpelling.h"
 #include "Modes/Auto/InputStateMachine.h"
+#include "Modes/Mix/MixComposer.h"
 #include "English/UserLearning.h"
 #include "Tsf/CandidateListElement.h"
 #include "Tsf/CandidateWindow.h"
@@ -384,7 +385,22 @@ private:
     // The English composition is a symbol's spelling or a sum (SpecialEnd),
     // not a word: typing on keeps it as it is, and nothing is learned.
     bool symbolComposition_{false};
+    // Japanese mode's composer and Mix's, each with its own settings.
     japanese::JapaneseComposer japanese_;
+    mix::MixComposer mix_;
+    // The composer typing goes to: the one holding a composition (until it
+    // is committed, even when the mode changed meanwhile), else the mode's.
+    [[nodiscard]] japanese::JapaneseComposer& Composer() noexcept;
+    [[nodiscard]] const japanese::JapaneseComposer& Composer() const noexcept {
+        return const_cast<TextService*>(this)->Composer();
+    }
+    // For what follows the document or the user rather than the mode (the
+    // text before the caret, the user's words, the kana form).
+    template <typename F>
+    void ForEachComposer(F&& apply) {
+        apply(static_cast<japanese::JapaneseComposer&>(japanese_));
+        apply(static_cast<japanese::JapaneseComposer&>(mix_));
+    }
     UINT_PTR refineTimer_{0};
     UINT_PTR aiTimer_{0};
     // The key OnTestKeyDown finished the word for and let through (Enter in

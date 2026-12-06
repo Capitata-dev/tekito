@@ -19,6 +19,7 @@
 #include "English/EnglishSpelling.h"
 #include "Modes/Auto/InputStateMachine.h"
 #include "Japanese/Composition/JapaneseComposer.h"
+#include "Modes/Mix/MixComposer.h"
 #include "Japanese/Conversion/JapaneseConverter.h"
 #include "Japanese/Composition/JapaneseData.h"
 #include "Japanese/Dictionary/JapaneseDictionary.h"
@@ -336,21 +337,25 @@ int wmain(int argc, wchar_t** argv) {
         const auto root = DataRoot();
         // As the input method sets it up: the installed data, the default
         // settings, Mix's when it is Mix.
-        ja::JapaneseComposer composer(ja::ProcessRomajiTable());
-        ja::AttachJapaneseData(composer);
-        if (!composer.Converter()) return 1;
+        ja::JapaneseComposer japaneseComposer(ja::ProcessRomajiTable());
+        tekito::mix::MixComposer mixComposer(ja::ProcessRomajiTable());
+        ja::AttachJapaneseData(japaneseComposer);
+        ja::AttachJapaneseData(mixComposer);
+        tekito::mix::AttachMixData(mixComposer);
+        if (!japaneseComposer.Converter()) return 1;
         tekito::userdata::UserSettings settings;
         settings.japanese.liveConversion = live;
         settings.mix.liveConversion = mixLive;
-        tekito::userdata::ApplyJapaneseSettings(composer, settings, nullptr, mix);
-        ja::AttachMixedTyping(composer, mix);
+        tekito::userdata::ApplyJapaneseSettings(japaneseComposer, settings, nullptr);
+        tekito::userdata::ApplyMixSettings(mixComposer, settings, nullptr);
+        ja::JapaneseComposer& composer = mix ? static_cast<ja::JapaneseComposer&>(mixComposer) : japaneseComposer;
         // English Auto's spelling for Mix's English, as the text service gives it.
         tekito::UserDictionary englishWords;
         const auto englishEngine = tekito::CreateDefaultConversionEngine(englishWords);
         std::unique_ptr<tekito::EnglishSpelling> englishSpelling;
         if (englishEngine) {
             englishSpelling = std::make_unique<tekito::EnglishSpelling>(*englishEngine);
-            composer.SetEnglishSpelling(englishSpelling.get());
+            mixComposer.SetEnglishSpelling(englishSpelling.get());
         }
         ja::MeaningDictionary meanings;
         meanings.Open(root);

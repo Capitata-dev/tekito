@@ -267,7 +267,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         if (modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
     }
     const bool privateField = (userSettings_.noLearningInPrivate && privateField_) || secret;
-    japanese_.SetLearning(userSettings_.learningEnabled && !privateField ? &japaneseLearning_ : nullptr);
+    Composer().SetLearning(userSettings_.learningEnabled && !privateField ? &japaneseLearning_ : nullptr);
     // Secret mode uses nothing learned before either: no word typed earlier
     // shows among the English candidates while others can see the screen.
     userLearningProvider_.SetEnabled(userSettings_.learningEnabled && !secret);
@@ -279,7 +279,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
     if (input.type == KeyInput::Type::Reposition) {
         if (!composition_ || !candidateWindow_.IsShown()) return S_OK;
         // Japanese conversion candidates and predictions follow the text too.
-        if (japanese_.IsComposing()) {
+        if (Composer().IsComposing()) {
             ShowJapaneseCandidates(context, editCookie);
             return S_OK;
         }
@@ -301,34 +301,34 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         state_.SetInputMode(InputMode::Convert);
     }
     if (input.type == KeyInput::Type::JapaneseRefine) {
-        if (context != compositionContext_ || !composition_ || !japanese_.RefineLive()) return S_OK;
+        if (context != compositionContext_ || !composition_ || !Composer().RefineLive()) return S_OK;
         return ShowJapanesePreedit(context, editCookie);
     }
     if (input.type == KeyInput::Type::JapaneseRedisplay) {
-        if (context != compositionContext_ || !composition_ || !japanese_.IsComposing()) return S_OK;
+        if (context != compositionContext_ || !composition_ || !Composer().IsComposing()) return S_OK;
         return ShowJapanesePreedit(context, editCookie);
     }
     if (input.type == KeyInput::Type::JapaneseAiAnswer) {
-        if (context != compositionContext_ || !composition_ || !japanese_.TakeAiAnswer()) return S_OK;
+        if (context != compositionContext_ || !composition_ || !Composer().TakeAiAnswer()) return S_OK;
         return ShowJapanesePreedit(context, editCookie);
     }
     // Japanese typing, and committing it after the mode or focus changed.
     if ((TypesJapanese(mode_) && !englishSegment_) ||
-        input.type == KeyInput::Type::JapaneseCommit || japanese_.IsComposing()) {
+        input.type == KeyInput::Type::JapaneseCommit || Composer().IsComposing()) {
         if (input.type != KeyInput::Type::JapaneseCommit &&
             (ContextHasJapanesePassThroughInputScope(context, editCookie) || FocusIsClassicPasswordEdit() ||
              ProcessPassesThrough())) {
             const HRESULT hr = CommitJapanese(context, editCookie);
             return SUCCEEDED(hr) ? S_FALSE : hr;
         }
-        if (!japanese_.IsComposing()) {
-            japanese_.SetFieldForm(FieldKanaForm(context, editCookie));
+        if (!Composer().IsComposing()) {
+            Composer().SetFieldForm(FieldKanaForm(context, editCookie));
             // The AI model reads the text before the caret as what the
             // sentence follows (it does not change while typing): kept in
             // memory only, and not read in a private window.
-            if (japanese_.UsesAi() && !privateField_) {
+            if (Composer().UsesAi() && !privateField_) {
                 const std::wstring before = ReadSelectionContext(context, editCookie);
-                if (!before.empty()) japanese_.SetTextBefore(before);
+                if (!before.empty()) Composer().SetTextBefore(before);
             }
         }
         return HandleJapaneseKey(context, editCookie, input);

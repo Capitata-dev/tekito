@@ -313,13 +313,10 @@ void AttachJapaneseData(JapaneseComposer& composer) {
     }
 }
 
-void AttachMixedTyping(JapaneseComposer& composer, bool on) {
+MixData ProcessMixData() {
     const auto* data = ProcessJapaneseData();
-    if (on && data && data->chunks) {
-        composer.SetMixedTyping(data->chunks.get(), data->nounContext);
-    } else {
-        composer.SetMixedTyping(nullptr);
-    }
+    if (!data || !data->chunks) return {};
+    return {data->chunks.get(), data->nounContext};
 }
 
 std::vector<std::wstring_view> MissingJapaneseData() {

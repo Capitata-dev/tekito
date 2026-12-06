@@ -227,7 +227,7 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
         for (const auto& candidate : phrases_[i].candidates) checked.all.push_back(candidate.text);
     }
     std::wstring written;
-    const auto picks = ReadBest(parts, sentencesByCost_ ? &deltas : nullptr, !typingOn && !chunkJudge_, &written, wholes, signals);
+    const auto picks = ReadBest(parts, sentencesByCost_ ? &deltas : nullptr, !typingOn && AiReadsConversions(), &written, wholes, signals);
     if (!written.empty()) {
         // One of those: its phrases, where they break.
         const auto guess = std::find_if(guesses.begin(), guesses.end(),

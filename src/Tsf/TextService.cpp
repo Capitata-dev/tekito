@@ -194,7 +194,7 @@ HRESULT TextService::Deactivate() {
     // taken off) before the text service goes, rather than left behind.
     if (composition_ && compositionContext_ && clientId_ != TF_CLIENTID_NULL) {
         KeyInput input{};
-        input.type = japanese_.IsComposing() ? KeyInput::Type::JapaneseCommit : KeyInput::Type::EndComposition;
+        input.type = Composer().IsComposing() ? KeyInput::Type::JapaneseCommit : KeyInput::Type::EndComposition;
         if (auto* session = new (std::nothrow) KeyEditSession(this, compositionContext_, input)) {
             HRESULT sessionResult = E_FAIL;
             (void)compositionContext_->RequestEditSession(clientId_, session, TF_ES_SYNC | TF_ES_READWRITE,
@@ -236,7 +236,7 @@ HRESULT TextService::Deactivate() {
     }
     state_.Reset();
     rawText_.clear();
-    japanese_.Clear();
+    ForEachComposer([](auto& composer) { composer.Clear(); });
     UnregisterLangBarItem();
     UnadviseContextSinks();
     UnadviseThreadManagerSinks();
@@ -352,12 +352,12 @@ bool TextService::EnsureEngine() {
     // Mix's English, spelt as Mix's own setting says.
     englishSpelling_ = std::make_unique<EnglishSpelling>(*candidateEngine_);
     englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.mix.englishSpelling, 0, 2)));
-    japanese_.SetEnglishSpelling(englishSpelling_.get());
+    mix_.SetEnglishSpelling(englishSpelling_.get());
     return true;
 }
 
 void TextService::ResetEngine() {
-    japanese_.SetEnglishSpelling(nullptr);
+    mix_.SetEnglishSpelling(nullptr);
     englishSpelling_.reset();
     candidateEngine_.reset();
 }
@@ -378,7 +378,8 @@ void TextService::ApplySettings() {
         UpdateToggleKey(userdata::PreservedSwitchKey(userSettings_.toggleKey, userSettings_.keyboardType));
         UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
     }
-    userdata::ApplyJapaneseSettings(japanese_, userSettings_, &japaneseLearning_, mode_ == InputMode::Mixed);
+    userdata::ApplyJapaneseSettings(japanese_, userSettings_, &japaneseLearning_);
+    userdata::ApplyMixSettings(mix_, userSettings_, &japaneseLearning_);
     if (englishSpelling_) {
         englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.mix.englishSpelling, 0, 2)));
     }
@@ -388,15 +389,21 @@ void TextService::ApplySettings() {
     japanesePage_ = userdata::JapanesePageSize(userSettings_);
 }
 
+japanese::JapaneseComposer& TextService::Composer() noexcept {
+    if (japanese_.IsComposing()) return japanese_;
+    if (mix_.IsComposing()) return mix_;
+    if (mode_ == InputMode::Mixed) return mix_;
+    return japanese_;
+}
+
 void TextService::SetInputMode(InputMode mode) {
     // Only the Japanese profile has Japanese and Mix, each when it is on.
     mode = AvailableMode(mode);
     englishSegment_ = false;
     const bool finishWord = (mode != InputMode::Convert && state_.IsActive()) ||
-                            (mode != mode_ && japanese_.IsComposing());
+                            (mode != mode_ && Composer().IsComposing());
     mode_ = mode;
-    japanese::AttachMixedTyping(japanese_, mode == InputMode::Mixed);
-    userdata::ApplyModeSettings(japanese_, userSettings_, mode == InputMode::Mixed);
+    if (mode == InputMode::Mixed) mix::AttachMixData(mix_);
     state_.SetInputMode(mode == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
     if (japaneseProfile_) {
         userSettings_.lastJapaneseProfileMode = mode;
@@ -465,7 +472,7 @@ void TextService::UpdateKanaInputKey(bool on) {
 
 void TextService::ToggleKanaInput(ITfContext* context) {
     // What is being typed is committed as it stands first, as a mode key does.
-    if (context && japanese_.IsComposing()) {
+    if (context && Composer().IsComposing()) {
         KeyInput commit{};
         commit.type = KeyInput::Type::JapaneseCommit;
         [[maybe_unused]] const auto ignored = RequestKeyEditSession(context, commit);
@@ -646,13 +653,13 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
         state_.Reset();
         rawText_.clear();
         symbolComposition_ = false;
-        japanese_.Clear();
+        ForEachComposer([](auto& composer) { composer.Clear(); });
     }
     return S_OK;
 }
 
 HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
-    japanese_.ForgetCommit();
+    ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
     altTap_.reset();
     // Another field: whether it is private is seen as it is typed in.
     if (std::exchange(privateWindowShown_, false) && modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
@@ -747,7 +754,7 @@ HRESULT TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* compo
     state_.Reset();
     rawText_.clear();
     symbolComposition_ = false;
-    japanese_.Clear();
+    ForEachComposer([](auto& composer) { composer.Clear(); });
     return S_OK;
 }
 

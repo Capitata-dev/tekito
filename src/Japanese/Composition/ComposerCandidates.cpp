@@ -290,7 +290,7 @@ void JapaneseComposer::AddVariantForms() {
     // they are wanted (髙橋, 山﨑, 澤田), and the list stays short.
     constexpr std::size_t kWords = 3;
     constexpr std::size_t kForms = 6;
-    if (!kanjiVariants_ || !kanjiSets_ || !kanjiSets_->HasVariants() || (chunkJudge_ && ChoseEnglish())) return;
+    if (!kanjiVariants_ || !kanjiSets_ || !kanjiSets_->HasVariants() || EnglishChosen()) return;
     for (auto& phrase : phrases_) {
         auto& candidates = phrase.candidates;
         std::vector<PhraseCandidate> added;
@@ -315,7 +315,7 @@ void JapaneseComposer::AddVariantForms() {
 }
 
 void JapaneseComposer::AddTypedForms() {
-    if (!typedForms_ || (chunkJudge_ && ChoseEnglish())) return;
+    if (!typedForms_ || EnglishChosen()) return;
     // The keys are known for each part of the reading when it is the reading
     // typed, or when readingKeys_ maps the phrase back to the typed keys
     // after a slip was undone.

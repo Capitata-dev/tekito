@@ -201,8 +201,8 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
     if (convert && !HasAscii()) {
         const std::wstring keys = Keys(false);
         if (IsAddressTyping(keys)) {
-            // Mixed typing: with the capitals typed (C:\Users).
-            const std::wstring typed = typedCaseKept_ && typedCase_.size() == keys.size() ? typedCase_ : keys;
+            // Mix: with the capitals typed (C:\Users).
+            const std::wstring typed = KeysAsTyped(keys);
             std::vector<PhraseCandidate> candidates{{typed, 0, PhraseCandidate::Kind::English, false}};
             candidates.push_back({ToFullWidthAscii(keys), 0, PhraseCandidate::Kind::Hiragana, false});
             candidates.push_back({reading, 0, PhraseCandidate::Kind::Hiragana, false});
@@ -210,76 +210,8 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
             return;
         }
     }
-    // Mixed typing: committed as it showed in letters (CommitChunk).
-    if (const auto shown = std::exchange(committedAsShown_, std::nullopt); shown && convert) {
-        const bool japanese = std::exchange(committedAsShownJapanese_, false);
-        phrases_.push_back({0, reading.size(),
-                            {{*shown, 0, japanese ? PhraseCandidate::Kind::Dictionary : PhraseCandidate::Kind::English, false}}});
-        return;
-    }
-    // Mixed typing: the chunk may be English, with punctuation typed after
-    // it (you., hello,), or be only punctuation after English.
-    std::optional<ChunkJudge::Judgement> chunk;
-    if (convert && chunkJudge_ && !HasAscii()) {
-        std::wstring keys = Keys(false);
-        std::size_t word = keys.size();
-        while (word > 0 && std::wstring_view(L".,!?").find(keys[word - 1]) != std::wstring_view::npos) --word;
-        const auto marks = MarksAfterEnglish(std::wstring_view(keys).substr(word));
-        if (word == 0 && spaceAfterEnglish_) {
-            phrases_.push_back({0, reading.size(), {{marks, 0, PhraseCandidate::Kind::English, false}}});
-            return;
-        }
-        if (word > 0) {
-            chunk = JudgeChunk(std::wstring_view(keys).substr(0, word));
-            JudgeWholeSentence(chunk, std::wstring_view(keys).substr(0, word));
-            // A capital typed in it: English, as typed (I, Have), or as the
-            // name is written when only its first letter was (Github: GitHub).
-            if (const auto typed = TypedWithCapitals(std::wstring_view(keys).substr(0, word))) {
-                const bool firstOnly = std::none_of(typed->begin() + 1, typed->end(),
-                                                    [](wchar_t c) { return c >= L'A' && c <= L'Z'; });
-                const bool named = chunk->english && std::any_of(chunk->written.begin() + 1, chunk->written.end(),
-                                                                 [](wchar_t c) { return c >= L'A' && c <= L'Z'; });
-                if (!(firstOnly && named)) chunk->written = *typed;
-                chunk->english = true;
-                chunk->word = true;
-                chunk->meant.clear();
-            }
-            // A slip of a particle (dr): the particle, then the keys as typed.
-            if (!chunk->english && !chunk->meant.empty() && table_ && converter_) {
-                std::wstring kana;
-                for (const auto& token : ReadRomaji(*table_, chunk->meant)) kana += token.kana;
-                std::vector<PhraseCandidate> candidates;
-                for (const auto& phrase : ConvertReading(ApplyTypingStyle(kana) + marks, 0, context_, WordsWithEnglish())) {
-                    if (!phrase.candidates.empty()) {
-                        candidates.push_back({phrase.candidates.front().text, 0, PhraseCandidate::Kind::Dictionary, false});
-                    }
-                }
-                if (candidates.size() == 1) {
-                    candidates.push_back({keys, 0, PhraseCandidate::Kind::English, false});
-                    phrases_.push_back({0, reading.size(), std::move(candidates)});
-                    return;
-                }
-            }
-            // Keys that are no word may be Japanese run into one (korehagithub),
-            // with punctuation after it too (bugwofixshita.).
-            if (chunk->english && !chunk->word) {
-                if (const auto split = RunTogetherEnglish()) {
-                    std::vector<PhraseCandidate> candidates{{*split, 0, PhraseCandidate::Kind::Dictionary, false}};
-                    candidates.push_back({keys, 0, PhraseCandidate::Kind::English, false});
-                    candidates.push_back({reading, 0, PhraseCandidate::Kind::Hiragana, false});
-                    phrases_.push_back({0, reading.size(), std::move(candidates)});
-                    return;
-                }
-            }
-            if (chunk->english) {
-                // Marks as the sentence now reads (judged again just above).
-                const auto after = MarksAfterEnglish(std::wstring_view(keys).substr(word));
-                phrases_.push_back({0, reading.size(),
-                                    EnglishCandidates(EnglishAsWritten(chunk->written) + after, reading)});
-                return;
-            }
-        }
-    }
+    // Mix: English, punctuation after it, or letters as they showed.
+    if (TakeChunk(reading, convert)) return;
     if (convert) {
         if (auto sum = SumCandidates(reading); !sum.empty()) {
             phrases_.push_back({0, reading.size(), std::move(sum)});
@@ -311,12 +243,7 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
         } else {
             AddPhrases(ConvertReading(reading, 0, context_, WordsWithEnglish()), reading);
         }
-        // In Mix, a chunk taken as Japanese that reads as no English (not
-        // either, no word) is Japanese with a slip as in Japanese mode
-        // (ktouno: 今日の); English-looking keys are left to the English.
-        const bool japaneseChunk = !chunkJudge_ || (chunk && !chunk->english && !chunk->either && !chunk->word &&
-                                                    mixSlips_);
-        if (slipAutoApply_ && slips_ && table_ && japaneseChunk && !HasAscii() && !KanaTyped() && !reconverted_ &&
+        if (slipAutoApply_ && slips_ && table_ && UndoesKanaSlips() && !HasAscii() && !KanaTyped() && !reconverted_ &&
             !endsInLetters && !phrases_.empty() && FixSlips()) {
             slipUndone = true;
             // Put right in the kana, not in its reading: Enter keeps it.
@@ -357,101 +284,19 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
             AddSpecial(reading, phrases_.back().candidates);
         }
     }
-    if (convert && !chunkJudge_) AddTypedEnglish();
-    // Japanese mode: English typed into it without spaces, first when the
-    // keys make no kana.
-    if (convert && !chunkJudge_ && splitter_ && !HasAscii() && !phrases_.empty()) {
-        if (auto split = RunTogetherEnglish()) {
-            const bool leftover = std::any_of(units_.begin(), units_.end(), [](const Unit& unit) {
-                return !unit.ascii && LeftoverLetters(ToFullWidthAscii(unit.kana)) > 0;
-            });
-            PhraseCandidate whole{std::move(*split), 0, PhraseCandidate::Kind::Dictionary, false};
-            whole.reading = Reading();
-            auto& candidates = phrases_.front().candidates;
-            // First when romaji leaves letters of the keys, even with a slip
-            // undone to read them as kana (meetingsimasyou: めえちんしましょう).
-            candidates.insert(candidates.begin() + (leftover || candidates.empty() ? 0 : 1), std::move(whole));
-        }
-    }
-    // Japanese mode: an English word typed with letters romaji keeps for
-    // small kana or cannot read (lol, love: not お or ぉで, with the letters taken for slips).
-    if (convert && !chunkJudge_ && splitter_ && !HasAscii() && !phrases_.empty()) {
-        std::wstring keys = Keys(false);
-        const bool letters = keys.size() >= 3 &&
-                             std::all_of(keys.begin(), keys.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
-        const bool leftover = std::any_of(units_.begin(), units_.end(), [](const Unit& unit) {
-            return !unit.ascii && LeftoverLetters(ToFullWidthAscii(unit.kana)) > 0;
-        });
-        if (letters && (leftover || ChunkJudge::ForeignLetters(keys, false))) {
-            const auto judged = splitter_->Judge(keys, 0, true, nullptr, {}, spacelessEnglish_);
-            auto& candidates = phrases_.front().candidates;
-            if (judged.english && judged.word && !judged.written.empty()) {
-                std::erase_if(candidates, [&](const PhraseCandidate& c) { return c.text == judged.written; });
-                PhraseCandidate english{judged.written, 0, PhraseCandidate::Kind::English, false};
-                english.reading = Reading();
-                candidates.insert(candidates.begin(), std::move(english));
-            }
-        }
-    }
-    if (chunk && !chunk->english && !phrases_.empty()) {
-        bool foreign = false;
-        if (auto split = RunTogetherEnglish(&foreign)) {
-            // Letters romaji cannot read (the l of mailwo), or hardly uses
-            // (the g of bugwo, ぶぐぉ), are the English word's own: the slip
-            // undone to read them as kana comes second.
-            const bool leftover = foreign || std::any_of(units_.begin(), units_.end(), [](const Unit& unit) {
-                return !unit.ascii && LeftoverLetters(ToFullWidthAscii(unit.kana)) > 0;
-            });
-            PhraseCandidate whole{std::move(*split), 0, PhraseCandidate::Kind::Dictionary, false};
-            whole.reading = Reading();
-            auto& candidates = phrases_.front().candidates;
-            candidates.insert(candidates.begin() + (slipUndone && !leftover && !candidates.empty() ? 1 : 0),
-                              std::move(whole));
-        }
-    }
+    if (convert) AddEnglishTypedIn(slipUndone);
     // A slip undone read the keys another way (nyuusu: にゅうしゅ, 入手); the
     // keys as typed may be a katakana word with a vowel for ー (ニュース).
     if (slipUndone && phrases_.size() == 1 && Reading() != conversionReading_) {
         AddLongVowelWords(phrases_.front().candidates, Reading(), true);
     }
-    // Japanese, but it reads as English too: the English for the whole
-    // chunk is the next choice.
-    if (chunk && chunk->either && !phrases_.front().candidates.empty()) {
-        auto& candidates = phrases_.front().candidates;
-        PhraseCandidate english{EnglishAsWritten(chunk->written), candidates.front().cost,
-                                PhraseCandidate::Kind::English, false};
-        english.reading = conversionReading_;
-        english.otherLanguage = true;
-        candidates.insert(candidates.begin() + 1, std::move(english));
-    }
-    // Mixed typing: letters shown as typed that convert only to kana or kanji
-    // with letters left in them (3abc: 3亜bc) stay letters first, as Enter
-    // commits them.
-    if (shownLetters && chunk && !chunk->english && !phrases_.empty()) {
-        std::wstring text;
-        for (const auto& phrase : phrases_) text += PhraseText(phrase);
-        const bool latin = std::any_of(text.begin(), text.end(), [](wchar_t c) {
-            return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
-        });
-        const bool japanese = std::any_of(text.begin(), text.end(), [](wchar_t c) { return c >= 0x3041; });
-        // English run into Japanese as one reading (meetingで) is meant so.
-        const bool wholeRead = std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& phrase) {
-            return !phrase.form && phrase.selected < phrase.candidates.size() &&
-                   !phrase.candidates[phrase.selected].reading.empty();
-        });
-        if (latin && japanese && !wholeRead) {
-            conversionReading_ = reading;
-            phrases_.clear();
-            phrases_.push_back({0, reading.size(), EnglishCandidates(*shownLetters, reading)});
-            return;
-        }
-    }
+    if (AfterKanaChunk(reading, shownLetters)) return;
     if (convert) JoinEllipsis();
     // An AI model chosen reads the sentence check's choices, with it on or off.
     // Mix's Japanese chunks too, by the sentence model alone (its AI reads
     // the whole sentence on Enter), so that what Space shows is checked as
     // Japanese mode's is (何時ですか, not 何児ですか).
-    if (convert && reranker_ && (chunkJudge_ ? sentenceCheck_ : sentenceCheck_ || aiJudge_) && !reconverted_) CheckSentence();
+    if (convert && reranker_ && (sentenceCheck_ || (AiReadsConversions() && aiJudge_)) && !reconverted_) CheckSentence();
     if (convert) ApplyNumberStyle();
     // What the sentence check, a whole text or the AI chose shows first in
     // its list, the others as they came: Space goes on from it.

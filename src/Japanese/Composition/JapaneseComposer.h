@@ -93,8 +93,11 @@ enum SentenceFeature : std::size_t {
     kSentenceFeatures
 };
 
-// The Japanese (and Mix) composition: keys in, kana, conversion, candidates,
-// committed text out. Its code is split by module:
+// The Japanese composition: keys in, kana, conversion, candidates,
+// committed text out. Japanese mode uses it as it is; Mix
+// (Modes/Mix/MixComposer) composes the same way chunk by chunk, with the
+// virtual functions below where it differs (each one's default is
+// Japanese mode's). Its code is split by module:
 //   JapaneseComposer.cpp       settings, committing, context, what shows
 //   ComposerTyping.cpp         keys to kana, the caret, deleting
 //   ComposerLive.cpp           live conversion
@@ -103,11 +106,14 @@ enum SentenceFeature : std::size_t {
 //   ComposerCandidates.cpp     what a candidate list holds and its order
 //   ComposerSlips.cpp          slips undone
 //   ComposerSentenceCheck.cpp  the sentence model and the AI choosing
-//   ComposerMix.cpp            Mix: Japanese and English chunks
+//   ComposerEnglish.cpp        English typed into Japanese
 //   ComposerShared.h           helpers those files share
-class JapaneseComposer final {
+class JapaneseComposer {
 public:
     explicit JapaneseComposer(const RomajiTable* table = nullptr) noexcept : table_(table) {}
+    virtual ~JapaneseComposer() = default;
+    JapaneseComposer(const JapaneseComposer&) = default;
+    JapaneseComposer& operator=(const JapaneseComposer&) = default;
 
     void SetTable(const RomajiTable* table) noexcept;
     [[nodiscard]] const JapaneseConverter* Converter() const noexcept { return converter_; }
@@ -144,26 +150,6 @@ public:
         kanjiGrade_ = grade;
         kanjiNames_ = names;
     }
-    // Mixed typing: Space (and Enter) takes what was typed as one chunk of
-    // English or Japanese (ChunkJudge). English stays English, written as
-    // it is (GitHub), and is committed with a space after it, as English is
-    // typed; Japanese that follows takes that space back (TakeSpaceBefore).
-    // The other language comes next in the list. Japanese after English reads on from
-    // `englishContext`, the part of speech of a noun. nullptr: off.
-    void SetMixedTyping(const ChunkJudge* judge, std::uint16_t englishContext = 0) noexcept {
-        chunkJudge_ = judge;
-        englishContext_ = englishContext;
-        englishRun_ = 0;
-    }
-    [[nodiscard]] bool MixedTyping() const noexcept { return chunkJudge_ != nullptr; }
-    // Mixed typing: English Auto's spelling, so English with a slip in it
-    // is put right as in English (rveiew: review). nullptr: as typed.
-    void SetEnglishSpelling(const EnglishSpelling* spelling) noexcept { englishSpelling_ = spelling; }
-    // Mix: Space puts a slip in an English word right (MixSettings::correction).
-    void SetEnglishCorrection(bool on) noexcept { englishCorrection_ = on; }
-    // Mix: a word typed twice in an English sentence (the the): taking it
-    // out is offered right after it (MixSettings::doubledWordCheck).
-    void SetDoubledWordOffer(bool on) noexcept { doubledWordOffer_ = on; }
     // An English sentence typed without spaces (seeyouonmonday) is written
     // as English with its spaces (JapaneseOptions::spacelessEnglish).
     void SetSpacelessEnglish(bool on) noexcept { spacelessEnglish_ = on; }
@@ -200,20 +186,6 @@ public:
         aiJudge_ = judge;
         aiWaits_ = waits;
     }
-    // Mix: on Enter, a model trained for conversion reads the sentence's
-    // texts with other choices of its chunks (MixedSentences) as ways to
-    // write the keys typed, and takes the one that reads better by more
-    // than `margin` nats. `keepNotation`: not one that only writes the
-    // chosen text otherwise. Enter waits for the answer (about 0.1 s on a
-    // GPU, 0.4 s on a processor) half a second at most; later, the sentence
-    // is committed as the sentence check chose it. `count`: how
-    // many texts it reads (fewer answer sooner).
-    void SetMixAi(bool on, double margin = 4.0, bool keepNotation = true, std::size_t count = 16) noexcept {
-        mixAi_ = on;
-        mixAiMargin_ = margin;
-        mixAiKeepNotation_ = keepNotation;
-        mixAiCount_ = count;
-    }
     // The AI's answer to the conversion shown is still to come.
     [[nodiscard]] bool WaitsForAi();
     // The answer WaitsForAi waits for came (or the AI gave none).
@@ -236,9 +208,6 @@ public:
         beamMargin_ = margin;
         beamWholeCost_ = wholeCost;
     }
-    // Mix: Japanese chunks have slips undone with the slips pack too (on by
-    // default), as in Japanese mode.
-    void SetMixSlips(bool on) noexcept { mixSlips_ = on; }
     // How much more each candidate of `list` (indices into `candidates`,
     // best first) costs than the first, rising.
     [[nodiscard]] static std::vector<std::int64_t> CostDeltas(const std::vector<PhraseCandidate>& candidates,
@@ -257,7 +226,7 @@ public:
     void SetEscStepsBack(bool on) noexcept { escStepsBack_ = on; }
     // The keys typed for what is being composed (Mix: its chunks too, apart),
     // for showing them small (JapaneseOptions::showTypedKeys).
-    [[nodiscard]] std::wstring TypedKeys() const;
+    [[nodiscard]] virtual std::wstring TypedKeys() const;
     // Space converts with the last phrase chosen, to put right from the end
     // (JapaneseOptions::convertFromEnd); live conversion always does.
     void SetConvertFromEnd(bool on) noexcept { convertFromEnd_ = on; }
@@ -300,15 +269,8 @@ public:
         notationLevel_ = level;
         if (converter_) converter_->SetNotationLevel(level);
     }
-    // Mixed typing: a vowel typed alone (i, a) with no English just before
-    // is kana (い) rather than the letter (I); the other comes next.
-    void SetSingleVowelKana(bool on) noexcept { singleVowelKana_ = on; }
     // Live conversion converts again once typing pauses (RefineLive).
     void SetLiveRefine(bool on) noexcept { liveRefine_ = on; }
-    // Mixed typing: the chunk being typed is shown converted while it is
-    // clearly Japanese (kyouha: 今日は); English, or keys that may be
-    // either, show as before.
-    void SetMixLiveConversion(bool on) noexcept { mixLive_ = on; }
     // Converting looks for slips in the keys with `slips` (one or two keys
     // dropped, extra, a neighbor or swapped) and converts the keys as
     // meant when they read clearly better (not in Mix); nullptr: off.
@@ -321,18 +283,13 @@ public:
     // (JapaneseOptions::bracketPairs). When no key types the closing one, the
     // opening one alone. Whether the pair went in.
     bool InsertBracketPair(wchar_t key);
-    // Mixed typing: whether what is typed next starts a sentence, so English
-    // there starts with a capital. The text service says so from the text
-    // before the caret; committing keeps it up to date.
-    void SetSentenceStart(bool start) noexcept {
+    // Whether what is typed next starts a sentence (a particle hardly
+    // starts one; Mix: English there starts with a capital). The text
+    // service says so from the text before the caret; committing keeps it
+    // up to date.
+    virtual void SetSentenceStart(bool start) noexcept {
         sentenceStart_ = start;
         UpdateJoinedStart();
-        // A new sentence: what came before is not its English or Japanese.
-        if (start) {
-            japaneseInSentence_ = false;
-            englishRun_ = 0;
-            englishText_.clear();
-        }
     }
     // Whether text ending in `before` has ended its sentence (nothing, a
     // line break, 。 . ! ? and their full-width forms).
@@ -401,22 +358,22 @@ public:
     // Space converts as in Microsoft IME.
     void SetLiveConversion(bool on);
     [[nodiscard]] bool LiveConversion() const noexcept { return live_; }
-    // Live conversion as it applies: not in Mix, where Space judges and
-    // converts each chunk.
-    [[nodiscard]] bool Live() const noexcept { return live_ && !chunkJudge_; }
+    // Live conversion as it applies (Mix has its own, for the chunk being
+    // typed: Space judges and converts each chunk).
+    [[nodiscard]] virtual bool Live() const noexcept { return live_; }
     static constexpr std::size_t kOpenPhrases = 4;
     // How many phrases live conversion keeps open (for measuring).
     void SetLiveOpenPhrases(std::size_t count) noexcept { liveOpenPhrases_ = count; }
     // Live conversion, once typing pauses: the whole text converted as Enter
     // converts it (slips undone, checked as a sentence), shown until the
     // next key; Enter then takes it as shown. Whether what is shown changed.
-    bool RefineLive();
+    virtual bool RefineLive();
     // Whether a pause in typing converts the text again (RefineLive).
     [[nodiscard]] bool RefinesOnPause() const noexcept { return liveRefine_ && Live() && IsComposing(); }
 
-    // Text is held: the chunk being typed, or (Mix) the sentence's chunks
-    // before it.
-    [[nodiscard]] bool IsComposing() const noexcept { return Typing() || !settled_.empty(); }
+    // Text is held: what is being typed (Mix: and the sentence's chunks
+    // before it).
+    [[nodiscard]] virtual bool IsComposing() const noexcept { return Typing(); }
     // True once converted (Space, Muhenkan, F6-F10), and while live
     // conversion shows the text converted.
     [[nodiscard]] bool IsConverted() const noexcept { return !phrases_.empty(); }
@@ -432,13 +389,13 @@ public:
     }
     // Whether typing a key commits the conversion first (Microsoft IME);
     // live conversion types on instead, and Mix holds the chunk until Enter.
-    [[nodiscard]] bool CommitsBeforeTyping() const noexcept { return IsConverted() && !Live() && !chunkJudge_; }
+    [[nodiscard]] virtual bool CommitsBeforeTyping() const noexcept { return IsConverted() && !Live(); }
 
     // Types a key at the caret.
-    void Insert(wchar_t key);
+    virtual void Insert(wchar_t key);
     // Before conversion: removes the key or kana before the caret. After:
     // back to kana.
-    void Backspace();
+    virtual void Backspace();
     // Before conversion: removes the kana after the caret.
     void Delete();
     // Before conversion: moves the caret by kana (Left, Right; Home and End
@@ -461,28 +418,17 @@ public:
     // private field): the sentence check reads on from it. Kept in memory
     // only; ForgetContext drops it. TEKITO's own commits add to it.
     void SetPrecedingText(std::wstring_view text);
-    void ForgetContext() noexcept {
+    virtual void ForgetContext() noexcept {
         precedingText_.clear();
         context_ = 0;
         textContext_ = 0;
         contextWords_.clear();
         recentText_.clear();
-        mixContext_.clear();
-        lastShown_.clear();
-        englishRun_ = 0;
-        englishText_.clear();
-        spaceAfterEnglish_ = false;
-        dropSpaceBefore_ = false;
-        spaceOwed_ = false;
     }
-    // Mixed typing: whether the text just committed follows English whose
-    // space it takes back (Helloは, not Hello は). The caller removes the
-    // space before it; asking clears it.
-    [[nodiscard]] bool TakeSpaceBefore() noexcept {
-        const bool drop = dropSpaceBefore_;
-        dropSpaceBefore_ = false;
-        return drop;
-    }
+    // Whether the text just committed follows English whose space it takes
+    // back (Mix: Helloは, not Hello は). The caller removes the space before
+    // it; asking clears it.
+    [[nodiscard]] virtual bool TakeSpaceBefore() noexcept { return false; }
     [[nodiscard]] std::uint16_t Context() const noexcept { return context_; }
     // What was committed lately, as the AI model reads it before the
     // sentence (SetAiJudge); in memory only, and gone with ForgetContext.
@@ -516,7 +462,7 @@ public:
     // The kana typed so far as the converter reads them, without the keys
     // still pending.
     [[nodiscard]] std::wstring TypedReading() const { return Reading(); }
-    [[nodiscard]] std::vector<PreeditSegment> Segments() const;
+    [[nodiscard]] virtual std::vector<PreeditSegment> Segments() const;
     // The focused phrase's candidates, and whether the list is open (from
     // the second Space, or an arrow key).
     [[nodiscard]] const std::vector<PhraseCandidate>* FocusedCandidates() const noexcept;
@@ -567,15 +513,6 @@ public:
     void SetSentenceWeights(const SentenceWeights& weights) noexcept { sentenceWeights_ = weights; }
     // For evaluation: CheckedSentences::features kept too.
     void SetKeepCheckedFeatures(bool on) noexcept { keepFeatures_ = on; }
-    // Mixed typing, for evaluation: on Enter, up to `count` texts of the
-    // sentence with other choices of its chunks (MixedSentences), the first
-    // as committed, and the keys typed.
-    void SetKeepMixedSentences(std::size_t count) noexcept { keepMixed_ = count; }
-    [[nodiscard]] const std::vector<std::wstring>& LastMixedSentences() const noexcept { return lastMixed_; }
-    [[nodiscard]] const std::wstring& LastMixedKeys() const noexcept { return lastMixedKeys_; }
-    // Mixed typing: the sentence last committed as its chunks were shown
-    // when each settled, before Enter judged them again.
-    [[nodiscard]] const std::wstring& LastShownSentence() const noexcept { return lastShown_; }
     [[nodiscard]] bool IsCandidateListOpen() const noexcept { return listOpen_ && IsConverted(); }
 
     // Predictions for what is typed (empty once converted), and which one
@@ -602,13 +539,13 @@ public:
 
     // The text to commit (pending keys are resolved first, and a chosen
     // prediction replaces what is typed); clears the composition.
-    [[nodiscard]] std::wstring Commit();
+    [[nodiscard]] virtual std::wstring Commit();
     // Shift+Enter (JapaneseOptions::shiftEnterToFocus): the phrases up to
     // the focused one are committed, the rest stays converted as it was.
-    [[nodiscard]] bool CanCommitToFocus() const noexcept;
+    [[nodiscard]] virtual bool CanCommitToFocus() const noexcept;
     [[nodiscard]] std::wstring CommitToFocus();
-    // Drops the whole composition, Mix chunks held for Enter included.
-    void Clear() noexcept;
+    // Drops the whole composition (Mix: the chunks held for Enter too).
+    virtual void Clear() noexcept;
     // Ctrl+Backspace right after committing: the text committed last comes
     // back as it was before Enter (the caller takes it out of the
     // document). Typing forgets it.
@@ -622,9 +559,9 @@ public:
     void ForgetCommit() noexcept { lastCommit_.reset(); }
     // The reading of the text being written (Mix: every chunk, spaced;
     // English as typed), for a report of what it became.
-    [[nodiscard]] std::wstring ReportReading() const;
+    [[nodiscard]] virtual std::wstring ReportReading() const;
 
-private:
+protected:
     struct Unit {
         std::wstring keys;  // what was typed
         std::wstring kana;  // what the table wrote for it
@@ -667,9 +604,6 @@ private:
     // Whether letters typed after a capital end the word they spell as it is
     // written, `key` starting no English word after it (Zoom then d).
     [[nodiscard]] bool LettersWordDone(wchar_t key) const;
-    // Mix: English typed with capitals and Japanese after it without a
-    // space (NHKno, Zoomde) become two chunks, as Space would make them.
-    void SplitAfterCapitals();
     [[nodiscard]] static std::wstring ForSentenceModel(std::wstring text);
     [[nodiscard]] bool HasAscii() const noexcept;
     // reading from `from` on, converted (letters after a capital as typed).
@@ -716,10 +650,6 @@ private:
     void KeepKanjiInRange(PhraseState& phrase, std::wstring_view reading) const;
     // Whether every kanji of `text` is in SetKanjiRange's range.
     [[nodiscard]] bool InKanjiRange(std::wstring_view text) const;
-    // Mix on Enter: runs of Japanese chunks converted again as one reading,
-    // each chunk still its own phrases, so a word reads on from the ones
-    // after it (sake wo nomu: 酒を飲む, not 避けを飲む).
-    void ConvertJapaneseRuns();
     // The likeliest sentences the phrases' candidates make, checked as a
     // whole (SetSentenceReranker); the one taken is selected.
     // `typingOn`: while typing on, without the AI and without whole texts
@@ -765,17 +695,10 @@ private:
     // The keys with their likeliest slips undone (SetKanaSlips), converted
     // in place of the phrases when that reads better; whether it did.
     bool FixSlips();
-    // Mixed typing: the candidates for a chunk judged English, `written`
-    // first, then the keys as typed, katakana and the Japanese.
-    [[nodiscard]] std::vector<PhraseCandidate> EnglishCandidates(const std::wstring& written,
-                                                                 const std::wstring& reading) const;
     // `written`, with a capital when it starts a sentence (hello: Hello;
     // GitHub stays).
     [[nodiscard]] std::wstring EnglishAsWritten(std::wstring written) const;
     [[nodiscard]] std::wstring EnglishForModel(std::wstring_view english, bool named) const;
-    // English that begins a sentence with Japanese in it, as Japanese text
-    // writes it: in small letters (ticketはスマホで買える).
-    void LowerSentenceStarts();
     // Words of the dictionary over phrase `i` and the next ones, offered in
     // its list when the list opens.
     void AddLongerWords(std::size_t i);
@@ -791,20 +714,17 @@ private:
     // The part of speech of the last word of written `text` (not TEKITO's
     // commit), from the dictionary; 0 when not known.
     [[nodiscard]] std::uint16_t ContextOf(std::wstring_view text) const;
-    // Punctuation keys typed after an English word (you.), as English
-    // writes them in an English sentence and as Japanese does otherwise.
-    [[nodiscard]] std::wstring MarksAfterEnglish(std::wstring_view keys) const;
-    // Mixed typing: Japanese keys run into an English word with no Space
-    // (kyouhagoogle, korehagithub): the Japanese converted and the word,
-    // when the keys leave letters romaji cannot read.
+    // Japanese keys run into an English word with no Space (kyouhagoogle,
+    // korehagithub), split by Splitter(): the Japanese converted and the
+    // word, when the keys leave letters romaji cannot read.
     // `foreign`: an English word in it has letters romaji hardly uses.
     [[nodiscard]] std::optional<std::wstring> RunTogetherEnglish(bool* foreign = nullptr) const;
     // Keys that leave letters romaji cannot read and spell an English word
     // (mix, which may come out みん): the word and its katakana, offered
     // right after the first candidate for the whole input.
     void AddTypedEnglish();
-    // Mixed typing: whether what is chosen is English (to space it and
-    // read on from it).
+    // Whether what is chosen is English (Mix: to space it and read on
+    // from it).
     [[nodiscard]] bool ChoseEnglish() const noexcept;
     [[nodiscard]] std::vector<PhraseCandidate> KanaCandidates(std::wstring_view reading) const;
     // Letters in the first candidate in the other width, right after it
@@ -857,9 +777,13 @@ private:
     // sentence's other words (打った) in place of the first choice's word
     // that has one (メルカリで…売った): the first choice is kept then.
     [[nodiscard]] bool KeepsTopic(const std::wstring& first, const std::wstring& pick) const;
-    // contextWords_ with the English chunk settled right before
-    // settled_[before] (by default, the last one).
-    [[nodiscard]] std::vector<std::wstring> WordsWithEnglish(std::size_t before = static_cast<std::size_t>(-1)) const;
+    // The words conversion reads on from: contextWords_ (Mix: with the
+    // English chunk settled right before chunk `before`, by default the last).
+    [[nodiscard]] virtual std::vector<std::wstring> WordsWithEnglish(
+        std::size_t before = static_cast<std::size_t>(-1)) const {
+        (void)before;
+        return contextWords_;
+    }
 
     // Live conversion: the typed kana converted again, the settled phrases
     // kept as they are, and all but the last kOpenPhrases settled.
@@ -914,107 +838,69 @@ private:
     bool casedWords_{false};
     std::uint16_t letterContext_{0};
     std::function<std::vector<std::wstring>(std::wstring_view)> letterNames_;
-    const ChunkJudge* chunkJudge_{nullptr};
-    const EnglishSpelling* englishSpelling_{nullptr};
-    bool englishCorrection_{true};
-    bool doubledWordOffer_{true};
     bool spacelessEnglish_{true};
     const ChunkJudge* splitter_{nullptr};
-    // Mixed typing: the sentence's chunks before the one being typed, each
-    // as English and as Japanese, shown as the whole sentence judges it.
-    struct SettledChunk {
-        std::wstring typed;     // the keys as typed (capitals, punctuation)
-        std::wstring keys;      // lower case, without the punctuation after
-        std::wstring english;   // as English
-        // As English when it settled, before an English sentence wrote it
-        // its own way (Api for API), so that it comes back once the
-        // sentence is no English one.
-        std::wstring ownEnglish;
-        std::wstring japanese;  // as Japanese
-        // Its other conversions, for the sentence check (japanese first).
-        std::vector<std::wstring> japaneseChoices;
-        // Its whole reading broken elsewhere (何|時ですか for 何|児ですか),
-        // read beside the others as Japanese mode's check reads them.
-        std::vector<std::wstring> japaneseWholes;
-        bool isEnglish{false};
-        bool marksOnly{false};  // punctuation of its own (a "." after English)
-        bool locked{false};     // picked from the list or typed with capitals
-        bool picked{false};     // picked from the list, or Japanese taken as typed
-        bool sentenceStart{false};  // it began a sentence (English capitalized)
-        bool either{false};     // it reads as either language (data, sake)
-        bool named{false};      // as English it is written with capitals (Zoom, GitHub, API)
-        bool capitalized{false};  // a capital only for the start of a sentence (Ticket)
-        std::wstring reading;   // Japanese: the kana converted
-        std::uint16_t context{0};  // what conversion went on from
-    };
-    std::vector<SettledChunk> settled_;
-    // English was committed just before the sentence, with its space after.
-    bool spaceBeforeSentence_{false};
-    // Mixed typing: English was committed last; the next English committed
-    // takes a space before it (none is left after text on Enter).
-    bool spaceOwed_{false};
-    // The chunk CommitChunk took last was English.
-    bool lastChunkEnglish_{false};
-    // Drops the chunk being typed; the settled ones stay.
-    void ClearChunk() noexcept;
+    // Drops what is being typed (Mix: the settled chunks stay).
+    virtual void ClearChunk() noexcept;
+    // The text being typed, committed (Mix: one chunk of its sentence).
+    [[nodiscard]] std::wstring CommitChunk();
     // The chunk being typed (not the settled ones).
     [[nodiscard]] bool Typing() const noexcept { return !units_.empty() || !pending_.empty(); }
-    // Mixed typing: the chunk being typed shown as its letters rather than
-    // kana, when the sentence so far is English or the keys make no kana
-    // (yourself: not ようrせlf); nothing otherwise.
-    [[nodiscard]] std::optional<std::wstring> TypedLetters() const;
-    // Mix live conversion: the chunk being typed, converted, while it is
-    // clearly Japanese (SetMixLiveConversion).
-    [[nodiscard]] std::optional<std::wstring> MixLiveText() const;
-    // Mixed typing: the chunk being typed joins the settled ones.
-    void SettleChunk();
-    // Mixed typing: the settled chunks as one text, and the whole sentence
-    // committed.
-    [[nodiscard]] std::wstring SettledText() const;
-    [[nodiscard]] static std::wstring JoinChunks(const std::vector<SettledChunk>& chunks);
-    // Mixed typing: each settled chunk as English or as one of its
-    // conversions, as the sentence model reads the whole sentence best.
-    void CheckMixedSentence();
-    [[nodiscard]] std::wstring CommitSentence();
-    // The chunk being typed, committed (what Commit was before Mix held
-    // sentences).
-    [[nodiscard]] std::wstring CommitChunk();
-    // Mixed typing: the sentence's English and Japanese so far, from the
-    // settled chunks.
-    void RecountSentence();
-    // Mixed typing: the settled chunks and `current` (the chunk being
-    // typed, judged) judged again as a whole sentence.
-    void JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& current, std::wstring_view currentKeys);
-    // Mixed typing: the chunk's keys as typed, capitals kept (they go into
-    // the composer in lower case); empty once the caret moved inside it.
-    std::wstring typedCase_;
-    bool typedCaseKept_{true};
-    // Mixed typing: the chunk as typed when a capital was typed in it (I,
-    // GitHub): it is English, as typed.
-    [[nodiscard]] std::optional<std::wstring> TypedWithCapitals(std::wstring_view keys) const;
-    // The chunk judge's judgement of `keys`, with SetSingleVowelKana.
-    [[nodiscard]] ChunkJudge::Judgement JudgeChunk(std::wstring_view keys) const;
-    // The chunk judge's last judgements, by all it was given: the text and
-    // the caret shown after a key each ask for the same keys, and judging
-    // long keys costs much.
-    struct JudgedKeys {
-        std::wstring keys;
-        std::size_t englishRun;
-        bool japaneseInSentence;
-        const EnglishSpelling* spelling;
-        std::wstring englishText;
-        bool spaceless;
-        const ChunkJudge* judge;
-        ChunkJudge::Judgement judged;
-    };
-    mutable std::vector<JudgedKeys> judgedKeys_;
+    // Mix: the chunk being typed shown as its letters rather than kana;
+    // nothing in Japanese mode.
+    [[nodiscard]] virtual std::optional<std::wstring> TypedLetters() const { return std::nullopt; }
+    // Mix's live conversion of the chunk being typed; nothing in Japanese
+    // mode (its live conversion is phrases_).
+    [[nodiscard]] virtual std::optional<std::wstring> LiveChunkShown() const { return std::nullopt; }
+    // Esc: whether Mix's live conversion shows, to show the kana instead
+    // (ShowChunkAsKana).
+    [[nodiscard]] virtual bool ShowsLiveChunk() const { return false; }
+    virtual void ShowChunkAsKana() {}
+    // Japanese is being committed: Mix takes back the space after English
+    // before it. `keyEnd`: the keys committed (Shift+Enter commits up to
+    // the focus; the rest stays).
+    virtual void CommittingJapanese(std::size_t keyEnd) { (void)keyEnd; }
+    // Mix: the chunk committed as English (its text, spaced), after letters
+    // shown are taken as they show; nothing to commit it as Japanese.
+    [[nodiscard]] virtual std::optional<std::wstring> CommitAsEnglish() { return std::nullopt; }
+    // `keys` as typed, with the capitals Mix keeps (C:\Users).
+    [[nodiscard]] virtual std::wstring KeysAsTyped(const std::wstring& keys) const { return keys; }
+    // What splits English run into Japanese (RunTogetherEnglish).
+    [[nodiscard]] virtual const ChunkJudge* Splitter() const noexcept { return splitter_; }
+    // Mix: the chunk's phrases when it is no Japanese to convert (English,
+    // punctuation after English, letters as shown); whether it built them.
+    virtual bool TakeChunk(const std::wstring& reading, bool convert) {
+        (void)reading;
+        (void)convert;
+        return false;
+    }
+    // Whether slips in the kana are undone (Mix: not in English-looking keys).
+    [[nodiscard]] virtual bool UndoesKanaSlips() const { return true; }
+    // English typed into the Japanese, as candidates once converted
+    // (Japanese mode's), or as Mix splits it.
+    virtual void AddEnglishTypedIn(bool slipUndone);
+    // Mix: a Japanese chunk's English, and letters kept as shown, after its
+    // slips; whether the phrases are done.
+    virtual bool AfterKanaChunk(const std::wstring& reading, const std::optional<std::wstring>& shownLetters) {
+        (void)reading;
+        (void)shownLetters;
+        return false;
+    }
+    // Whether the AI model reads conversions as Space makes them (Mix's
+    // reads the whole sentence on Enter).
+    [[nodiscard]] virtual bool AiReadsConversions() const noexcept { return true; }
+    // How much likelier keys with a slip undone must read (ComposerSlips).
+    [[nodiscard]] virtual double SlipGate() const noexcept { return 12.0; }
+    // Whether the segments mark English (Mix underlines it).
+    [[nodiscard]] virtual bool MarksEnglish() const noexcept { return false; }
+    // Whether a chunk of English is chosen (Mix): no kanji variants or
+    // typed forms for it.
+    [[nodiscard]] virtual bool EnglishChosen() const noexcept { return false; }
+    // What typing shows as letters (Mix); nothing otherwise.
+    [[nodiscard]] virtual std::optional<std::wstring> LettersShown() const { return std::nullopt; }
     // What the sentence check read of this sentence so far: read again at
     // each pause, its start is not read again.
     mutable SentenceReranker::Memory rerankerMemory_;
-    // A chunk that reads both ways takes the language the user chose for
-    // it before (learning: game picked as English over げめ, or 褒め over
-    // home), when that was learned.
-    void ApplyLearnedLanguage(ChunkJudge::Judgement& judged, std::wstring_view keys) const;
     // Gives the converter the text before the caret, for its edge scorer.
     void SyncEdgeContext() const;
     // Digits in a phrase with other words: the width the number style asks
@@ -1028,19 +914,7 @@ private:
     // Numbers read in kana in the number style, the other way next.
     void StyleKanaNumbers(std::vector<PhraseCandidate>& candidates) const;
     [[nodiscard]] static std::wstring KanaNumberText(const std::wstring& text, NumberStyle style);
-    [[nodiscard]] bool SingleVowelKana(std::wstring_view keys) const noexcept;
-    std::uint16_t englishContext_{0};
-    // Mixed typing: English chunks committed in a row, just before, and
-    // their text (context for English Auto's spelling).
-    std::size_t englishRun_{0};
-    std::wstring englishText_;
     bool sentenceStart_{true};
-    // English was committed last, with its space after it.
-    bool spaceAfterEnglish_{false};
-    // Japanese was committed in this sentence: punctuation after English
-    // is Japanese (、。) then, English (, .) in an English sentence.
-    bool japaneseInSentence_{false};
-    bool dropSpaceBefore_{false};
     const JapaneseUserDictionary* userDictionary_{nullptr};
     const SpecialConversions* special_{nullptr};
     std::size_t pageSize_{12};
@@ -1063,31 +937,14 @@ private:
     std::size_t aiFocus_{0};
     bool sentenceCheck_{true};
     bool chunkCandidates_{true};
-    // Mix: letters Enter commits as they showed (CommitChunk, BuildPhrases);
-    // Japanese when what showed was Mix's live conversion.
-    std::optional<std::wstring> committedAsShown_;
-    bool committedAsShownJapanese_{false};
     bool sentencesByCost_{true};
     std::size_t beamWidth_{0};
     double beamCostPerNat_{1000.0}, beamMargin_{0.0}, beamWholeCost_{0.0};
-    bool mixSlips_{true};
     bool slipAutoApply_{true};
     bool emojiOnFirstPage_{true};
     bool typedForms_{true};
     bool kanjiVariants_{true};
-    bool singleVowelKana_{true};
     bool liveRefine_{true};
-    bool mixLive_{false};
-    // MixLiveText's last conversion, by the reading it was for.
-    mutable std::wstring mixLiveReading_;
-    mutable std::wstring mixLiveText_;
-    // Its phrases, and the context it was converted after: typed on, the
-    // phrases before the last few stay (MixLiveText).
-    mutable std::vector<Phrase> mixLivePhrases_;
-    mutable std::uint16_t mixLiveContext_{0};
-    // The chunk being typed after English alone read clearly as Japanese
-    // (TypedLetters): it stays so while it is typed on.
-    mutable bool japaneseAfterEnglish_{false};
     const KanaSlips* slips_{nullptr};
     std::vector<Unit> units_;
     // Units before the caret; pending keys belong at the caret.
@@ -1121,51 +978,11 @@ private:
     mutable std::uint64_t checks_{0};
     bool keepFeatures_{false};
     SentenceWeights sentenceWeights_;
-    std::size_t keepMixed_{0};
-    std::vector<std::wstring> lastMixed_;
-    std::wstring lastMixedKeys_;
-    std::wstring lastShown_;
-    // Mix live conversion: English run into Japanese as Space splits it
-    // (meetingは何), for the keys it was worked out for.
-    [[nodiscard]] std::optional<std::wstring> MixLiveSplit() const;
-    // Mixed typing: English run into Japanese shown as Space will split it,
-    // each run between punctuation on its own as Space takes them; the
-    // Japanese converted (live) or as kana, with the English as written or
-    // as typed (あたらしいapiのしようしょをgithubに), not all of it as letters.
-    [[nodiscard]] std::optional<std::wstring> MixSplitShown(bool convert) const;
-    // What typing shows as letters, or as MixSplitShown when it splits.
-    [[nodiscard]] std::optional<std::wstring> LettersShown() const;
     // An address or URL being typed (name@, https://), shown as typed: the
     // keys, as Space and Enter will commit them.
     [[nodiscard]] std::optional<std::wstring> AddressShown() const;
-    mutable std::wstring liveSplitKeys_;
-    mutable bool liveSplitConverted_{false};
-    mutable std::size_t liveSplitPending_{0};
-    mutable std::size_t liveSplitTailTaken_{0};
-    mutable std::optional<std::wstring> liveSplitText_;
     // The chunk converted last had a slip put right in its kana (FixSlips).
     bool slipUndone_{false};
-    bool mixAi_{false};
-    double mixAiMargin_{4.0};
-    bool mixAiKeepNotation_{true};
-    std::size_t mixAiCount_{16};
-    // The recent text when the sentence's first chunk settled.
-    std::wstring mixContext_;
-    // Mixed typing: the settled chunks' texts with other choices of theirs
-    // (a Japanese chunk's other conversions, a chunk that reads both ways
-    // in the other language), by the sum of their ranks, each text once;
-    // the first as they stand. With `picks`, which choice of each chunk.
-    struct MixedOption {
-        bool english;
-        std::wstring text;
-    };
-    [[nodiscard]] std::vector<std::vector<MixedOption>> MixedOptions() const;
-    [[nodiscard]] std::vector<std::wstring> MixedSentences(std::size_t count,
-                                                           std::vector<std::vector<std::size_t>>* picks = nullptr) const;
-    // Mix on Enter: the AI's choice among MixedSentences (SetMixAi).
-    void CheckMixedByAi();
-    // The keys of the settled chunks as typed, a space between chunks.
-    [[nodiscard]] std::wstring SettledKeys() const;
     // For each position in conversionReading_ (and its end), the key it
     // was read from, or npos inside a word or unit.
     std::vector<std::size_t> readingKeys_;
@@ -1204,9 +1021,6 @@ private:
     [[nodiscard]] std::wstring DisplayTyping() const;
     // StepBack showed the keys typed: Esc again drops everything.
     bool keysShown_{false};
-    // StepBack showed the kana for Mix's live conversion: typing brings the
-    // conversion back.
-    bool mixKanaShown_{false};
     // Esc showed the kana: typing brings the live conversion back.
     bool kanaView_{false};
     // The first phrases, and the reading they cover, that stay as they are.

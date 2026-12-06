@@ -4,6 +4,7 @@
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Composition/JapaneseData.h"
 #include "Japanese/Composition/JapaneseKeys.h"
+#include "Modes/Mix/MixComposer.h"
 #include "Settings/UserSettings.h"
 #include "Special/SpecialConversions.h"
 
@@ -47,8 +48,8 @@ namespace tekito::userdata {
     return keys;
 }
 
-// What Japanese mode or Mix (`mixed`) chooses for itself, on the composer
-// both type with; set again whenever the mode changes.
+// What Japanese mode or Mix (`mixed`) chooses for itself, on that mode's
+// composer.
 inline void ApplyModeSettings(japanese::JapaneseComposer& composer, const UserSettings& settings, bool mixed) {
     const auto& options = ModeOptions(settings, mixed);
     composer.SetPredictionEnabled(options.prediction);
@@ -85,27 +86,41 @@ inline void ApplyModeSettings(japanese::JapaneseComposer& composer, const UserSe
     return ModeOptions(settings, mixed).englishSpacing;
 }
 
-// The user's settings on `composer`; `learning` is used only while learning
-// is on. `mixed`: for Mix (ApplyModeSettings).
-inline void ApplyJapaneseSettings(japanese::JapaneseComposer& composer, const UserSettings& settings,
-                                  japanese::JapaneseLearningStore* learning, bool mixed = false) {
+// What both modes' composers take alike: learning, the AI model and the
+// special conversions.
+inline void ApplyComposerSettings(japanese::JapaneseComposer& composer, const UserSettings& settings,
+                                  japanese::JapaneseLearningStore* learning) {
     composer.SetLearning(settings.learningEnabled ? learning : nullptr);
-    // Each mode's live conversion: the composer reads Japanese mode's
-    // outside Mix and Mix's in it.
-    composer.SetLiveConversion(settings.japanese.liveConversion);
-    composer.SetMixLiveConversion(settings.mix.liveConversion);
     // The text service applies the AI's answer once it comes (TakeAiAnswer).
     composer.SetAiJudge(japanese::ProcessAiJudge(static_cast<japanese::AiModel>(std::clamp(settings.aiModel, 0, 2)),
                                                  static_cast<japanese::AiDevice>(std::clamp(settings.aiDevice, 0, 3)),
                                                  static_cast<std::uint32_t>(settings.aiGpu)),
                         false);
-    // Mix's own.
+    composer.SetSpecialConversions(&SpecialConversions::Installed(), SpecialOptionsFor(settings));
+}
+
+// The user's settings on Japanese mode's composer; `learning` is used only
+// while learning is on.
+inline void ApplyJapaneseSettings(japanese::JapaneseComposer& composer, const UserSettings& settings,
+                                  japanese::JapaneseLearningStore* learning) {
+    ApplyComposerSettings(composer, settings, learning);
+    composer.SetLiveConversion(settings.japanese.liveConversion);
+    ApplyModeSettings(composer, settings, false);
+}
+
+// The user's settings on Mix's composer.
+inline void ApplyMixSettings(mix::MixComposer& composer, const UserSettings& settings,
+                             japanese::JapaneseLearningStore* learning) {
+    ApplyComposerSettings(composer, settings, learning);
+    // Mix's live conversion, chunk by chunk (and as Japanese mode's, should
+    // the English word scores be missing).
+    composer.SetLiveConversion(settings.mix.liveConversion);
+    composer.SetMixLiveConversion(settings.mix.liveConversion);
     composer.SetSingleVowelKana(settings.mix.singleVowelKana);
     composer.SetEnglishCorrection(settings.mix.correction);
     composer.SetDoubledWordOffer(settings.mix.doubledWordCheck);
     composer.SetMixAi(settings.mix.ai, 2.0);
-    composer.SetSpecialConversions(&SpecialConversions::Installed(), SpecialOptionsFor(settings));
-    ApplyModeSettings(composer, settings, mixed);
+    ApplyModeSettings(composer, settings, true);
 }
 
 }  // namespace tekito::userdata
