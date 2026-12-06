@@ -559,6 +559,36 @@ void TestPrintableAfterCyclingStartsCleanNextSession() {
     Require(!state.IsActive(), "previous candidate session is reset before next word");
 }
 
+// Supplement 8 comparison: with boundary correction off, Space and
+// punctuation keep what was typed; a second Space still converts.
+void TestCorrectAtBoundaryOff() {
+    const std::vector<tekito::Candidate> correctionCandidates{
+        {L"Hello", tekito::SemanticLabel::None, false, 99.0, false,
+         tekito::CandidatePolicyCorrect,
+         tekito::CandidateSourceGeneratedEditDistance | tekito::CandidateSourceSingleEdit},
+        {L"Hallo", tekito::SemanticLabel::Original, true},
+    };
+    tekito::InputStateMachine state;
+    state.SetCorrectAtBoundary(false);
+    state.BeginOrUpdate(L"Hallo", correctionCandidates);
+    const auto first = state.OnSpace();
+    Require(first.text == L"Hallo " && state.State() == tekito::CompositionState::Boundary,
+            "boundary correction off: Space keeps the typed word");
+    const auto second = state.OnSpace();
+    Require(second.text == L"Hello " && state.State() == tekito::CompositionState::Cycling,
+            "boundary correction off: a second Space converts to the correction");
+
+    state.BeginOrUpdate(L"Hallo", correctionCandidates);
+    const auto period = state.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal);
+    Require(period.text == L"Hallo.", "boundary correction off: punctuation keeps the typed word");
+
+    state.BeginOrUpdate(L"Hallo", correctionCandidates);
+    (void)state.OnSpace();
+    (void)state.OnSpace();
+    const auto picked = state.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal);
+    Require(picked.text.rfind(L"Hello", 0) == 0, "boundary correction off: a picked candidate is kept");
+}
+
 void TestPunctuationCommitsCurrentCandidateWithoutSpace() {
     for (const wchar_t punctuation : {L'.', L'!', L'?'}) {
         tekito::InputStateMachine composing;
@@ -2973,6 +3003,7 @@ int main() {
     TestRunTogether();
     TestFirstSpaceAndLiveCycle();
     TestSpaceBoundaryAndAutoApplyPolicy();
+    TestCorrectAtBoundaryOff();
     TestSentenceBoundaryAndCapitalizationProvenance();
     TestSpaceCyclesAndPreservesCandidateSelection();
     TestEngineAndAutoApplyPolicyIntegration();

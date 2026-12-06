@@ -238,6 +238,7 @@ const en = {
     live: { title: "Live conversion", description: "Converts Japanese as you type. English stays as typed." },
     prediction: { title: "Predictions" },
     singleVowel: { title: "First candidate for one vowel", description: "e.g. converting i: kana い, letter I", kana: "Kana", letter: "Letter" },
+    rejudge: { title: "Recheck earlier parts", description: "Earlier parts may switch between Japanese and English as you go on." },
     correction: { title: "Fix typos in English words", description: "Fixes them with Space (e.g. teh → the)." },
     firstPageSymbol: { title: "Symbols and emoji on the first page", description: "e.g. はーと → ♡" },
     marker: { title: "Marker on the sentence before Enter", description: "Marks the sentence not yet entered in orange." },
@@ -248,6 +249,7 @@ const en = {
   auto: {
     corrections: "Corrections",
     correction: { title: "Fix typos", description: "Fixes them with Space (e.g. teh → the). Backspace undoes it." },
+    atBoundary: { title: "Fix at Space and punctuation", description: "Off: typos are fixed only when converted." },
     spelling: { title: "Spelling", description: "Fixes words to the spelling chosen (e.g. American color, British colour).", options: ["Don't fix", "American", "British"] },
     candidates: "Candidates",
     completion: { title: "Word completion", description: "Shows the rest of the word being typed (e.g. recei → receive)." },
@@ -653,6 +655,7 @@ const ja = {
     live: { title: "ライブ変換", description: "日本語が入力と同時に変換されます。英語はそのまま表示されます" },
     prediction: { title: "予測候補" },
     singleVowel: { title: "母音1文字の第1候補", description: "例：i を変換したとき、ひらがなは「い」、英字は「I」", kana: "ひらがな", letter: "英字" },
+    rejudge: { title: "前の部分も見直す", description: "続けて入力すると、前の部分の日本語・英語が直されることがあります" },
     correction: { title: "英単語の入力ミスを修正", description: "Space で修正されます（例：teh → the）" },
     firstPageSymbol: { title: "記号・絵文字を1ページ目に表示", description: "例：はーと → ♡" },
     marker: { title: "確定前の文にマーカー", description: "Enter で確定するまでの文が、オレンジのマーカーで表示されます" },
@@ -663,6 +666,7 @@ const ja = {
   auto: {
     corrections: "修正",
     correction: { title: "入力ミスの修正", description: "Space で修正されます（例：teh → the）。Backspace で取り消せます" },
+    atBoundary: { title: "Space と句読点で修正", description: "オフにすると、変換したときだけ修正されます" },
     spelling: { title: "つづり", description: "選択したつづりに修正されます（例：米国式 color、英国式 colour）", options: ["修正しない", "米国式", "英国式"] },
     candidates: "候補",
     completion: { title: "単語の補完", description: "入力中の単語の続きが候補に表示されます（例：recei → receive）" },

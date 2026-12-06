@@ -118,6 +118,7 @@ export function catalog(ctx) {
       ...(page === "mixed" ? [
         choice(id("singleVowel"), page, "convert", "text_format", m.singleVowel, "mixSingleVowelKana",
           [[true, m.singleVowel.kana], [false, m.singleVowel.letter]], { detail: true, tag: "singleVowel" }),
+        toggle(id("rejudge"), page, "convert", "swap_horiz", m.rejudge, "mixRejudgeSettled", { detail: true, tag: "rejudge" }),
       ] : []),
 
       // 予測
@@ -345,6 +346,7 @@ export function catalog(ctx) {
           onChange={(value) => set("capitalizedCorrection", value)} />
       ),
     }),
+    toggle("auto.atBoundary", "auto", "slips", "wand_stars", a.atBoundary, "correctAtBoundary", { detail: true, tag: "atBoundary" }),
     choice("auto.spelling", "auto", "slips", "flag", a.spelling, "englishSpelling", spellings, { tag: "spelling" }),
     row({
       id: "auto.spaceless", page: "auto", group: "slips", tag: "spaceless", keys: ["spacelessEnglish", "spacelessEnglishAlways"],

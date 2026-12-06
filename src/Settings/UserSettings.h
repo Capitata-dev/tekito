@@ -37,6 +37,11 @@ struct AutoSettings {
     bool capitalizedCorrection{false};
     // Space twice after a word ends the sentence with a period.
     bool doubleSpacePeriod{false};
+    // Space and punctuation after a word put a correction in (teh: the).
+    // Off, the word stays as typed and the correction is a candidate (Space
+    // again, or the list): the two are kept to be compared (Article 2,
+    // supplement 8).
+    bool correctAtBoundary{true};
     // Curly quotes and apostrophes, and "--" as an em dash.
     bool smartPunctuation{false};
     // An opening bracket comes with its closing one, the caret between.
@@ -175,6 +180,11 @@ struct MixSettings : JapaneseOptions {
     bool singleVowelKana{true};
     // Space puts a slip in an English word right (teh: the), as Auto does.
     bool correction{true};
+    // Converting a chunk judges the chunks before it again with it (their
+    // language, and English written as an English sentence writes it).
+    // Off, a chunk shown stays as shown: the two are kept to be compared
+    // (Article 2, supplement 8).
+    bool rejudgeSettled{true};
     // English spelling: 0 = either (as typed), 1 = American, 2 = British.
     int englishSpelling{0};
     // A word typed twice in an English sentence ("the the"): taking it out

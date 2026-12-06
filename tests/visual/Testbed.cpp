@@ -178,6 +178,7 @@ void SetUpEnglish(Testbed& bed) {
     const auto rows = static_cast<std::size_t>(bed.settings.candidateRows);
     bed.en.state.SetPageSizes(rows ? rows : 5, rows ? rows : 10);
     bed.en.state.SetDoubleSpacePeriod(bed.settings.english.doubleSpacePeriod);
+    bed.en.state.SetCorrectAtBoundary(bed.settings.english.correctAtBoundary);
 }
 
 // Loads the English Data Packs the first time English is used; this takes a

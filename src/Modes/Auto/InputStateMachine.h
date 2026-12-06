@@ -55,6 +55,10 @@ public:
     // Space right after the Space that ended a word puts a period there
     // instead of going to the next candidate (Tab still does).
     void SetDoubleSpacePeriod(bool enabled) noexcept { doubleSpacePeriod_ = enabled; }
+    // Space and punctuation after a word put the correction in (on by
+    // default); off, the word stays as typed and Space again or the list
+    // picks the correction (EnglishSettings::correctAtBoundary).
+    void SetCorrectAtBoundary(bool on) noexcept { correctAtBoundary_ = on; }
 
     [[nodiscard]] InputAction OnNextCandidate();
     [[nodiscard]] InputAction OnPreviousCandidate();
@@ -101,6 +105,7 @@ private:
     bool candidateNavigationActive_{false};
     bool boundarySpaceActive_{false};
     bool doubleSpacePeriod_{false};
+    bool correctAtBoundary_{true};
     // The last key was the Space that ended the word.
     bool afterFirstSpace_{false};
 };

@@ -52,6 +52,7 @@ export const settingTags = {
   letterDelay: [...JM, "convert", "look"],
   kanjiDelay: [...JM, "convert", "look"],
   singleVowel: [M, "convert"],
+  rejudge: [M, "convert"],
   aiModel: [...JM, "convert", "ai"],
   aiGpu: [...JM, "ai"],
   prediction: [...JM, "predict", "list"],
@@ -62,6 +63,7 @@ export const settingTags = {
   // 入力ミスの修正
   slipAutoApply: [...JM, "slips"],
   englishCorrection: [...EM, "slips"],
+  atBoundary: [E, "slips"],
   spelling: [...EM, "slips", "notation"],
   spaceless: [...EM, "slips"],
   doubled: [...EM, "slips"],

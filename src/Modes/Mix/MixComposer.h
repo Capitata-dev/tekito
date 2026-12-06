@@ -45,6 +45,10 @@ public:
     void SetEnglishSpelling(const EnglishSpelling* spelling) noexcept { englishSpelling_ = spelling; }
     // Space puts a slip in an English word right (MixSettings::correction).
     void SetEnglishCorrection(bool on) noexcept { englishCorrection_ = on; }
+    // Converting a chunk judges the chunks held before it again (their
+    // language, English as an English sentence writes it); off, a chunk
+    // shown stays as shown (MixSettings::rejudgeSettled).
+    void SetRejudgeSettled(bool on) noexcept { rejudgeSettled_ = on; }
     // A word typed twice in an English sentence (the the): taking it out is
     // offered right after it (MixSettings::doubledWordCheck).
     void SetDoubledWordOffer(bool on) noexcept { doubledWordOffer_ = on; }
@@ -258,6 +262,7 @@ private:
     const japanese::ChunkJudge* chunkJudge_{nullptr};
     const EnglishSpelling* englishSpelling_{nullptr};
     bool englishCorrection_{true};
+    bool rejudgeSettled_{true};
     bool doubledWordOffer_{true};
     std::vector<SettledChunk> settled_;
     // The chunk being converted, as judged (BuildPhrases: TakeChunk, then

@@ -408,6 +408,19 @@ void MixComposer::JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& curre
     // (to, home, morning.; not と, 褒め, morning。).
     const bool englishSentence =
         std::all_of(whole.begin(), whole.end(), [](const ChunkJudge::Judgement& j) { return j.english; });
+    // Off (SetRejudgeSettled): the chunks shown stay as they are shown; only
+    // the chunk being converted takes the sentence's judgement.
+    const auto takeCurrent = [&] {
+        if (current && !TypedWithCapitals(currentKeys) && whole.back().english != current->english &&
+            !(SingleVowelKana(currentKeys) && whole.back().english)) {
+            current = whole.back();
+        }
+        RecountSentence();
+    };
+    if (!rejudgeSettled_) {
+        takeCurrent();
+        return;
+    }
     // No English sentence (any more): each chunk's English as it was taken.
     if (!englishSentence) {
         for (auto& chunk : settled_) {
@@ -461,11 +474,7 @@ void MixComposer::JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& curre
             if (chunk.marksOnly) chunk.english = typedMarks(chunk.typed);
         }
     }
-    if (current && !TypedWithCapitals(currentKeys) && whole.back().english != current->english &&
-        !(SingleVowelKana(currentKeys) && whole.back().english)) {
-        current = whole.back();
-    }
-    RecountSentence();
+    takeCurrent();
 }
 
 }  // namespace tekito::mix

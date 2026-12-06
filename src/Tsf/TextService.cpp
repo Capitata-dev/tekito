@@ -386,6 +386,7 @@ void TextService::ApplySettings() {
     const auto rows = static_cast<std::size_t>(userSettings_.candidateRows);
     state_.SetPageSizes(rows ? rows : 5, rows ? rows : 10);
     state_.SetDoubleSpacePeriod(userSettings_.english.doubleSpacePeriod);
+    state_.SetCorrectAtBoundary(userSettings_.english.correctAtBoundary);
     japanesePage_ = userdata::JapanesePageSize(userSettings_);
 }
 

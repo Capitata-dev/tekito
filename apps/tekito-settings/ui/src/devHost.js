@@ -27,6 +27,8 @@ const settingDefaults = {
   switchOrder: 1234,
   japaneseKanjiNames: false,
   mixCorrection: true,
+  mixRejudgeSettled: true,
+  correctAtBoundary: true,
   spacelessEnglish: true,
   spacelessEnglishAlways: false,
   mixSettledMarker: false,
