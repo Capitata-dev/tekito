@@ -472,7 +472,7 @@ void ShowEnglishCandidates(Testbed& bed) {
         bed.candidates.Hide();
         return;
     }
-    auto rows = state.Candidates();
+    auto rows = bed.en.typing.Rows();
     if (bed.settings.meaningsEnabled) {
         const auto& meanings = ja::ProcessMeanings();
         for (std::size_t i = state.PageStart(); i < rows.size() && i < state.PageStart() + state.VisibleCount(); ++i) {
@@ -623,6 +623,12 @@ public:
         if (!bed_.text.ends_with(shown)) return;
         bed_.text.erase(bed_.text.size() - shown.size());
         bed_.text += typed;
+    }
+    bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& text) override {
+        if (!en_.composing || !bed_.text.ends_with(shown)) return false;
+        bed_.text.erase(bed_.text.size() - shown.size());
+        bed_.text += text;
+        return true;
     }
     // Placed once the page is drawn (ShowEnglishCandidates).
     bool ShowCandidates() override {

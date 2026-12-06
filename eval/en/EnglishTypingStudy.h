@@ -38,8 +38,10 @@ struct EnglishStudyOptions {
     // compare with the same sentences typed right (eval/typo-study.py).
     std::filesystem::path typed;
     std::filesystem::path writeWords;
-    // With --typed: each word's Space looks at the word before it again
-    // (IConversionEngine::Recheck), as the text service may.
+    // With --typed: each word looks at the word before it again
+    // (IConversionEngine::Recheck), as English typing does: the word it was
+    // meant as goes among the word before's choices, second, and the text
+    // is left as it is (EnglishTyping::OfferWordBefore).
     bool nextWord{false};
 };
 

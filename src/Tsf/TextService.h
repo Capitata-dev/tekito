@@ -265,6 +265,9 @@ private:
     // Puts `typed` in place of `shown` right before the caret, when it is there.
     void ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCookie, const std::wstring& shown,
                             const std::wstring& typed);
+    // Puts `text` in place of `shown` right before the composition, when it
+    // is there; whether it was.
+    bool ReplaceBeforeComposition(TfEditCookie editCookie, const std::wstring& shown, const std::wstring& text);
     // Inserts `open` and `close` at the selection with the caret between.
     HRESULT InsertPairAtSelection(ITfContext* context, TfEditCookie editCookie, const std::wstring& open,
                                   const std::wstring& close);

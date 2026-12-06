@@ -134,6 +134,7 @@ inline void ApplyMixSettings(mix::MixComposer& composer, const UserSettings& set
     EnglishTypingOptions options;
     options.smartPunctuation = english.smartPunctuation;
     options.bracketPairs = english.bracketPairs;
+    options.wordBefore = english.wordBeforeCheck;
     auto& conversion = options.conversion;
     conversion.correctionEnabled = english.correction;
     conversion.capitalizedCorrection = english.capitalizedCorrection;

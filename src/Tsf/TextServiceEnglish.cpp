@@ -98,6 +98,9 @@ public:
     void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
         service_.ReplaceBeforeCaret(context_, cookie_, shown, typed);
     }
+    bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& text) override {
+        return service_.ReplaceBeforeComposition(cookie_, shown, text);
+    }
     bool ShowCandidates() override { return service_.ShowCandidates(context_, cookie_); }
     void HideCandidates() override { service_.candidateWindow_.Hide(); }
 
@@ -321,6 +324,22 @@ void TextService::ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCooki
         return;
     }
     (void)range->SetText(editCookie, 0, typed.c_str(), static_cast<LONG>(typed.size()));
+}
+
+bool TextService::ReplaceBeforeComposition(TfEditCookie editCookie, const std::wstring& shown,
+                                           const std::wstring& text) {
+    if (!composition_ || shown.empty()) return false;
+    ComPtr<ITfRange> range;
+    ComPtr<ITfRange> before;
+    if (FAILED(composition_->GetRange(range.Put())) || FAILED(range->Clone(before.Put()))) return false;
+    LONG moved = 0;
+    const LONG length = static_cast<LONG>(shown.size());
+    if (FAILED(before->Collapse(editCookie, TF_ANCHOR_START)) ||
+        FAILED(before->ShiftStart(editCookie, -length, &moved, nullptr)) || moved != -length ||
+        ReadRangeText(before.Get(), editCookie) != shown) {
+        return false;
+    }
+    return SUCCEEDED(before->SetText(editCookie, 0, text.c_str(), static_cast<LONG>(text.size())));
 }
 
 void TextService::TakeBackSpaceBefore(ITfContext* context, TfEditCookie editCookie) {

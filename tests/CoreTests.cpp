@@ -667,6 +667,11 @@ public:
     void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
         if (text.ends_with(shown)) text = text.substr(0, text.size() - shown.size()) + typed;
     }
+    bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& replaced) override {
+        if (!composing || !text.ends_with(shown)) return false;
+        text = text.substr(0, text.size() - shown.size()) + replaced;
+        return true;
+    }
     bool ShowCandidates() override { return listShown = true; }
     void HideCandidates() override { listShown = false; }
 };
@@ -685,6 +690,11 @@ public:
         fixed.text = L"fixed";
         result.candidates.push_back(fixed);
         return result;
+    }
+    // urn before "the" was meant as run.
+    std::optional<std::wstring> Recheck(std::wstring_view word, std::wstring_view, std::wstring_view following) const override {
+        if (word == L"urn" && following == L"the") return std::wstring(L"run");
+        return std::nullopt;
     }
 };
 
@@ -789,6 +799,46 @@ void TestEnglishTyping() {
         Require(typing.Handle(document, input(Kind::Cancel)) == tekito::EnglishOutcome::Taken &&
                     document.composition == L"ab",
                 "Esc goes back to the word as typed");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument document;
+        document.text = L"I have to ";
+        type(typing, document, L"urn");
+        (void)typing.Handle(document, input(Kind::Convert));
+        type(typing, document, L"the");
+        const auto rows = typing.Rows();
+        Require(document.text == L"I have to urn " && rows.size() == 3 && rows[1].text == L"run the" &&
+                    typing.Machine().Candidates()[1].text == L"the",
+                "the word before, looked at again, is offered put right after the word as typed");
+        Require(typing.Handle(document, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    document.text == L"I have to urn ",
+                "Space never takes it");
+        tekito::EnglishInput pick = input(Kind::CandidateSelection);
+        pick.candidateIndex = 1;
+        Require(typing.Handle(document, pick) == tekito::EnglishOutcome::Taken && document.text == L"I have to run " &&
+                    document.composition == L"the",
+                "choosing it puts the word before right");
+        Require(typing.Handle(document, input(Kind::Cancel)) == tekito::EnglishOutcome::Taken &&
+                    document.text == L"I have to urn ",
+                "Esc puts it back");
+        (void)typing.Handle(document, pick);
+        Require(typing.Handle(document, input(Kind::Commit)) == tekito::EnglishOutcome::Taken &&
+                    document.text == L"I have to run the",
+                "and Enter keeps it");
+
+        tekito::EnglishTyping off;
+        off.SetEngine(&engine);
+        tekito::EnglishTypingOptions options;
+        options.wordBefore = false;
+        off.SetOptions(options);
+        StringDocument plain;
+        plain.text = L"I have to ";
+        type(off, plain, L"urn");
+        (void)off.Handle(plain, input(Kind::Convert));
+        type(off, plain, L"the");
+        Require(off.Rows().size() == 2, "off, the word before is not offered");
     }
 }
 

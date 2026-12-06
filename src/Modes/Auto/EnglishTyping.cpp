@@ -24,6 +24,8 @@ EnglishInput Of(Kind kind, wchar_t character = 0) {
 
 EnglishOutcome Done(bool worked) { return worked ? EnglishOutcome::Taken : EnglishOutcome::Failed; }
 
+bool PutsWordBeforeRight(const Candidate& candidate) { return !candidate.wordBeforeMeant.empty(); }
+
 }  // namespace
 
 std::optional<EnglishInput> EnglishTyping::TranslateKey(keys::KeyChord chord, wchar_t typed,
@@ -112,11 +114,83 @@ void EnglishTyping::Reset() noexcept {
     machine_.Reset();
     raw_.clear();
     symbol_ = false;
+    leftTyped_.clear();
+    leftShown_.clear();
+    beforeShown_.clear();
+    beforeMeant_.clear();
 }
 
 bool EnglishTyping::EndComposition(EnglishDocument& document) {
     symbol_ = false;
+    // The word before stays as the candidate taken left it.
+    beforeShown_.clear();
+    beforeMeant_.clear();
     return document.EndComposition();
+}
+
+std::vector<Candidate> EnglishTyping::Rows() const {
+    auto rows = machine_.Candidates();
+    for (auto& row : rows) {
+        if (PutsWordBeforeRight(row)) row.text = row.wordBeforeMeant + row.text;
+    }
+    return rows;
+}
+
+void EnglishTyping::LeaveWord(const std::wstring& typed, const std::wstring& shown) {
+    leftTyped_.clear();
+    leftShown_.clear();
+    // One word and its one space.
+    if (shown.size() < 2 || shown.back() != L' ' || shown.find(L' ') != shown.size() - 1) return;
+    leftTyped_ = typed;
+    leftShown_ = shown.substr(0, shown.size() - 1);
+}
+
+void EnglishTyping::OfferWordBefore(const std::wstring& preceding, std::vector<Candidate>& candidates) const {
+    if (!options_.wordBefore || !engine_ || leftShown_.empty() || candidates.empty()) return;
+    // The word before is still there, with its space, right before this one.
+    const std::wstring ending = leftShown_ + L" ";
+    if (!preceding.ends_with(ending)) return;
+    const std::wstring_view before(preceding.data(), preceding.size() - ending.size());
+    // As typed, it is looked at as it is; put right by Space, the fix is.
+    const auto meant = leftTyped_ == leftShown_ ? engine_->Recheck(leftShown_, before, raw_)
+                                                : engine_->Revise(leftTyped_, leftShown_, before, raw_);
+    if (!meant || *meant == leftShown_) return;
+    // This word as typed, after it in the list: Space never takes it.
+    const auto original = std::find_if(candidates.begin(), candidates.end(), [&](const Candidate& candidate) {
+        return candidate.isOriginal || candidate.text == raw_;
+    });
+    Candidate offer;
+    offer.text = original != candidates.end() ? original->text : raw_;
+    offer.label = SemanticLabel::Suggestion;
+    offer.policyFlags = CandidatePolicySuggestOnly;
+    offer.sourceFlags = CandidateSourceWordBefore;
+    offer.wordBefore = ending;
+    offer.wordBeforeMeant = *meant + L" ";
+    const std::size_t at = original != candidates.end()
+                               ? static_cast<std::size_t>(std::distance(candidates.begin(), original)) + 1
+                               : 1;
+    candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(std::min(at, candidates.size())),
+                      std::move(offer));
+}
+
+void EnglishTyping::MatchWordBefore(EnglishDocument& document, const Candidate* shown) {
+    const bool wanted = shown && PutsWordBeforeRight(*shown);
+    if (!beforeMeant_.empty()) {
+        if (wanted && shown->wordBeforeMeant == beforeMeant_) return;
+        (void)document.ReplaceBeforeComposition(beforeMeant_, beforeShown_);
+        beforeShown_.clear();
+        beforeMeant_.clear();
+    }
+    if (wanted && document.ReplaceBeforeComposition(shown->wordBefore, shown->wordBeforeMeant)) {
+        beforeShown_ = shown->wordBefore;
+        beforeMeant_ = shown->wordBeforeMeant;
+    }
+}
+
+const Candidate* EnglishTyping::ShownCandidate() const noexcept {
+    const auto& candidates = machine_.Candidates();
+    if (machine_.State() != CompositionState::Cycling || machine_.SelectedIndex() >= candidates.size()) return nullptr;
+    return &candidates[machine_.SelectedIndex()];
 }
 
 bool EnglishTyping::FinishWord(EnglishDocument& document) {
@@ -129,6 +203,7 @@ bool EnglishTyping::FinishWord(EnglishDocument& document) {
 }
 
 bool EnglishTyping::Show(EnglishDocument& document, const std::wstring& text) {
+    shown_ = text;
     if (!options_.smartPunctuation) return document.ReplaceComposition(text);
     std::wstring shown = text;
     std::replace(shown.begin(), shown.end(), L'\'', L'’');
@@ -148,6 +223,7 @@ void EnglishTyping::Refresh(EnglishDocument& document) {
     request.capitalization.origin = capitalization_;
     request.options = options_.conversion;
     auto result = engine_->Convert(request);
+    OfferWordBefore(request.context.precedingText, result.candidates);
     machine_.BeginOrUpdate(raw_, std::move(result.candidates));
     ShowCandidates(document);
 }
@@ -179,10 +255,12 @@ void EnglishTyping::LearnDecision(std::size_t selectedIndex, bool explicitSelect
     const auto& candidates = machine_.Candidates();
     if (!Learns() || raw_.empty() || selectedIndex >= candidates.size()) return;
     const auto& selected = candidates[selectedIndex];
-    if (selected.text.empty()) return;
+    // The word before put right says nothing about this one, which it
+    // leaves as typed.
+    if (selected.text.empty() || PutsWordBeforeRight(selected)) return;
     for (std::size_t index = 0; index < candidates.size(); ++index) {
         const auto& candidate = candidates[index];
-        if (candidate.text.empty()) continue;
+        if (candidate.text.empty() || PutsWordBeforeRight(candidate)) continue;
         words_->RecordExposure(raw_, candidate.text);
         if (index != selectedIndex) words_->RecordNonSelection(raw_, candidate.text);
     }
@@ -248,6 +326,7 @@ EnglishOutcome EnglishTyping::Printable(EnglishDocument& document, wchar_t chara
         return Done(document.Insert(std::wstring(1, character)));
     }
     if (machine_.OnPrintable().kind == ActionKind::CommitAndStartNext) {
+        LeaveWord(raw_, shown_);
         if (!EndComposition(document)) return EnglishOutcome::Failed;
         document.HideCandidates();
         raw_.clear();
@@ -348,6 +427,7 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
         const auto action = machine_.OnSpace();
         if (action.kind == ActionKind::CommitAndStartNext) {
             learnKept(rawBefore, candidateBefore, explicitSelection);
+            LeaveWord(rawBefore, action.text);
             if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
             document.HideCandidates();
             raw_.clear();
@@ -357,6 +437,7 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
         const auto selectedAfter = machine_.SelectedIndex();
         if (explicitSelection && selectedAfter < candidates.size()) LearnSocialSelection(candidates[selectedAfter]);
         if (!Show(document, action.text)) return EnglishOutcome::Failed;
+        MatchWordBefore(document, ShownCandidate());
         if (action.showCandidates) {
             ShowCandidates(document);
         } else {
@@ -379,6 +460,7 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
         }
         if (action.kind != ActionKind::ReplaceComposition) return EnglishOutcome::NotTaken;
         if (!Show(document, action.text)) return EnglishOutcome::Failed;
+        MatchWordBefore(document, ShownCandidate());
         ShowCandidates(document);
         return EnglishOutcome::Taken;
     }
@@ -395,6 +477,7 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
             if (Learns() && socialBefore && social_) social_->RecordUndo(SocialTrigger(), candidateBefore);
             raw_ = action.text;
             if (!Show(document, raw_)) return EnglishOutcome::Failed;
+            MatchWordBefore(document, nullptr);
             ShowCandidates(document);
             return EnglishOutcome::Taken;
         }
@@ -421,6 +504,7 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
         const auto action = machine_.OnPunctuation(input.character, input.punctuationRole);
         if (action.kind != ActionKind::ReplaceComposition) return EnglishOutcome::NotTaken;
         learnKept(rawBefore, candidateBefore, true);
+        LeaveWord({}, {});
         if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
         document.HideCandidates();
         raw_.clear();
@@ -439,6 +523,7 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
             return EnglishOutcome::NotTaken;
         }
         if (!Show(document, action.text)) return EnglishOutcome::Failed;
+        MatchWordBefore(document, nullptr);
         if (action.kind == ActionKind::RestoreOriginal) {
             learnUndo(candidateBefore);
             raw_ = action.text;
@@ -464,6 +549,7 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
             return EnglishOutcome::NotTaken;
         }
         learnKept(rawBefore, candidateBefore, true);
+        LeaveWord({}, {});
         if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
         document.HideCandidates();
         raw_.clear();
@@ -471,6 +557,7 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
     }
 
     case Kind::EndWord:
+        LeaveWord({}, {});
         if (!EndComposition(document)) return EnglishOutcome::Failed;
         document.HideCandidates();
         machine_.Reset();

@@ -66,6 +66,8 @@ enum CandidateSourceFlags : std::uint32_t {
     CandidateSourceDoubledWord = 1u << 21,
     // English typed without spaces, with its spaces (seeyouonmonday).
     CandidateSourceRunTogether = 1u << 22,
+    // The word before put right along with this one (Candidate::wordBefore).
+    CandidateSourceWordBefore = 1u << 23,
 };
 
 enum SocialRangeTier : std::uint8_t {
@@ -101,6 +103,11 @@ struct Candidate {
     // The candidate window draws a thin line above it: candidates of another
     // kind start here (a phrase's own after ones over the phrases after it).
     bool groupStart{false};
+    // The word before, already in the document, put right along with this
+    // one (have to urn the: run the): as it is there and as it becomes,
+    // each with the space after it. Only choosing the candidate changes it.
+    std::wstring wordBefore;
+    std::wstring wordBeforeMeant;
 
     bool operator==(const Candidate&) const = default;
 };

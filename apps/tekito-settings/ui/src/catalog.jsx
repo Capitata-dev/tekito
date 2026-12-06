@@ -362,6 +362,7 @@ export function catalog(ctx) {
       ),
     }),
     toggle("auto.doubled", "auto", "slips", "repeat", a.doubled, "doubledWordCheck", { detail: true, tag: "doubled" }),
+    toggle("auto.wordBefore", "auto", "slips", "history", a.wordBefore, "wordBeforeCheck", { detail: true, tag: "wordBefore" }),
     toggle("auto.completion", "auto", "predict", "short_text", a.completion, "completionEnabled", { tag: "completion" }),
     toggle("auto.nextWord", "auto", "predict", "text_select_end", a.next, "nextWordPrediction", { tag: "nextWord" }),
     row({

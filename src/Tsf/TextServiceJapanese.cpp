@@ -514,7 +514,7 @@ void TextService::MarkMeanings(std::vector<Candidate>& candidates, std::size_t f
 }
 
 std::vector<Candidate> TextService::EnglishRows() const {
-    auto rows = english_.Machine().Candidates();
+    auto rows = english_.Rows();
     MarkMeanings(rows, english_.Machine().PageStart(), english_.Machine().VisibleCount());
     return rows;
 }

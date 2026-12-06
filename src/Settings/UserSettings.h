@@ -31,6 +31,10 @@ struct AutoSettings {
     // A word typed twice in a row ("the the"): taking it out is offered as
     // a candidate, never done by itself.
     bool doubledWordCheck{true};
+    // The word before looked at again once the next one is typed: the word
+    // it was likely meant as is offered as a candidate, never put in by
+    // itself (have to urn the: run the).
+    bool wordBeforeCheck{true};
     // 0 = either (as typed), 1 = American, 2 = British (tekito::EnglishVariety).
     int spelling{0};
     // A word typed with a capital mid-sentence is put right too

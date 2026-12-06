@@ -406,34 +406,23 @@ int RunTyped(const EnglishStudyOptions& options) {
             for (std::size_t c = 0; c < candidates.size() && c < 9; ++c) choices.push_back(candidates[c].text);
             text.replace(word.begin, word.text.size(), after);
             shift += static_cast<std::ptrdiff_t>(after.size()) - static_cast<std::ptrdiff_t>(word.text.size());
-            // The word before, kept as typed or put right, looked at again.
+            // The word before, kept as typed or put right, looked at again
+            // with this word as typed: offered, second among its choices.
             if (options.nextWord && !done.empty()) {
                 auto& previous = done.back();
                 const auto preceding = text.substr(0, previous.begin);
                 const auto meant = previous.after == previous.typed
-                                       ? engine->Recheck(previous.after, preceding, after)
-                                       : engine->Revise(previous.typed, previous.after, preceding, after);
-                if (meant) {
-                    text.replace(previous.begin, previous.after.size(), *meant);
-                    const auto grown = static_cast<std::ptrdiff_t>(meant->size()) -
-                                       static_cast<std::ptrdiff_t>(previous.after.size());
-                    shift += grown;
-                    word.begin = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(word.begin) + grown);
-                    previous.after = *meant;
+                                       ? engine->Recheck(previous.after, preceding, word.text)
+                                       : engine->Revise(previous.typed, previous.after, preceding, word.text);
+                if (meant && *meant != previous.after) {
+                    auto& offered = previous.choices;
+                    std::erase(offered, *meant);
+                    offered.insert(offered.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(1, offered.size())),
+                                   *meant);
+                    if (offered.size() > 9) offered.resize(9);
                 }
             }
             done.push_back({word.begin, word.text, after, std::move(choices)});
-        }
-        // The sentence's last word, kept as typed, looked at again when a
-        // mark ends the sentence (TextService does on . ! ?).
-        if (options.nextWord && !done.empty() && done.back().after == done.back().typed) {
-            auto& last = done.back();
-            const std::size_t end = last.begin + last.after.size();
-            const std::wstring_view following = std::wstring_view(text).substr(std::min(end, text.size()));
-            if (const auto meant = engine->Recheck(last.after, text.substr(0, last.begin), following)) {
-                text.replace(last.begin, last.after.size(), *meant);
-                last.after = *meant;
-            }
         }
         // TEKITO_EVAL_OUTPUT: the sentence as it ends up (source, id, text),
         // as the real-input benchmark writes it; an id "source:id" gives both.

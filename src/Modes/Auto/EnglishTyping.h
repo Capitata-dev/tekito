@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace tekito {
 
@@ -96,6 +97,11 @@ public:
     // `shown` right before the caret goes back to `typed`; nothing happens
     // when it is not there.
     virtual void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) = 0;
+    // `shown` right before the composition becomes `text`; whether it was
+    // there to change.
+    virtual bool ReplaceBeforeComposition(const std::wstring& /*shown*/, const std::wstring& /*text*/) {
+        return false;
+    }
     // The candidate list, as the state machine has it; whether it is shown
     // (the user may have turned it off).
     virtual bool ShowCandidates() = 0;
@@ -109,6 +115,9 @@ struct EnglishTypingOptions {
     bool smartPunctuation{false};
     // An opening bracket comes with its closing one.
     bool bracketPairs{false};
+    // The word before, looked at again once this one is typed, offered put
+    // right as a candidate (Candidate::wordBefore).
+    bool wordBefore{true};
     // How words are put right and offered; `conversion.special` also says
     // which symbols' spellings and sums are offered.
     ConversionOptions conversion;
@@ -154,6 +163,9 @@ public:
     [[nodiscard]] const InputStateMachine& Machine() const noexcept { return machine_; }
     // The word as typed.
     [[nodiscard]] const std::wstring& RawText() const noexcept { return raw_; }
+    // The candidate list as shown: a candidate that puts the word before
+    // right shows it too (run the).
+    [[nodiscard]] std::vector<Candidate> Rows() const;
 
 private:
     [[nodiscard]] std::optional<SpecialConversions::Ending> SpecialEnding(std::wstring_view preceding,
@@ -164,6 +176,17 @@ private:
     bool Show(EnglishDocument& document, const std::wstring& text);
     void Refresh(EnglishDocument& document);
     void ShowCandidates(EnglishDocument& document);
+    // The word before, looked at again now this one is typed: the candidate
+    // that puts it right, added to the list.
+    void OfferWordBefore(const std::wstring& preceding, std::vector<Candidate>& candidates) const;
+    // The word before as the candidate shown (`shown`, none for no
+    // candidate) has it: put right, or back as it was.
+    void MatchWordBefore(EnglishDocument& document, const Candidate* shown);
+    // The candidate the composition shows, once one was taken (Space or the
+    // list); none for the word as typed.
+    [[nodiscard]] const Candidate* ShownCandidate() const noexcept;
+    // The word this one ends (`shown`, with any space after it), as typed.
+    void LeaveWord(const std::wstring& typed, const std::wstring& shown);
     EnglishOutcome SpecialEnd(EnglishDocument& document, wchar_t character);
     EnglishOutcome SmartPunctuation(EnglishDocument& document, wchar_t character);
     EnglishOutcome Printable(EnglishDocument& document, wchar_t character, const std::wstring& markFixShown,
@@ -189,7 +212,17 @@ private:
     // back as typed.
     std::wstring markFixShown_;
     std::wstring markFixTyped_;
+    // What the composition shows, as Show last put it.
+    std::wstring shown_;
     bool sentenceStart_{false};
+    // The word last left with a space after it, as typed and as shown (no
+    // space): the one the next word looks at again.
+    std::wstring leftTyped_;
+    std::wstring leftShown_;
+    // The word before as a candidate put it right (with its space), while
+    // that candidate is shown.
+    std::wstring beforeShown_;
+    std::wstring beforeMeant_;
     CapitalizationOrigin capitalization_{CapitalizationOrigin::Unknown};
 };
 

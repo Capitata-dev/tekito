@@ -69,6 +69,7 @@ export const settingTags = {
   spelling: [...EM, "slips", "notation"],
   spaceless: [...EM, "slips"],
   doubled: [...EM, "slips"],
+  wordBefore: [E, "slips", "list"],
   // 表記
   punctuation: [...JM, "notation"],
   numbers: [...JM, "notation"],

@@ -116,6 +116,7 @@ const settingDefaults = {
   japaneseEnglishSpacing: false,
   nextWordPrediction: true,
   doubledWordCheck: true,
+  wordBeforeCheck: true,
   englishSpelling: 0,
   altSwitches: false,
   altLeftMode: 2,

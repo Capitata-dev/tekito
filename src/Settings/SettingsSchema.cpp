@@ -102,6 +102,7 @@ const Setting kSettings[] = {
     TEKITO_NUMBER(Auto, "social_expression_range", L"socialExpressionRange", english.socialExpressionRange, 0, 4, nullptr),
     TEKITO_SWITCH(Auto, "next_word_prediction", L"nextWordPrediction", english.nextWordPrediction, nullptr),
     TEKITO_SWITCH(Auto, "doubled_word_check", L"doubledWordCheck", english.doubledWordCheck, nullptr),
+    TEKITO_SWITCH(Auto, "word_before_check", L"wordBeforeCheck", english.wordBeforeCheck, nullptr),
     TEKITO_NUMBER(Auto, "english_spelling", L"englishSpelling", english.spelling, 0, 2, nullptr),
     TEKITO_SWITCH(Auto, "double_space_period", L"doubleSpacePeriod", english.doubleSpacePeriod, nullptr),
     TEKITO_SWITCH(Auto, "correct_at_boundary", L"correctAtBoundary", english.correctAtBoundary, nullptr),
