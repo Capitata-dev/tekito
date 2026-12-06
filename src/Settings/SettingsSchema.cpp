@@ -36,6 +36,7 @@ const Setting kSettings[] = {
             [](const UserSettings& s) { return ValidSwitchOrder(s.switchOrder) ? s.switchOrder : 1234; },
             [](UserSettings& s, int value) { if (ValidSwitchOrder(value)) s.switchOrder = value; }, nullptr},
     TEKITO_NUMBER(Common, "switch_modes", L"switchModes", switchModes, 0, 15, nullptr),
+    TEKITO_NUMBER(Common, "key_preset", L"keyPreset", keyPreset, 0, 2, nullptr),
     TEKITO_NUMBER(Common, "toggle_key", L"toggleKey", toggleKey, 0, 3, nullptr),
     TEKITO_NUMBER(Common, "keyboard_type", L"keyboardType", keyboardType, 0, 2, nullptr),
     TEKITO_SWITCH(Common, "alt_switches", L"altSwitches", altSwitches, nullptr),

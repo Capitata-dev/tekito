@@ -173,9 +173,10 @@ enum class Layout : std::uint8_t { Japanese, Us };
 [[nodiscard]] std::vector<InputMode> ModeRound(std::wstring_view argument);
 [[nodiscard]] std::wstring ModeRoundText(std::span<const InputMode> modes);
 
-// The settings the keys were chosen with before the table (UserSettings
-// up to 1.1): the switch key, the Alt keys and the switch round.
-struct EarlierKeySettings {
+// The mode keys as Settings' simple rows choose them (UserSettings): the
+// switch key, the Alt keys and the switch round. The keymap is the preset,
+// these choices over it, then the user's own changes (KeymapFor).
+struct KeyChoices {
     int toggleKey{1};     // 0 none, 1 the keyboard's own, 2 Ctrl+Space, 3 Ctrl+Shift+Space
     bool altSwitches{false};
     int altLeftMode{2};   // 0 Japanese, 1 Mix, 2 Auto, 3 Direct, 4 none
@@ -183,7 +184,7 @@ struct EarlierKeySettings {
     int switchModes{1 | 2 | 4};
     int switchOrder{1234};
 };
-// The changes to TEKITO's own preset that do what they did.
-[[nodiscard]] std::wstring ChangesFromEarlier(const EarlierKeySettings& earlier);
+// The changes to a preset that make its mode keys do what `choices` say.
+[[nodiscard]] std::wstring ChangesForChoices(const KeyChoices& choices);
 
 }  // namespace tekito::keys

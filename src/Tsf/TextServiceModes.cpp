@@ -7,6 +7,7 @@
 
 #include "Japanese/Composition/JapaneseData.h"
 #include "Modes/Auto/EnglishKeys.h"
+#include "Settings/KeySettings.h"
 #include "Tsf/Compartments.h"
 #include "Tsf/Diagnostics.h"
 #include "Tsf/JapaneseKeyPress.h"
@@ -373,16 +374,7 @@ void TextService::ApplyModeKey(ITfContext* context, const ModeKey& key) {
 
 void TextService::RebuildKeymap() {
     const auto layout = userdata::UsesJapaneseKeyboard(userSettings_.keyboardType) ? keys::Layout::Japanese : keys::Layout::Us;
-    // The keys chosen with the earlier settings (the switch key, the Alt
-    // keys and the round), as changes to TEKITO's own table.
-    keys::EarlierKeySettings earlier;
-    earlier.toggleKey = userSettings_.toggleKey;
-    earlier.altSwitches = userSettings_.altSwitches;
-    earlier.altLeftMode = userSettings_.altLeftMode;
-    earlier.altRightMode = userSettings_.altRightMode;
-    earlier.switchModes = userSettings_.switchModes;
-    earlier.switchOrder = userSettings_.switchOrder;
-    keymap_ = keys::WithChanges(keys::PresetKeymap(0, layout), keys::ChangesFromEarlier(earlier));
+    keymap_ = userdata::KeymapFor(userSettings_, layout);
     altKeys_ = std::any_of(keymap_.Rows().begin(), keymap_.Rows().end(), [](const keys::Assignment& row) {
         return row.chord.key == keys::Key::LeftAlt || row.chord.key == keys::Key::RightAlt;
     });

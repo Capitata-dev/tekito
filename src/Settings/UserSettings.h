@@ -238,6 +238,12 @@ struct UserSettings {
     // Meanings are in the language Settings is shown in when one is known
     // (an English word in Japanese, a Japanese word in English).
     bool meaningsInUiLanguage{true};
+    // Which key does what (Article 3): the preset (keys::PresetKeymap: 0
+    // TEKITO's own), the mode keys chosen below over it, then the user's
+    // own changes to single keys (keys::WithChanges text), kept in user.db
+    // as text (KeymapFor).
+    int keyPreset{0};
+    std::wstring keyChanges;
     // Key that switches the mode: 0 = none, 1 = the keyboard's own
     // (Hankaku/Zenkaku on a Japanese keyboard, Alt+` on a US one),
     // 2 = Ctrl+Space, 3 = Ctrl+Shift+Space. Only this key switches.

@@ -287,13 +287,13 @@ std::wstring ModeRoundText(std::span<const InputMode> modes) {
     return text;
 }
 
-std::wstring ChangesFromEarlier(const EarlierKeySettings& earlier) {
+std::wstring ChangesForChoices(const KeyChoices& choices) {
     // The round: the modes switched to (bits 1 Japanese, 2 Mix, 4 Auto,
     // 8 Direct), in the order of the digits (1 Japanese ... 4 Direct).
     constexpr InputMode kByDigit[] = {InputMode::Japanese, InputMode::Mixed, InputMode::Convert, InputMode::Direct};
     std::array<int, 4> digits{1, 2, 3, 4};
-    if (earlier.switchOrder >= 1234 && earlier.switchOrder <= 4321) {
-        int order = earlier.switchOrder;
+    if (choices.switchOrder >= 1234 && choices.switchOrder <= 4321) {
+        int order = choices.switchOrder;
         std::array<int, 4> read{};
         int seen = 0;
         bool valid = true;
@@ -307,17 +307,17 @@ std::wstring ChangesFromEarlier(const EarlierKeySettings& earlier) {
     }
     std::vector<InputMode> round;
     for (const int digit : digits) {
-        if ((earlier.switchModes & (1 << (digit - 1))) != 0) round.push_back(kByDigit[digit - 1]);
+        if ((choices.switchModes & (1 << (digit - 1))) != 0) round.push_back(kByDigit[digit - 1]);
     }
     const std::wstring roundText = ModeRoundText(round);
     std::wstring changes;
     // The switch key: the keyboard's own (Hankaku/Zenkaku, Alt+` on a US
     // keyboard), Ctrl+Space or Ctrl+Shift+Space, or none.
-    const bool ownKey = earlier.toggleKey == 1;
+    const bool ownKey = choices.toggleKey == 1;
     if (!ownKey) {
         changes += L"-\tAny\tHankakuZenkaku\n-\tAny\tShift+HankakuZenkaku\n-\tAny\tAlt+HankakuZenkaku\n-\tAny\tAlt+`\n";
     }
-    const std::wstring keyText = earlier.toggleKey == 2 ? L"Ctrl+Space" : earlier.toggleKey == 3 ? L"Ctrl+Shift+Space" : L"";
+    const std::wstring keyText = choices.toggleKey == 2 ? L"Ctrl+Space" : choices.toggleKey == 3 ? L"Ctrl+Shift+Space" : L"";
     if (!keyText.empty()) changes += L"+\tAny\t" + keyText + L"\tNextMode\t" + roundText + L'\n';
     if (ownKey && roundText != L"japanese,mix,auto") {
         for (const auto* key : {L"HankakuZenkaku", L"Shift+HankakuZenkaku", L"Alt+HankakuZenkaku", L"Alt+`"}) {
@@ -325,13 +325,13 @@ std::wstring ChangesFromEarlier(const EarlierKeySettings& earlier) {
         }
     }
     // An Alt pressed alone: to the mode chosen for it.
-    if (earlier.altSwitches) {
+    if (choices.altSwitches) {
         constexpr std::wstring_view kTo[] = {L"ToJapanese", L"ToMix", L"ToAuto", L"ToDirect"};
         const auto alt = [&](std::wstring_view key, int mode) {
             if (mode >= 0 && mode < 4) changes += L"+\tAny\t" + std::wstring(key) + L'\t' + std::wstring(kTo[mode]) + L'\n';
         };
-        alt(L"LeftAlt", earlier.altLeftMode);
-        alt(L"RightAlt", earlier.altRightMode);
+        alt(L"LeftAlt", choices.altLeftMode);
+        alt(L"RightAlt", choices.altRightMode);
     }
     return changes;
 }

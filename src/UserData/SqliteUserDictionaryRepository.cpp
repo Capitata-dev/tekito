@@ -39,6 +39,11 @@ constexpr const char* kCreateSchema =
     "key TEXT PRIMARY KEY NOT NULL,"
     "value INTEGER NOT NULL"
     ");"
+    // Settings kept as text (UserSettings::keyChanges).
+    "CREATE TABLE IF NOT EXISTS text_settings ("
+    "key TEXT PRIMARY KEY NOT NULL,"
+    "value TEXT NOT NULL"
+    ");"
     "CREATE TABLE IF NOT EXISTS user_learning ("
     "word TEXT PRIMARY KEY NOT NULL,"
     "candidate_selections INTEGER NOT NULL DEFAULT 0,"
@@ -365,6 +370,20 @@ bool SqliteUserDictionaryRepository::LoadSettings(UserSettings& settings) const 
         success = stepResult == SQLITE_DONE;
         sqlite3_finalize(statement);
     }
+    if (success) {
+        statement = nullptr;
+        constexpr const char* textQuery = "SELECT value FROM text_settings WHERE key = 'key_changes';";
+        if (sqlite3_prepare_v2(database_, textQuery, -1, &statement, nullptr) != SQLITE_OK) return false;
+        stepResult = sqlite3_step(statement);
+        if (stepResult == SQLITE_ROW) {
+            if (const auto* text = static_cast<const wchar_t*>(sqlite3_column_text16(statement, 0))) {
+                loaded.keyChanges = text;
+            }
+            stepResult = sqlite3_step(statement);
+        }
+        success = stepResult == SQLITE_DONE;
+        sqlite3_finalize(statement);
+    }
     if (success) settings = std::move(loaded);
     return success;
     } catch (...) {
@@ -416,6 +435,15 @@ bool SqliteUserDictionaryRepository::SaveSettings(const UserSettings& settings) 
             sqlite3_reset(statement);
             sqlite3_clear_bindings(statement);
         }
+        if (statement) sqlite3_finalize(statement);
+        statement = nullptr;
+    }
+    if (success) {
+        constexpr const char* textQuery =
+            "INSERT INTO text_settings (key, value) VALUES ('key_changes', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+        success = sqlite3_prepare_v2(database_, textQuery, -1, &statement, nullptr) == SQLITE_OK &&
+                  BindText16(statement, 1, settings.keyChanges) && sqlite3_step(statement) == SQLITE_DONE;
         if (statement) sqlite3_finalize(statement);
     }
 

@@ -21,6 +21,7 @@
 #include "Modes/Auto/EnglishKeys.h"
 #include "Modes/Auto/EnglishTyping.h"
 #include "Modes/Auto/InputStateMachine.h"
+#include "Settings/KeySettings.h"
 #include "Settings/SettingsSchema.h"
 #include "Settings/UserSettings.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
@@ -485,14 +486,14 @@ void TestKeymap() {
     for (const int toggleKey : {0, 1, 2, 3}) {
         for (const int order : {1234, 3124, 4321, 2143}) {
             for (int modes = 0; modes < 16; ++modes) {
-                EarlierKeySettings earlier;
+                KeyChoices earlier;
                 earlier.toggleKey = toggleKey;
                 earlier.switchOrder = order;
                 earlier.switchModes = modes;
                 settings.switchOrder = order;
                 settings.switchModes = modes;
                 for (const auto layout : {Layout::Japanese, Layout::Us}) {
-                    const auto keymap = WithChanges(PresetKeymap(0, layout), ChangesFromEarlier(earlier));
+                    const auto keymap = WithChanges(PresetKeymap(0, layout), ChangesForChoices(earlier));
                     const KeyChord own = layout == Layout::Japanese ? KeyChord{Key::HankakuZenkaku, 0} : KeyChord{Key{'`'}, kAlt};
                     const KeyChord chord = toggleKey == 1 ? own
                                            : toggleKey == 2 ? KeyChord{Key::Space, kCtrl}
@@ -515,14 +516,29 @@ void TestKeymap() {
             }
         }
     }
-    EarlierKeySettings alts;
+    KeyChoices alts;
     alts.altSwitches = true;
     alts.altLeftMode = 2;
     alts.altRightMode = 4;
-    const auto withAlts = WithChanges(jis, ChangesFromEarlier(alts));
+    const auto withAlts = WithChanges(jis, ChangesForChoices(alts));
     const auto* left = withAlts.Find(KeyState::Any, {Key::LeftAlt, 0});
     Require(left && left->operation == Operation::ToAuto && !withAlts.Find(KeyState::Any, {Key::RightAlt, 0}),
             "an Alt set to a mode switches to it; one set to none has no row");
+
+    // The settings' keymap: the preset, the simple rows' choices, then the
+    // user's own changes.
+    tekito::userdata::UserSettings chosen;
+    Require(tekito::userdata::KeymapFor(chosen, Layout::Japanese) == jis, "by default the keymap is the preset");
+    chosen.toggleKey = 2;
+    chosen.keyChanges = L"+\tAny\tCtrl+J\tToJapanese\n-\tAny\tCtrl+Space\n";
+    const auto keymap = tekito::userdata::KeymapFor(chosen, Layout::Japanese);
+    const auto* own = keymap.Find(KeyState::Any, {Key{'J'}, tekito::keys::kCtrl});
+    Require(own && own->operation == Operation::ToJapanese, "a key the user set does what they chose");
+    Require(!keymap.Find(KeyState::Any, {Key::Space, tekito::keys::kCtrl}) &&
+                tekito::userdata::KeymapBase(chosen, Layout::Japanese).Find(KeyState::Any, {Key::Space, tekito::keys::kCtrl}),
+            "and the user's changes go over the switch key the simple row chose");
+    Require(ChangesFrom(tekito::userdata::KeymapBase(chosen, Layout::Japanese), keymap).find(L"Ctrl+J") != std::wstring::npos,
+            "the changes are found again from the edited keymap");
 }
 
 // English Auto's keys come from the keymap too: a word's keys while one is
@@ -2821,6 +2837,8 @@ void TestSqliteUserSettingsRepository() {
     source.lastInputMode = tekito::InputMode::Direct;
     source.startMode = 2;
     source.switchOrder = 3142;
+    source.keyPreset = 1;
+    source.keyChanges = L"+\tAny\tCtrl+J\tToJapanese\n";
     source.japanese.kanjiRange = 3;
     source.japanese.kanjiGrade = 4;
     source.japanese.kanjiNames = true;
@@ -2932,6 +2950,8 @@ void TestSqliteUserSettingsRepository() {
         tekito::userdata::SqliteUserDictionaryRepository repository(path);
         Require(repository.Open() && repository.SaveSettings(source), "settings repository saves the settings again");
     }
+    Require(loaded.keyPreset == 1 && loaded.keyChanges == source.keyChanges,
+            "the key preset and the user's own key changes are kept");
     Require(!loaded.learningEnabled && !loaded.english.correction &&
                 !loaded.english.commonMisspellings &&
                 !loaded.english.contextSuggestions && !loaded.english.completion &&

@@ -36,7 +36,9 @@
 #include "English/UserLearning.h"
 #include "Tsf/CandidateWindow.h"
 #include "Tsf/JapaneseKeyPress.h"
+#include "Settings/KeySettings.h"
 #include "Settings/ModeSettings.h"
+#include "UserData/KeyboardLayout.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
 #include "UserData/UiLanguage.h"
 #include "Settings/SettingsSchema.h"
@@ -81,6 +83,8 @@ struct English {
 
 struct Testbed {
     tekito::userdata::UserSettings settings;
+    // Which key does what, as the settings make it for this keyboard.
+    tekito::keys::Keymap keymap{tekito::keys::DefaultKeymap()};
     bool userData{false};
     ja::JapaneseLearningStore learning;
     ja::JapaneseUserDictionary userWords;
@@ -167,6 +171,9 @@ void SetUpEnglish(Testbed& bed) {
     bed.englishLearningProvider.SetEnabled(bed.settings.learningEnabled);
     bed.socialLearningProvider.SetProfile(bed.settings.english.socialExpressionRange, bed.settings.socialPersonalization);
     tekito::userdata::ApplyEnglishSettings(bed.en.typing, bed.settings);
+    bed.keymap = tekito::userdata::KeymapFor(bed.settings, tekito::userdata::UsesJapaneseKeyboard(bed.settings.keyboardType)
+                                                               ? tekito::keys::Layout::Japanese
+                                                               : tekito::keys::Layout::Us);
 }
 
 // Loads the English Data Packs the first time English is used; this takes a
@@ -671,7 +678,7 @@ bool OnEnglishKey(Testbed& bed, WPARAM key) {
     PageDocument page(bed);
     std::optional<tekito::EnglishInput> input;
     if (bed.en.engine) {
-        input = typing.TranslateKey(tekito::tsf::KeyChordFor(key), character, tekito::keys::DefaultKeymap(), true);
+        input = typing.TranslateKey(tekito::tsf::KeyChordFor(key), character, bed.keymap, true);
         if (input) input = typing.ResolveSpecial(*input, page.TextBeforeCaret());
     }
     bool used = true;
@@ -724,9 +731,11 @@ bool OnKey(Testbed& bed, WPARAM key) {
         return true;
     }
     const bool mixed = bed.mixed;
+    auto options = tekito::userdata::JapaneseKeyOptions(bed.settings, mixed);
+    options.keymap = &bed.keymap;
     const auto command = ja::TranslateKey(
         bed.Composer(), tekito::tsf::JapaneseKeyPressFor(key, tekito::userdata::ModeOptions(bed.settings, mixed).ignoreCapsLock),
-        tekito::userdata::JapaneseKeyOptions(bed.settings, mixed));
+        options);
     bool used = true;
     if (!command) {
         bed.Composer().ForgetCommit();
