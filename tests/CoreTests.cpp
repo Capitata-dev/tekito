@@ -465,16 +465,16 @@ void TestKeymap() {
         }
     }
     const KeyState converting[] = {KeyState::Conversion, KeyState::Composing, KeyState::Any};
-    const auto* atokLeft = PresetKeymap(1, Layout::Japanese).Find(converting, {Key::Left, 0});
-    const auto* googleLeft = PresetKeymap(2, Layout::Japanese).Find(converting, {Key::Left, 0});
-    Require(atokLeft && atokLeft->operation == Operation::Shrink && googleLeft &&
-                googleLeft->operation == Operation::FocusLeft,
-            "ATOK's Left makes the phrase shorter; Google Japanese Input's moves to the one before");
-    const auto* atokCancel = PresetKeymap(1, Layout::Japanese).Find(converting, {Key{']'}, kCtrl});
-    const auto* atokCancelUs = PresetKeymap(1, Layout::Us).Find(converting, {Key{'['}, kCtrl});
-    Require(atokCancel && atokCancel->operation == Operation::Cancel && atokCancelUs &&
-                atokCancelUs->operation == Operation::Cancel,
-            "ATOK's Ctrl+[ is the key labelled [ on either keyboard");
+    const auto* atLeft = PresetKeymap(1, Layout::Japanese).Find(converting, {Key::Left, 0});
+    const auto* msLeft = PresetKeymap(2, Layout::Japanese).Find(converting, {Key::Left, 0});
+    Require(atLeft && atLeft->operation == Operation::Shrink && msLeft &&
+                msLeft->operation == Operation::FocusLeft,
+            "AT style's Left makes the phrase shorter; MS style's moves to the one before");
+    const auto* atCancel = PresetKeymap(1, Layout::Japanese).Find(converting, {Key{']'}, kCtrl});
+    const auto* atCancelUs = PresetKeymap(1, Layout::Us).Find(converting, {Key{'['}, kCtrl});
+    Require(atCancel && atCancel->operation == Operation::Cancel && atCancelUs &&
+                atCancelUs->operation == Operation::Cancel,
+            "AT style's Ctrl+[ is the key labelled [ on either keyboard");
     const auto& jis = PresetKeymap(0, Layout::Japanese);
     const auto& us = PresetKeymap(0, Layout::Us);
     Require(jis.Find(KeyState::Idle, {Key::Henkan, 0}) && !us.Find(KeyState::Idle, {Key::Henkan, 0}),

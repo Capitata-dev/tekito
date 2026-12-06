@@ -21,7 +21,7 @@ BSD license, at your choice (`third_party/monocypher/LICENCE.md`).
 
 ## Mozc keymaps
 
-The ATOK-like and Google Japanese Input-like key presets
+The AT-style and MS-style key presets
 (`src/Keys/presets/`, built into `Tekito.Tsf.dll`) take the keys that differ
 from TEKITO's own from Mozc's keymaps (Copyright 2010-2018 Google Inc.,
 BSD 3-Clause License, `third_party/mozc-keymap/LICENSE`).

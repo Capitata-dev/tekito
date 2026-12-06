@@ -1,5 +1,5 @@
-# ATOK-like keys, for a US keyboard: TEKITO's own table
-# with the keys that differ as Mozc's keymap has them (BSD 3-Clause, see
+# AT-style keys, for a US keyboard: TEKITO's own table
+# with the keys that differ as Mozc's atok keymap has them (BSD 3-Clause, see
 # THIRD_PARTY_NOTICES.md). Modes TEKITO alone has (English, Mix, live
 # conversion) keep TEKITO's keys.
 # state	key	operation	argument (see src/Keys/Keymap.h)

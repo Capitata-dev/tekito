@@ -1,5 +1,5 @@
-# Google Japanese Input-like keys, for a US keyboard: TEKITO's own table
-# with the keys that differ as Mozc's keymap has them (BSD 3-Clause, see
+# MS-style keys, for a Japanese (JIS) keyboard: TEKITO's own table
+# with the keys that differ as Mozc's ms-ime keymap has them (BSD 3-Clause, see
 # THIRD_PARTY_NOTICES.md). Modes TEKITO alone has (English, Mix, live
 # conversion) keep TEKITO's keys.
 # state	key	operation	argument (see src/Keys/Keymap.h)
@@ -10,12 +10,19 @@ Any	Shift+HankakuZenkaku	NextMode	japanese,mix,auto
 Any	Alt+HankakuZenkaku	NextMode	japanese,mix,auto
 Any	ImeOn	JapaneseOn
 Any	ImeOff	JapaneseOff
-Any	Alt+`	NextMode	japanese,mix,auto
+Any	Hiragana	InputHiragana
+Any	Shift+Hiragana	InputKatakana
+Any	Katakana	InputKatakana
+Any	Shift+Katakana	InputKatakana
 
 # Nothing typed.
 Idle	Space	InsertSpace
 Idle	Shift+Space	InsertOtherSpace
 Idle	Ctrl+Backspace	UndoCommit
+Idle	Henkan	Reconvert
+Idle	Shift+Henkan	Reconvert
+Idle	Muhenkan	ToEnglish
+Idle	Shift+Muhenkan	ToEnglish
 
 # Anything typed.
 Composing	Space	Convert
@@ -42,6 +49,10 @@ Composing	Ctrl+O	ToHalfKatakana
 Composing	Ctrl+P	ToWideAlphanumeric
 Composing	Ctrl+T	ToHalfAlphanumeric
 Composing	Ctrl+Delete	Forget
+Composing	Henkan	Convert
+Composing	Shift+Henkan	Convert
+Composing	Muhenkan	CycleKana
+Composing	Shift+Muhenkan	ToWideAlphanumeric
 
 # Typed, not converted: the arrows move in the typed text.
 Composition	Left	CaretLeft
@@ -120,6 +131,16 @@ EnglishCandidates	Shift+Up	PreviousCandidate
 EnglishCandidates	Down	NextCandidate
 EnglishCandidates	Shift+Down	NextCandidate
 
+# English: the Japanese keyboard's keys to the modes.
+EnglishIdle	Henkan	ToJapanese
+EnglishIdle	Shift+Henkan	ToJapanese
+EnglishIdle	Muhenkan	ToEnglish
+EnglishIdle	Shift+Muhenkan	ToEnglish
+EnglishWord	Henkan	ToJapanese
+EnglishWord	Shift+Henkan	ToJapanese
+EnglishWord	Muhenkan	ToEnglish
+EnglishWord	Shift+Muhenkan	ToEnglish
+
 # Keys the other input method has that TEKITO's table does not.
 Composing	Ctrl+H	Backspace
 Composing	Ctrl+M	Commit
@@ -163,3 +184,5 @@ Conversion	Ctrl+N	CommitToFocus
 Conversion	Ctrl+Down	CommitToFocus
 Conversion	PageDown	NextPage
 Conversion	PageUp	PreviousPage
+Conversion	Henkan	NextCandidate
+Conversion	Shift+Henkan	PreviousCandidate

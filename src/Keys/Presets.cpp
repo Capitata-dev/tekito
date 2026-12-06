@@ -20,8 +20,8 @@ struct Preset {
 // In the order Settings lists them (UserSettings::keyPreset).
 constexpr Preset kPresets[] = {
     {L"tekito", kTekitoJis, kTekitoUs},
-    {L"atok", kAtokJis, kAtokUs},
-    {L"google", kGoogleJis, kGoogleUs},
+    {L"at", kAtJis, kAtUs},
+    {L"ms", kMsJis, kMsUs},
 };
 
 }  // namespace

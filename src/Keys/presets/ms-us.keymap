@@ -1,5 +1,5 @@
-# ATOK-like keys, for a Japanese (JIS) keyboard: TEKITO's own table
-# with the keys that differ as Mozc's keymap has them (BSD 3-Clause, see
+# MS-style keys, for a US keyboard: TEKITO's own table
+# with the keys that differ as Mozc's ms-ime keymap has them (BSD 3-Clause, see
 # THIRD_PARTY_NOTICES.md). Modes TEKITO alone has (English, Mix, live
 # conversion) keep TEKITO's keys.
 # state	key	operation	argument (see src/Keys/Keymap.h)
@@ -10,19 +10,12 @@ Any	Shift+HankakuZenkaku	NextMode	japanese,mix,auto
 Any	Alt+HankakuZenkaku	NextMode	japanese,mix,auto
 Any	ImeOn	JapaneseOn
 Any	ImeOff	JapaneseOff
-Any	Hiragana	InputHiragana
-Any	Shift+Hiragana	InputKatakana
-Any	Katakana	InputKatakana
-Any	Shift+Katakana	InputKatakana
+Any	Alt+`	NextMode	japanese,mix,auto
 
 # Nothing typed.
 Idle	Space	InsertSpace
 Idle	Shift+Space	InsertOtherSpace
 Idle	Ctrl+Backspace	UndoCommit
-Idle	Henkan	JapaneseOff
-Idle	Shift+Henkan	Reconvert
-Idle	Muhenkan	JapaneseOff
-Idle	Shift+Muhenkan	ToEnglish
 
 # Anything typed.
 Composing	Space	Convert
@@ -47,11 +40,8 @@ Composing	Ctrl+U	ToHiragana
 Composing	Ctrl+I	ToKatakana
 Composing	Ctrl+O	ToHalfKatakana
 Composing	Ctrl+P	ToWideAlphanumeric
+Composing	Ctrl+T	ToHalfAlphanumeric
 Composing	Ctrl+Delete	Forget
-Composing	Henkan	Convert
-Composing	Shift+Henkan	Convert
-Composing	Muhenkan	CycleKana
-Composing	Shift+Muhenkan	CycleKana
 
 # Typed, not converted: the arrows move in the typed text.
 Composition	Left	CaretLeft
@@ -88,14 +78,15 @@ LiveConversion	Shift+Tab	ShowCandidates
 
 # Converted.
 Conversion	Space	Convert
-Conversion	Shift+Space	NextCandidate
-Conversion	Down	CommitToFocus
+Conversion	Shift+Space	PreviousCandidate
+Conversion	Down	NextCandidate
+Conversion	Shift+Down	NextPage
 Conversion	Up	PreviousCandidate
-Conversion	Shift+Up	PreviousCandidate
-Conversion	Left	Shrink
-Conversion	Right	Grow
-Conversion	Shift+Left	FocusLeft
-Conversion	Shift+Right	FocusRight
+Conversion	Shift+Up	PreviousPage
+Conversion	Left	FocusLeft
+Conversion	Right	FocusRight
+Conversion	Shift+Left	Shrink
+Conversion	Shift+Right	Grow
 Conversion	Home	FocusFirst
 Conversion	End	FocusLast
 Conversion	Tab	NextCandidate
@@ -129,40 +120,46 @@ EnglishCandidates	Shift+Up	PreviousCandidate
 EnglishCandidates	Down	NextCandidate
 EnglishCandidates	Shift+Down	NextCandidate
 
-# English: the Japanese keyboard's keys to the modes.
-EnglishIdle	Henkan	JapaneseOn
-EnglishIdle	Shift+Henkan	ToJapanese
-EnglishIdle	Muhenkan	JapaneseOn
-EnglishIdle	Shift+Muhenkan	ToEnglish
-EnglishWord	Henkan	JapaneseOn
-EnglishWord	Shift+Henkan	ToJapanese
-EnglishWord	Muhenkan	JapaneseOn
-EnglishWord	Shift+Muhenkan	ToEnglish
-
 # Keys the other input method has that TEKITO's table does not.
 Composing	Ctrl+H	Backspace
 Composing	Ctrl+M	Commit
-Composing	Ctrl+]	Cancel
-Composing	Ctrl+[	ToHalfAlphanumeric
+Composing	Ctrl+Enter	Commit
+Composing	Ctrl+Z	Cancel
 Composing	F2	Convert
-Composition	Ctrl+G	DeleteForward
-Composition	Ctrl+K	CaretLeft
-Composition	Ctrl+L	CaretRight
+Composition	Ctrl+A	CaretStart
+Composition	Ctrl+E	CaretStart
+Composition	Ctrl+Up	CaretStart
 Composition	Ctrl+Left	CaretStart
+Composition	Ctrl+F	CaretEnd
+Composition	Ctrl+N	CaretEnd
+Composition	Ctrl+X	CaretEnd
+Composition	Ctrl+Down	CaretEnd
 Composition	Ctrl+Right	CaretEnd
-Composition	Ctrl+N	Commit
-Composition	Ctrl+Space	Convert
-Composition	Down	Commit
+Composition	Down	CaretEnd
+Composition	Ctrl+S	CaretLeft
+Composition	Ctrl+K	CaretLeft
+Composition	Ctrl+D	CaretRight
+Composition	Ctrl+L	CaretRight
+Composition	Ctrl+G	DeleteForward
+Composition	Ctrl+Backspace	Backspace
 Conversion	Backspace	Cancel
+Conversion	Shift+Backspace	Cancel
+Conversion	Ctrl+Backspace	Cancel
+Conversion	Delete	Cancel
+Conversion	Ctrl+G	Cancel
 Conversion	Ctrl+H	Cancel
-Conversion	Insert	Cancel
+Conversion	Ctrl+A	FocusFirst
+Conversion	Ctrl+Left	FocusFirst
+Conversion	Ctrl+F	FocusLast
+Conversion	Ctrl+Right	FocusLast
+Conversion	Ctrl+S	FocusLeft
+Conversion	Ctrl+D	FocusRight
 Conversion	Ctrl+K	Shrink
 Conversion	Ctrl+L	Grow
-Conversion	Ctrl+Shift+Left	Shrink
-Conversion	Ctrl+Shift+Right	Grow
-Conversion	Ctrl+Left	FocusFirst
-Conversion	Ctrl+Right	FocusLast
+Conversion	Ctrl+E	PreviousCandidate
+Conversion	Ctrl+Up	PreviousCandidate
+Conversion	Ctrl+X	NextCandidate
 Conversion	Ctrl+N	CommitToFocus
-Conversion	Ctrl+Space	NextCandidate
-Conversion	Henkan	NextPage
-Conversion	Shift+Henkan	PreviousPage
+Conversion	Ctrl+Down	CommitToFocus
+Conversion	PageDown	NextPage
+Conversion	PageUp	PreviousPage

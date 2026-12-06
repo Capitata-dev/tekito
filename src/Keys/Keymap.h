@@ -161,8 +161,8 @@ private:
 // and Hankaku/Zenkaku; a US one does not.
 enum class Layout : std::uint8_t { Japanese, Us };
 
-// The presets, each with a table for each layout: 0 TEKITO's own, 1 ATOK's
-// keys, 2 Google Japanese Input's (both as Mozc has them).
+// The presets, each with a table for each layout: 0 TEKITO's own, 1 AT style,
+// 2 MS style (the keys that differ as Mozc's keymaps have them).
 [[nodiscard]] std::size_t PresetCount() noexcept;
 [[nodiscard]] std::wstring_view PresetId(std::size_t preset) noexcept;
 [[nodiscard]] const Keymap& PresetKeymap(std::size_t preset, Layout layout);

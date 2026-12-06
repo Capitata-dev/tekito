@@ -254,7 +254,7 @@ const en = {
   },
 
   keymap: {
-    preset: { title: "Key settings", description: "The keys of the Japanese input you know.", names: ["TEKITO", "ATOK-like", "Google Japanese Input-like"] },
+    preset: { title: "Key settings", description: "The keys of the Japanese input you know.", names: ["TEKITO", "AT style", "MS style"] },
     edit: { title: "Change the keys", description: "Choose what each key does." },
     back: "Keys & typing",
     when: "When",
@@ -697,7 +697,7 @@ const ja = {
   },
 
   keymap: {
-    preset: { title: "キー設定", description: "使い慣れた日本語入力と同じキー操作にできます。", names: ["TEKITO", "ATOK 風", "Google 日本語入力風"] },
+    preset: { title: "キー設定", description: "使い慣れた日本語入力と同じキー操作にできます。", names: ["TEKITO", "AT スタイル", "MS スタイル"] },
     edit: { title: "キーの割り当て", description: "キーごとの操作を変更できます。" },
     back: "キーと入力",
     when: "場面",

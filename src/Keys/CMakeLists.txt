@@ -1,7 +1,7 @@
 # Keys: what each key does, apart from which key it is (Article 3). The
 # presets are data (presets/*.keymap), put in at build time.
 set(TEKITO_KEYMAP_PRESETS "")
-foreach(preset tekito-jis tekito-us atok-jis atok-us google-jis google-us)
+foreach(preset tekito-jis tekito-us at-jis at-us ms-jis ms-us)
     set(file "${CMAKE_CURRENT_SOURCE_DIR}/presets/${preset}.keymap")
     file(READ "${file}" text)
     string(REPLACE "-" "_" symbol "${preset}")
