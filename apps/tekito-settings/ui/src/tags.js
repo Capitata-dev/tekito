@@ -52,6 +52,7 @@ export const settingTags = {
   letterDelay: [...JM, "convert", "look"],
   kanjiDelay: [...JM, "convert", "look"],
   singleVowel: [M, "convert"],
+  either: [M, "convert"],
   rejudge: [M, "convert"],
   sentenceCandidate: [M, "convert", "list"],
   aiModel: [...JM, "convert", "ai"],

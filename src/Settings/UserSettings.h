@@ -186,6 +186,10 @@ struct MixSettings : JapaneseOptions {
     // Off, a chunk shown stays as shown: the two are kept to be compared
     // (Article 2, supplement 8).
     bool rejudgeSettled{true};
+    // Keys that read as either language (take: 竹 or take) are English, and
+    // Space puts a space after them; off (Japanese first), Space converts
+    // them unless the sentence reads them as English (Article 9).
+    bool englishFirst{false};
     // A chunk converted after others offers the sentence checked again as a
     // whole on its list's first page.
     bool sentenceCandidate{true};

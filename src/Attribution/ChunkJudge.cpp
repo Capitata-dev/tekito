@@ -148,8 +148,8 @@ std::optional<std::wstring> ChunkJudge::Hyphenated(std::wstring_view keys) const
 
 ChunkJudge::Judgement ChunkJudge::Judge(std::wstring_view keys, std::size_t englishBefore,
                                         bool japaneseInSentence, const EnglishSpelling* spelling,
-                                        std::wstring_view before, bool englishSentences) const {
-    auto judgement = JudgeLanguage(keys, englishBefore, japaneseInSentence, spelling, before, englishSentences);
+                                        std::wstring_view before, bool englishSentences, bool englishFirst) const {
+    auto judgement = JudgeLanguage(keys, englishBefore, japaneseInSentence, spelling, before, englishSentences, englishFirst);
     // Among Japanese unless English so far makes an English sentence.
     const bool englishSoFar = englishBefore >= 2 || (englishBefore > 0 && !japaneseInSentence);
     if (judgement.english) judgement.written = AsName(std::move(judgement.written), !englishSoFar);
@@ -158,7 +158,8 @@ ChunkJudge::Judgement ChunkJudge::Judge(std::wstring_view keys, std::size_t engl
 
 ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::size_t englishBefore,
                                                 bool japaneseInSentence, const EnglishSpelling* spelling,
-                                                std::wstring_view before, bool englishSentences) const {
+                                                std::wstring_view before, bool englishSentences,
+                                                bool englishFirst) const {
     Judgement judgement;
     judgement.written = std::wstring(keys);
     // A word with a number after it (iphone15, gpt4): as the word is, with
@@ -166,7 +167,8 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     std::size_t digits = keys.size();
     while (digits > 0 && keys[digits - 1] >= L'0' && keys[digits - 1] <= L'9') --digits;
     if (digits > 0 && digits < keys.size()) {
-        auto word = Judge(keys.substr(0, digits), englishBefore, japaneseInSentence, spelling, before, englishSentences);
+        auto word = Judge(keys.substr(0, digits), englishBefore, japaneseInSentence, spelling, before, englishSentences,
+                          englishFirst);
         word.written += keys.substr(digits);
         return word;
     }
@@ -190,7 +192,7 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     // A first letter typed twice (bbug): no Japanese starts with っ, so the
     // English word, when the rest is one.
     if (keys.size() >= 4 && keys[0] == keys[1] && std::wstring_view(L"aiueon").find(keys[0]) == std::wstring_view::npos) {
-        auto rest = Judge(keys.substr(1), englishBefore, japaneseInSentence, spelling, before, englishSentences);
+        auto rest = Judge(keys.substr(1), englishBefore, japaneseInSentence, spelling, before, englishSentences, englishFirst);
         if (rest.english && rest.word) return rest;
     }
 
@@ -455,7 +457,7 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
         judgement.either = true;
         const bool everyday = best && !kana.empty() &&
                               best->cost < thresholds_.everydayPerKana * static_cast<std::int64_t>(kana.size());
-        judgement.english = englishSentence ||
+        judgement.english = englishFirst || englishSentence ||
                             (!japaneseWord && inJapanese && *inJapanese >= thresholds_.inJapaneseText);
         // Only a word Japanese text writes in Latin letters at all (not
         // mou: もう).

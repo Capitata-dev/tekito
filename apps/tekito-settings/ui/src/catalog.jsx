@@ -118,6 +118,8 @@ export function catalog(ctx) {
       ...(page === "mixed" ? [
         choice(id("singleVowel"), page, "convert", "text_format", m.singleVowel, "mixSingleVowelKana",
           [[true, m.singleVowel.kana], [false, m.singleVowel.letter]], { detail: true, tag: "singleVowel" }),
+        choice(id("either"), page, "convert", "translate", m.either, "mixEnglishFirst",
+          [[false, m.either.japanese], [true, m.either.english]], { detail: true, tag: "either" }),
         toggle(id("rejudge"), page, "convert", "swap_horiz", m.rejudge, "mixRejudgeSettled", { detail: true, tag: "rejudge" }),
         toggle(id("sentence"), page, "convert", "notes", m.sentence, "mixSentenceCandidate", { detail: true, tag: "sentenceCandidate" }),
       ] : []),

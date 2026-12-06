@@ -121,6 +121,7 @@ const Setting kSettings[] = {
     TEKITO_SWITCH(Mix, "mix_single_vowel_kana", L"mixSingleVowelKana", mix.singleVowelKana, nullptr),
     TEKITO_SWITCH(Mix, "mix_correction", L"mixCorrection", mix.correction, nullptr),
     TEKITO_SWITCH(Mix, "mix_rejudge_settled", L"mixRejudgeSettled", mix.rejudgeSettled, nullptr),
+    TEKITO_SWITCH(Mix, "mix_english_first", L"mixEnglishFirst", mix.englishFirst, nullptr),
     TEKITO_SWITCH(Mix, "mix_sentence_candidate", L"mixSentenceCandidate", mix.sentenceCandidate, nullptr),
     TEKITO_NUMBER(Mix, "mix_english_spelling", L"mixEnglishSpelling", mix.englishSpelling, 0, 2, "english_spelling"),
     TEKITO_SWITCH(Mix, "mix_doubled_word_check", L"mixDoubledWordCheck", mix.doubledWordCheck, "doubled_word_check"),

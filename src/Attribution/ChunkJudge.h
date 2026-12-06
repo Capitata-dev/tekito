@@ -120,10 +120,13 @@ public:
     // keys a slip correction makes Japanese of stay Japanese.
     // `englishSentences`: an English sentence typed without spaces
     // (seeyouonmonday) is English with its spaces (JapaneseOptions::
-    // spacelessEnglish).
+    // spacelessEnglish). `englishFirst`: keys that read as either language
+    // are English (MixSettings::englishFirst); otherwise as the sentence
+    // goes, Japanese unless it reads as English.
     [[nodiscard]] Judgement Judge(std::wstring_view keys, std::size_t englishBefore,
                                   bool japaneseInSentence = true, const EnglishSpelling* spelling = nullptr,
-                                  std::wstring_view before = {}, bool englishSentences = true) const;
+                                  std::wstring_view before = {}, bool englishSentences = true,
+                                  bool englishFirst = false) const;
     // The word English writes with a hyphen that `keys` (letters, no
     // hyphen) are typed without one, as it is written (usbc: USB-C), to
     // offer; nothing when there is none.
@@ -163,7 +166,7 @@ public:
 private:
     [[nodiscard]] Judgement JudgeLanguage(std::wstring_view keys, std::size_t englishBefore, bool japaneseInSentence,
                                           const EnglishSpelling* spelling, std::wstring_view before,
-                                          bool englishSentences) const;
+                                          bool englishSentences, bool englishFirst) const;
     // `written` in small letters as a name writes it (CSV), or as it is.
     // `inJapanese`: among Japanese, where a name that is a word too is
     // written as the name (safari: Safari).

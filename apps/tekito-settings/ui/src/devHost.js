@@ -59,6 +59,7 @@ const settingDefaults = {
   japaneseKanjiNames: false,
   mixCorrection: true,
   mixRejudgeSettled: true,
+  mixEnglishFirst: false,
   mixSentenceCandidate: true,
   correctAtBoundary: true,
   spacelessEnglish: true,

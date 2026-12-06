@@ -1359,7 +1359,7 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         double Score(std::wstring_view word) const noexcept override {
             for (const auto& [listed, score] : {std::pair<std::wstring_view, double>{L"github", 2.7},
                                                 {L"push", 4.2}, {L"to", 6.7}, {L"take", 5.1}, {L"is", 6.3}, {L"i", 7.5},
-                                                {L"don't", 4.6}, {L"home", 4.5}}) {
+                                                {L"don't", 4.6}, {L"home", 4.5}, {L"sake", 4.5}}) {
                 if (word == listed) return score;
             }
             return 0.0;
@@ -1385,6 +1385,14 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     Require(!particle.english && particle.meant == L"de", "two keys after English one slip from a particle are it");
     Require(judge.Judge(L"ggithub", 0).english, "a first letter typed twice is a slip of the English word");
     Require(judge.Judge(L"don't", 0).english, "a contraction is English");
+    {
+        // Keys that read as either language: Japanese first by default,
+        // English with englishFirst (MixSettings::englishFirst).
+        const auto japaneseFirst = judge.Judge(L"sake", 0);
+        Require(japaneseFirst.either && !japaneseFirst.english, "sake reads either way and is Japanese first");
+        const auto englishFirst = judge.Judge(L"sake", 0, true, nullptr, {}, true, true);
+        Require(englishFirst.either && englishFirst.english && englishFirst.written == L"sake", "and English with English first");
+    }
     {
         const auto english = judge.JudgeSentence({L"i", L"push", L"to", L"home"});
         Require(std::all_of(english.begin(), english.end(), [](const auto& j) { return j.english; }),

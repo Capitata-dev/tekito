@@ -406,7 +406,8 @@ ChunkJudge::Judgement MixComposer::JudgeChunk(std::wstring_view keys) const {
     if (const auto found = std::find_if(judgedKeys_.begin(), judgedKeys_.end(), same); found != judgedKeys_.end()) {
         judged = found->judged;
     } else {
-        judged = chunkJudge_->Judge(keys, englishRun_, japaneseInSentence_, spelling, englishText_, spacelessEnglish_);
+        judged = chunkJudge_->Judge(keys, englishRun_, japaneseInSentence_, spelling, englishText_, spacelessEnglish_,
+                                    englishFirst_);
         constexpr std::size_t kRemembered = 8;
         if (judgedKeys_.size() >= kRemembered) judgedKeys_.erase(judgedKeys_.begin());
         judgedKeys_.push_back({std::wstring(keys), englishRun_, japaneseInSentence_, spelling, englishText_, spacelessEnglish_,

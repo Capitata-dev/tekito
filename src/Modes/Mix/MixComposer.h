@@ -49,6 +49,13 @@ public:
     // language, English as an English sentence writes it); off, a chunk
     // shown stays as shown (MixSettings::rejudgeSettled).
     void SetRejudgeSettled(bool on) noexcept { rejudgeSettled_ = on; }
+    // A chunk that reads as either language is English, so Space puts a
+    // space after it; off, it is Japanese unless the sentence reads it as
+    // English, and Space converts it (MixSettings::englishFirst).
+    void SetEnglishFirst(bool on) noexcept {
+        englishFirst_ = on;
+        judgedKeys_.clear();
+    }
     // A chunk converted after others offers the sentence checked again as a
     // whole, as Enter once committed it, on its list's first page
     // (MixSettings::sentenceCandidate).
@@ -276,6 +283,7 @@ private:
     const EnglishSpelling* englishSpelling_{nullptr};
     bool englishCorrection_{true};
     bool rejudgeSettled_{true};
+    bool englishFirst_{false};
     bool sentenceCandidate_{true};
     // The settled chunks and the one being converted, checked again as a
     // whole (AfterConversion), for the list's sentence candidate.
