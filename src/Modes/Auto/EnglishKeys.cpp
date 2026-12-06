@@ -1,7 +1,5 @@
 #include "Modes/Auto/EnglishKeys.h"
 
-#include <array>
-#include <cstddef>
 
 namespace tekito {
 namespace {
@@ -23,22 +21,29 @@ bool IsCaretKey(Key key) {
     }
 }
 
+bool Cycling(const InputStateMachine& state) {
+    return state.IsCandidateNavigationActive() || state.State() == CompositionState::Cycling;
+}
+
 }  // namespace
+
+keys::KeyStates EnglishKeyStates(const InputStateMachine& state) {
+    keys::KeyStates states;
+    if (state.IsActive() || Cycling(state)) {
+        if (Cycling(state)) states.Add(KeyState::EnglishCandidates);
+        states.Add(KeyState::EnglishWord);
+    } else {
+        states.Add(KeyState::EnglishIdle);
+    }
+    states.Add(KeyState::Any);
+    return states;
+}
 
 EnglishKeyAction EnglishKeyActionFor(const InputStateMachine& state, keys::KeyChord chord, const keys::Keymap& keymap) {
     const bool word = state.IsActive();
-    const bool cycling = state.IsCandidateNavigationActive() || state.State() == CompositionState::Cycling;
-    std::array<KeyState, 3> states{};
-    std::size_t count = 0;
-    if (word || cycling) {
-        if (cycling) states[count++] = KeyState::EnglishCandidates;
-        states[count++] = KeyState::EnglishWord;
-    } else {
-        states[count++] = KeyState::EnglishIdle;
-    }
-    states[count++] = KeyState::Any;
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto* row = keymap.Find(states[i], chord);
+    const bool cycling = Cycling(state);
+    for (const auto keyState : EnglishKeyStates(state).Span()) {
+        const auto* row = keymap.Find(keyState, chord);
         if (!row) continue;
         switch (row->operation) {
         case Operation::Convert:

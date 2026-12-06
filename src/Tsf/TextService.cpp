@@ -160,9 +160,9 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
         return hr;
     }
 
-    UpdateToggleKey(userdata::PreservedSwitchKey(userSettings_.toggleKey, userSettings_.keyboardType));
+    UpdatePreservedKeys();
     UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
-    UpdateAltHook(userSettings_.altSwitches);
+    UpdateAltHook(altKeys_);
     AdviseThreadManagerSinks();
     SyncModeCompartments();
 
@@ -240,7 +240,7 @@ HRESULT TextService::Deactivate() {
     UnregisterLangBarItem();
     UnadviseContextSinks();
     UnadviseThreadManagerSinks();
-    UpdateToggleKey(0);
+    UpdatePreservedKeys(false);
     UpdateKanaInputKey(false);
     UpdateAltHook(false);
 
@@ -362,8 +362,26 @@ void TextService::ResetEngine() {
     candidateEngine_.reset();
 }
 
+void TextService::RebuildKeymap() {
+    const auto layout = userdata::UsesJapaneseKeyboard(userSettings_.keyboardType) ? keys::Layout::Japanese : keys::Layout::Us;
+    // The keys chosen with the earlier settings (the switch key, the Alt
+    // keys and the round), as changes to TEKITO's own table.
+    keys::EarlierKeySettings earlier;
+    earlier.toggleKey = userSettings_.toggleKey;
+    earlier.altSwitches = userSettings_.altSwitches;
+    earlier.altLeftMode = userSettings_.altLeftMode;
+    earlier.altRightMode = userSettings_.altRightMode;
+    earlier.switchModes = userSettings_.switchModes;
+    earlier.switchOrder = userSettings_.switchOrder;
+    keymap_ = keys::WithChanges(keys::PresetKeymap(0, layout), keys::ChangesFromEarlier(earlier));
+    altKeys_ = std::any_of(keymap_.Rows().begin(), keymap_.Rows().end(), [](const keys::Assignment& row) {
+        return row.chord.key == keys::Key::LeftAlt || row.chord.key == keys::Key::RightAlt;
+    });
+}
+
 void TextService::ApplySettings() {
-    UpdateAltHook(userSettings_.altSwitches);
+    RebuildKeymap();
+    UpdateAltHook(altKeys_);
     userLearningProvider_.SetEnabled(userSettings_.learningEnabled);
     socialLearningProvider_.SetProfile(userSettings_.english.socialExpressionRange,
                                        userSettings_.socialPersonalization);
@@ -375,7 +393,7 @@ void TextService::ApplySettings() {
         FinishCompositionLater();
     }
     if (threadManager_) {
-        UpdateToggleKey(userdata::PreservedSwitchKey(userSettings_.toggleKey, userSettings_.keyboardType));
+        UpdatePreservedKeys();
         UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
     }
     userdata::ApplyJapaneseSettings(japanese_, userSettings_, &japaneseLearning_);
@@ -430,24 +448,32 @@ void TextService::ChangeInputMode(InputMode mode) {
     SetInputMode(mode);
 }
 
-void TextService::UpdateToggleKey(int key) {
-    if (ProcessPassesThrough()) key = 0;
-    if (key == preservedToggleKey_ || !threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
+void TextService::UpdatePreservedKeys(bool on) {
+    if (!threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
+    std::vector<keys::KeyChord> wanted;
+    TF_PRESERVEDKEY preserved{};
+    if (on && !ProcessPassesThrough()) {
+        for (const auto& row : keymap_.Rows()) {
+            if (!keys::IsModeOperation(row.operation) || !PreservedKeyFor(row.chord, preserved)) continue;
+            if (wanted.size() < kModeKeyGuidCount && std::find(wanted.begin(), wanted.end(), row.chord) == wanted.end()) {
+                wanted.push_back(row.chord);
+            }
+        }
+    }
+    if (wanted == preservedChords_) return;
     ComPtr<ITfKeystrokeMgr> keystrokeManager;
     if (FAILED(threadManager_->QueryInterface(IID_PPV_ARGS(keystrokeManager.Put())))) return;
-
-    TF_PRESERVEDKEY preserved{};
-    if (ToggleKeyFor(preservedToggleKey_, preserved)) {
-        keystrokeManager->UnpreserveKey(GUID_TekitoToggleKey, &preserved);
+    for (std::size_t i = 0; i < preservedChords_.size(); ++i) {
+        if (PreservedKeyFor(preservedChords_[i], preserved)) keystrokeManager->UnpreserveKey(kModeKeyGuids[i], &preserved);
     }
-    preservedToggleKey_ = 0;
-    if (ToggleKeyFor(key, preserved)) {
-        constexpr wchar_t kDescription[] = L"Turn TEKITO on or off";
-        const HRESULT hr = keystrokeManager->PreserveKey(
-            clientId_, GUID_TekitoToggleKey, &preserved, kDescription,
-            static_cast<ULONG>(std::size(kDescription) - 1));
+    preservedChords_.clear();
+    for (const auto& chord : wanted) {
+        if (!PreservedKeyFor(chord, preserved)) continue;
+        constexpr wchar_t kDescription[] = L"Switch TEKITO's mode";
+        const HRESULT hr = keystrokeManager->PreserveKey(clientId_, kModeKeyGuids[preservedChords_.size()], &preserved,
+                                                         kDescription, static_cast<ULONG>(std::size(kDescription) - 1));
         if (SUCCEEDED(hr)) {
-            preservedToggleKey_ = key;
+            preservedChords_.push_back(chord);
         } else {
             TraceHr(L"PreserveKey failed", hr);
         }

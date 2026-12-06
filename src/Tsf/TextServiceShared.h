@@ -10,6 +10,7 @@
 #include "Tsf/DisplayAttributes.h"
 #include "Tsf/Diagnostics.h"
 #include "Tsf/EnglishText.h"
+#include "Tsf/JapaneseKeyPress.h"
 #include "Tsf/Globals.h"
 #include "Tsf/TekitoGuids.h"
 #include "UserData/KeyboardLayout.h"
@@ -287,21 +288,17 @@ inline bool IsBuiltInPassThroughProcess(const std::wstring& name) {
     });
 }
 
-inline bool ToggleKeyFor(int key, TF_PRESERVEDKEY& preserved) {
-    switch (key) {
-    case 1:
-        // A US keyboard's stand-in for Hankaku/Zenkaku.
-        preserved = {VK_OEM_3, TF_MOD_ALT};
-        return true;
-    case 2:
-        preserved = {VK_SPACE, TF_MOD_CONTROL};
-        return true;
-    case 3:
-        preserved = {VK_SPACE, TF_MOD_CONTROL | TF_MOD_SHIFT};
-        return true;
-    default:
-        return false;
-    }
+// The preserved key for `chord`: a key with Ctrl or Alt (and Shift); the
+// Japanese keyboard's own keys and Alt alone reach the text service as
+// they are.
+inline bool PreservedKeyFor(keys::KeyChord chord, TF_PRESERVEDKEY& preserved) {
+    if (!chord.Has(keys::kCtrl) && !chord.Has(keys::kAlt)) return false;
+    if (chord.Has(keys::kWin)) return false;
+    const UINT virtualKey = VirtualKeyFor(chord.key);
+    if (!virtualKey) return false;
+    preserved = {virtualKey, (chord.Has(keys::kCtrl) ? TF_MOD_CONTROL : 0u) | (chord.Has(keys::kAlt) ? TF_MOD_ALT : 0u) |
+                                 (chord.Has(keys::kShift) ? TF_MOD_SHIFT : 0u)};
+    return true;
 }
 
 inline ComPtr<ITfCompartment> OpenCloseCompartment(ITfThreadMgr* threadManager) {

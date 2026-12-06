@@ -165,12 +165,13 @@ HRESULT TextService::OnPreservedKey(ITfContext* context, REFGUID guid, BOOL* eat
         *eaten = TRUE;
         return S_OK;
     }
-    if (guid != GUID_TekitoToggleKey) return S_OK;
-    SyncRuntimeState();
-    ModeKey key;
-    key.mode = ToggledMode();
-    ApplyModeKey(context, key);
-    *eaten = TRUE;
+    for (std::size_t i = 0; i < preservedChords_.size(); ++i) {
+        if (guid != kModeKeyGuids[i]) continue;
+        SyncRuntimeState();
+        if (const auto key = ModeKeyFor(preservedChords_[i])) ApplyModeKey(context, *key);
+        *eaten = TRUE;
+        return S_OK;
+    }
     return S_OK;
 }
 

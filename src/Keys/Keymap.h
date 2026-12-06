@@ -3,6 +3,7 @@
 #include "Foundation/InputMode.h"
 #include "Keys/KeyChord.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -98,6 +99,17 @@ enum class KeyState : std::uint8_t {
     EnglishCandidates,  // its candidates being gone through
 };
 
+// The states that hold now, the most particular first, as a mode works
+// them out (japanese::KeyStatesNow, EnglishKeyStates).
+struct KeyStates {
+    std::array<KeyState, 8> list{};
+    std::size_t count{0};
+    void Add(KeyState state) noexcept {
+        if (count < list.size()) list[count++] = state;
+    }
+    [[nodiscard]] std::span<const KeyState> Span() const noexcept { return {list.data(), count}; }
+};
+
 [[nodiscard]] std::wstring_view StateName(KeyState state) noexcept;
 [[nodiscard]] std::optional<KeyState> ParseState(std::wstring_view name) noexcept;
 
@@ -108,6 +120,8 @@ struct Assignment {
     Operation operation{Operation::Nothing};
     // NextMode: its round.
     std::wstring argument;
+
+    friend bool operator==(const Assignment&, const Assignment&) = default;
 };
 
 // Which key does what: rows, as a preset has them or the user changed

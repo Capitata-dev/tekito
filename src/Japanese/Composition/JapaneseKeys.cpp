@@ -4,7 +4,6 @@
 #include "Japanese/Text/KanjiSets.h"
 
 #include <algorithm>
-#include <array>
 #include <unordered_set>
 
 namespace tekito::japanese {
@@ -46,15 +45,10 @@ bool IsCaretKey(Key key) {
     }
 }
 
-// The states that hold now, the most particular first.
-struct States {
-    std::array<KeyState, 8> list{};
-    std::size_t count{0};
-    void Add(KeyState state) { list[count++] = state; }
-};
+}  // namespace
 
-States StatesNow(const JapaneseComposer& composer) {
-    States states;
+keys::KeyStates KeyStatesNow(const JapaneseComposer& composer) {
+    keys::KeyStates states;
     if (!composer.IsComposing()) {
         states.Add(KeyState::Idle);
     } else {
@@ -75,6 +69,8 @@ States StatesNow(const JapaneseComposer& composer) {
     states.Add(KeyState::Any);
     return states;
 }
+
+namespace {
 
 // What `operation` does now; nothing when it does not apply (the next
 // state's row, or the key's own default, decides then).
@@ -234,9 +230,8 @@ std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& com
 std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const KeyPress& key,
                                        const KeyOptions& options) {
     const auto& keymap = options.keymap ? *options.keymap : keys::DefaultKeymap();
-    const States states = StatesNow(composer);
-    for (std::size_t i = 0; i < states.count; ++i) {
-        const auto* row = keymap.Find(states.list[i], key.chord);
+    for (const auto state : KeyStatesNow(composer).Span()) {
+        const auto* row = keymap.Find(state, key.chord);
         if (!row) continue;
         // A mode key is the text service's.
         if (keys::IsModeOperation(row->operation)) return std::nullopt;

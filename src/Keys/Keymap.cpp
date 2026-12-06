@@ -315,12 +315,12 @@ std::wstring ChangesFromEarlier(const EarlierKeySettings& earlier) {
     // keyboard), Ctrl+Space or Ctrl+Shift+Space, or none.
     const bool ownKey = earlier.toggleKey == 1;
     if (!ownKey) {
-        changes += L"-\tAny\tHankakuZenkaku\n-\tAny\tShift+HankakuZenkaku\n-\tAny\tAlt+`\n";
+        changes += L"-\tAny\tHankakuZenkaku\n-\tAny\tShift+HankakuZenkaku\n-\tAny\tAlt+HankakuZenkaku\n-\tAny\tAlt+`\n";
     }
     const std::wstring keyText = earlier.toggleKey == 2 ? L"Ctrl+Space" : earlier.toggleKey == 3 ? L"Ctrl+Shift+Space" : L"";
     if (!keyText.empty()) changes += L"+\tAny\t" + keyText + L"\tNextMode\t" + roundText + L'\n';
     if (ownKey && roundText != L"japanese,mix,auto") {
-        for (const auto* key : {L"HankakuZenkaku", L"Shift+HankakuZenkaku", L"Alt+`"}) {
+        for (const auto* key : {L"HankakuZenkaku", L"Shift+HankakuZenkaku", L"Alt+HankakuZenkaku", L"Alt+`"}) {
             changes += L"~\tAny\t" + std::wstring(key) + L'\t' + roundText + L'\n';
         }
     }

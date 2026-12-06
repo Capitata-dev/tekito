@@ -4,6 +4,7 @@
 # Anywhere: the mode.
 Any	HankakuZenkaku	NextMode	japanese,mix,auto
 Any	Shift+HankakuZenkaku	NextMode	japanese,mix,auto
+Any	Alt+HankakuZenkaku	NextMode	japanese,mix,auto
 Any	ImeOn	JapaneseOn
 Any	ImeOff	JapaneseOff
 Any	Alt+`	NextMode	japanese,mix,auto

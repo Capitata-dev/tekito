@@ -8,6 +8,7 @@
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
 #include "Japanese/Dictionary/Meanings.h"
 #include "Japanese/Dictionary/PostalCodes.h"
+#include "Modes/Auto/EnglishKeys.h"
 #include "Tsf/JapaneseKeyPress.h"
 #include "Tsf/Compartments.h"
 #include "Tsf/DisplayAttributes.h"
@@ -23,16 +24,6 @@
 
 namespace tekito::tsf {
 namespace {
-
-// Virtual keys of a Japanese keyboard. Hankaku/Zenkaku sends 0xF3 and 0xF4
-// in turn (and VK_KANJI with Alt); Hiragana/Katakana sends 0xF2, or 0xF1
-// with Shift. IME On/Off are the keys some keyboards (and remappers) send.
-constexpr WPARAM kVkHankakuZenkakuSbcs = 0xF3;
-constexpr WPARAM kVkHankakuZenkakuDbcs = 0xF4;
-constexpr WPARAM kVkHiragana = 0xF2;
-constexpr WPARAM kVkKatakana = 0xF1;
-constexpr WPARAM kVkImeOn = 0x16;
-constexpr WPARAM kVkImeOff = 0x1A;
 
 bool KeyDown(int key) { return (GetKeyState(key) & 0x8000) != 0; }
 
@@ -226,79 +217,73 @@ HRESULT TextService::OnChange(REFGUID compartment) {
 
 bool TextService::TranslateModeKey(WPARAM wParam, ModeKey& key) const {
     if (ProcessPassesThrough()) return false;
-    switch (wParam) {
-    case kVkHankakuZenkakuSbcs:
-    case kVkHankakuZenkakuDbcs:
-    case VK_KANJI:
-        // Hankaku/Zenkaku switches only when it is the switch key; otherwise
-        // it is taken and does nothing, so no other key is heard as one.
-        key.mode = ToggledMode();
-        key.ignored = userSettings_.toggleKey != 1;
+    const auto chord = KeyChordFor(wParam);
+    if (const auto found = ModeKeyFor(chord)) {
+        key = *found;
         return true;
+    }
+    // Hankaku/Zenkaku without a row is taken and does nothing, so no other
+    // key is heard as one.
+    if (chord.key == keys::Key::HankakuZenkaku) {
+        key.mode = mode_;
+        key.ignored = true;
+        return true;
+    }
+    return false;
+}
+
+std::optional<TextService::ModeKey> TextService::ModeKeyFor(keys::KeyChord chord) const {
+    const auto states = TypesJapanese(mode_) ? japanese::KeyStatesNow(Composer()) : EnglishKeyStates(state_);
+    for (const auto state : states.Span()) {
+        const auto* row = keymap_.Find(state, chord);
+        if (!row) continue;
+        // The first row decides: a key that acts on the text is not a mode key here.
+        if (!keys::IsModeOperation(row->operation)) return std::nullopt;
+        return ModeKeyOf(row->operation, row->argument);
+    }
+    return std::nullopt;
+}
+
+TextService::ModeKey TextService::ModeKeyOf(keys::Operation operation, std::wstring_view argument) const {
+    using keys::Operation;
+    ModeKey key;
+    key.mode = mode_;
+    const bool typing = JapaneseTypingAvailable();
+    // English, as last used in the Japanese profile; Direct where there is no Japanese.
+    const auto english = !typing || userSettings_.japaneseProfileEnglishMode == InputMode::Direct ? InputMode::Direct
+                                                                                                   : InputMode::Convert;
+    // The mode asked for, or the nearest one there is (Japanese for Mix when
+    // Mix is off; Auto when there is no Japanese).
+    const auto to = [&](InputMode wanted) {
+        return TypesJapanese(wanted) && !typing ? InputMode::Convert : AvailableMode(wanted);
+    };
+    switch (operation) {
+    case Operation::NextMode: {
+        const auto round = keys::ModeRound(argument);
+        key.mode = userdata::NextRoundMode(userSettings_, japaneseProfile_, round, mode_);
+        break;
+    }
+    case Operation::ToJapanese: key.mode = to(InputMode::Japanese); break;
+    case Operation::ToMix: key.mode = to(InputMode::Mixed); break;
+    case Operation::ToAuto: key.mode = InputMode::Convert; break;
+    case Operation::ToDirect: key.mode = InputMode::Direct; break;
+    case Operation::ToEnglish:
+        // To English; in English, between Auto and Direct.
+        key.mode = TypesJapanese(mode_) ? english : mode_ == InputMode::Convert ? InputMode::Direct : InputMode::Convert;
+        break;
+    case Operation::JapaneseOn:
+        key.mode = !typing ? InputMode::Convert : TypesJapanese(mode_) ? mode_ : to(InputMode::Japanese);
+        break;
+    case Operation::JapaneseOff: key.mode = english; break;
+    case Operation::InputHiragana:
+    case Operation::InputKatakana:
+        key.mode = TypesJapanese(mode_) ? mode_ : to(InputMode::Japanese);
+        key.setsInputForm = true;
+        key.inputForm = operation == Operation::InputKatakana ? japanese::KanaForm::Katakana : japanese::KanaForm::Hiragana;
+        break;
     default:
         break;
     }
-    if (!JapaneseTypingAvailable()) {
-        if (wParam == kVkImeOn || wParam == kVkImeOff) {
-            key.mode = wParam == kVkImeOn ? InputMode::Convert : InputMode::Direct;
-            return true;
-        }
-        return false;
-    }
-
-    const auto english = userSettings_.japaneseProfileEnglishMode == InputMode::Direct
-                             ? InputMode::Direct
-                             : InputMode::Convert;
-    switch (wParam) {
-    case VK_CONVERT:
-        // In a composition Henkan converts; in Japanese it has nothing to do.
-        if (Composer().IsComposing() || TypesJapanese(mode_)) return false;
-        key.mode = InputMode::Japanese;
-        return true;
-    case VK_NONCONVERT:
-        if (Composer().IsComposing()) return false;
-        // To English; pressed again in English, between Auto and Direct.
-        key.mode = TypesJapanese(mode_) ? english
-                   : mode_ == InputMode::Convert ? InputMode::Direct
-                                                 : InputMode::Convert;
-        return true;
-    case kVkHiragana:
-    case kVkKatakana:
-        key.mode = TypesJapanese(mode_) ? mode_ : InputMode::Japanese;
-        key.setsInputForm = true;
-        key.inputForm = wParam == kVkKatakana || KeyDown(VK_SHIFT) ? japanese::KanaForm::Katakana
-                                                                   : japanese::KanaForm::Hiragana;
-        return true;
-    case kVkImeOn:
-        key.mode = TypesJapanese(mode_) ? mode_ : InputMode::Japanese;
-        return true;
-    case kVkImeOff:
-        key.mode = english;
-        return true;
-    default:
-        return false;
-    }
-}
-
-std::optional<InputMode> TextService::AltMode(bool right) const {
-    switch (std::clamp(right ? userSettings_.altRightMode : userSettings_.altLeftMode, 0, 4)) {
-    case 0: return InputMode::Japanese;
-    case 1: return InputMode::Mixed;
-    case 2: return InputMode::Convert;
-    case 3: return InputMode::Direct;
-    default: return std::nullopt;
-    }
-}
-
-TextService::ModeKey TextService::AltModeKey(bool right) const {
-    ModeKey key;
-    key.mode = mode_;
-    const auto wanted = AltMode(right);
-    if (!wanted) return key;
-    // The mode chosen for it, or the nearest one there is (Japanese for
-    // Mix when Mix is off; Auto when there is no Japanese).
-    key.mode = AvailableMode(*wanted);
-    if (TypesJapanese(*wanted) && !JapaneseTypingAvailable()) key.mode = InputMode::Convert;
     return key;
 }
 
@@ -347,7 +332,8 @@ bool TextService::OnAltHookKey(WPARAM key, LPARAM flags) {
         if ((flags & (1 << 30)) != 0) return false;
         // Not with Ctrl (AltGr is Ctrl and the right Alt), Shift or Windows.
         const bool others = KeyDown(VK_CONTROL) || KeyDown(VK_SHIFT) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
-        if (userSettings_.altSwitches && AltMode(right) && !others && !ProcessPassesThrough()) {
+        if (altKeys_ && !others && !ProcessPassesThrough() &&
+            ModeKeyFor({right ? keys::Key::RightAlt : keys::Key::LeftAlt, 0})) {
             altTap_ = right;
             altDownAt_ = GetTickCount64();
         } else {
@@ -357,7 +343,7 @@ bool TextService::OnAltHookKey(WPARAM key, LPARAM flags) {
     }
     const bool tapped = altTap_ && *altTap_ == right && GetTickCount64() - altDownAt_ <= kTapMs;
     altTap_.reset();
-    if (!tapped || !userSettings_.altSwitches) return false;
+    if (!tapped || !altKeys_) return false;
     if (TraceEnabled()) Trace(right ? L"Alt tapped (right)" : L"Alt tapped (left)");
     // Taken from the application, so that its menu does not open; its
     // keyboard state lets go of Alt all the same.
@@ -382,7 +368,9 @@ void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
     const auto right = std::exchange(self->altTapped_, std::nullopt);
     if (!right) return;
     self->SyncRuntimeState();
-    self->ApplyModeKey(self->sinkContext_.Get(), self->AltModeKey(*right));
+    if (const auto key = self->ModeKeyFor({*right ? keys::Key::RightAlt : keys::Key::LeftAlt, 0})) {
+        self->ApplyModeKey(self->sinkContext_.Get(), *key);
+    }
 }
 
 void TextService::ApplyModeKey(ITfContext* context, const ModeKey& key) {

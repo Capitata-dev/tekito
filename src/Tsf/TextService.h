@@ -170,7 +170,10 @@ private:
     void UnadviseThreadManagerSinks();
     void AdviseContextSinks(ITfContext* context);
     void UnadviseContextSinks();
-    void UpdateToggleKey(int key);
+    // The mode keys with Ctrl or Alt, preserved with TSF (they reach a text
+    // service no other way), each under one of kModeKeyGuids; none when off.
+    void UpdatePreservedKeys(bool on = true);
+    std::vector<keys::KeyChord> preservedChords_;
     // Alt+カタカナひらがな turns かな入力 on or off, as in Microsoft IME
     // (UserSettings::japaneseKanaInputKey).
     void UpdateKanaInputKey(bool on);
@@ -190,17 +193,19 @@ private:
         // switch key).
         bool ignored{false};
     };
-    // Keys that switch modes: Hankaku/Zenkaku, Henkan and Muhenkan outside
-    // a composition, Hiragana/Katakana, IME On/Off.
+    // The keymap for the keyboard in use, with the user's changes; whether
+    // it has an Alt pressed alone.
+    void RebuildKeymap();
+    bool altKeys_{false};
+    // A key that switches modes: its row's operation in the states that
+    // hold now (Hankaku/Zenkaku without one is taken and does nothing).
     bool TranslateModeKey(WPARAM wParam, ModeKey& key) const;
-    // Alt pressed alone (UserSettings::altSwitches): the left one to
-    // English, the right one to Japanese (Mix when it comes first).
-    ModeKey AltModeKey(bool right) const;
-    // The mode each Alt is set to go to (UserSettings::altLeftMode,
-    // altRightMode); nothing when it is set to none.
-    std::optional<InputMode> AltMode(bool right) const;
+    // What `chord` does to the mode now; nothing when it is not a mode key.
+    std::optional<ModeKey> ModeKeyFor(keys::KeyChord chord) const;
+    ModeKey ModeKeyOf(keys::Operation operation, std::wstring_view argument) const;
     // TSF does not pass Alt to text services: a keyboard hook on this
-    // thread (the application's own) sees it, while altSwitches is on.
+    // thread (the application's own) sees it, while an Alt pressed alone
+    // has a row in the keymap.
     void UpdateAltHook(bool on);
     // A key the hook saw (its virtual key and flags, as the keyboard hook gives
     // them): whether it is taken from the application (Alt let go after a
@@ -371,7 +376,6 @@ private:
     ComPtr<ITfContext> sinkContext_;
     DWORD textEditSinkCookie_{TF_INVALID_COOKIE};
     DWORD textLayoutSinkCookie_{TF_INVALID_COOKIE};
-    int preservedToggleKey_{0};
     bool updatingCompartments_{false};
 
     // The mode in effect: Convert or Direct, or Japanese in the ja-JP

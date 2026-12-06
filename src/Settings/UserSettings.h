@@ -3,6 +3,7 @@
 #include "Foundation/InputMode.h"
 
 #include <array>
+#include <span>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -364,26 +365,37 @@ struct UserSettings {
     return mode;
 }
 
-// The mode the switch key goes to from `current`: the next of the modes
-// chosen to go round (switchModes) that are on, in the order chosen
-// (switchOrder); with fewer than two, a typing mode and Auto. Without
-// Japanese typing, Auto and Direct.
-[[nodiscard]] inline InputMode NextSwitchMode(const UserSettings& settings, bool japaneseProfile, InputMode current) noexcept {
+// The mode a switch key goes to from `current`: the next of `round` that
+// is on, in its order; with fewer than two, a typing mode and Auto.
+// Without Japanese typing, Auto and Direct.
+[[nodiscard]] inline InputMode NextRoundMode(const UserSettings& settings, bool japaneseProfile,
+                                             std::span<const InputMode> round, InputMode current) noexcept {
     const bool typing = japaneseProfile && (settings.japanese.enabled || settings.mix.enabled);
     if (!typing) return current == InputMode::Convert ? InputMode::Direct : InputMode::Convert;
-    std::array<InputMode, 4> round{};
+    std::array<InputMode, 4> on{};
     std::size_t count = 0;
-    for (const auto& [mode, bit] : SwitchOrderModes(settings.switchOrder)) {
-        if ((settings.switchModes & bit) != 0 && AvailableMode(settings, japaneseProfile, mode) == mode) round[count++] = mode;
+    for (const auto mode : round) {
+        if (count < on.size() && AvailableMode(settings, japaneseProfile, mode) == mode) on[count++] = mode;
     }
     if (count < 2) {
         const auto typingMode = AvailableMode(settings, japaneseProfile, InputMode::Japanese);
         return current == typingMode ? InputMode::Convert : typingMode;
     }
     for (std::size_t i = 0; i < count; ++i) {
-        if (round[i] == current) return i + 1 == count ? round[0] : round[i + 1];
+        if (on[i] == current) return i + 1 == count ? on[0] : on[i + 1];
     }
-    return round[0];
+    return on[0];
+}
+
+// The mode the switch key goes to from `current`: the round of the modes
+// chosen to go round (switchModes), in the order chosen (switchOrder).
+[[nodiscard]] inline InputMode NextSwitchMode(const UserSettings& settings, bool japaneseProfile, InputMode current) noexcept {
+    std::array<InputMode, 4> round{};
+    std::size_t count = 0;
+    for (const auto& [mode, bit] : SwitchOrderModes(settings.switchOrder)) {
+        if ((settings.switchModes & bit) != 0) round[count++] = mode;
+    }
+    return NextRoundMode(settings, japaneseProfile, std::span<const InputMode>(round.data(), count), current);
 }
 
 // The mode UserSettings::startMode names; `last` for 0.

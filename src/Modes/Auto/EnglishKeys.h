@@ -22,6 +22,9 @@ enum class EnglishKeyAction : std::uint8_t {
     EndWord,            // the word committed as it stands; the key goes on to the application
 };
 
+// The keymap's states that hold now, the most particular first.
+[[nodiscard]] keys::KeyStates EnglishKeyStates(const InputStateMachine& state);
+
 // The keymap's row for `chord` in the states that hold now decides; without
 // one, a shortcut or a key that moves the caret ends the word, another
 // named key is the application's, and a key that types types.

@@ -109,6 +109,38 @@ keys::KeyChord KeyChordFor(WPARAM virtualKey) {
     return chord;
 }
 
+UINT VirtualKeyFor(keys::Key key) {
+    using keys::Key;
+    const auto code = static_cast<unsigned>(key);
+    if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9')) return code;
+    if (key >= Key::F1 && key <= Key::F12) return VK_F1 + (code - static_cast<unsigned>(Key::F1));
+    switch (key) {
+    case Key::Space: return VK_SPACE;
+    case Key::Enter: return VK_RETURN;
+    case Key::Backspace: return VK_BACK;
+    case Key::Escape: return VK_ESCAPE;
+    case Key::Tab: return VK_TAB;
+    case Key::Left: return VK_LEFT;
+    case Key::Right: return VK_RIGHT;
+    case Key::Up: return VK_UP;
+    case Key::Down: return VK_DOWN;
+    case Key::Home: return VK_HOME;
+    case Key::End: return VK_END;
+    case Key::PageUp: return VK_PRIOR;
+    case Key::PageDown: return VK_NEXT;
+    case Key::Delete: return VK_DELETE;
+    case Key::Insert: return VK_INSERT;
+    case Key::Henkan: return VK_CONVERT;
+    case Key::Muhenkan: return VK_NONCONVERT;
+    default: break;
+    }
+    // A mark: the key where it is on a US keyboard.
+    for (const UINT scan : {0x0Cu, 0x0Du, 0x1Au, 0x1Bu, 0x27u, 0x28u, 0x29u, 0x2Bu, 0x33u, 0x34u, 0x35u, 0x56u}) {
+        if (MarkKeyAt(scan) == key) return MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
+    }
+    return 0;
+}
+
 japanese::KeyPress JapaneseKeyPressFor(WPARAM virtualKey, bool ignoreCapsLock, bool kanaInput) {
     japanese::KeyPress press;
     press.chord = KeyChordFor(virtualKey);

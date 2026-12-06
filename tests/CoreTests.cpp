@@ -21,6 +21,7 @@
 #include "Modes/Auto/EnglishKeys.h"
 #include "Modes/Auto/InputStateMachine.h"
 #include "Settings/SettingsSchema.h"
+#include "Settings/UserSettings.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
 #include "UserData/UserDataEncryption.h"
 #include "UserData/UserDictionaryFile.h"
@@ -426,6 +427,101 @@ void TestShiftSpaceAndRestore() {
     Require(action.kind == tekito::ActionKind::RestoreOriginal, "Backspace restores original");
     Require(action.text == L"raw", "Backspace uses exact raw input");
     Require(state.State() == tekito::CompositionState::Composing, "Backspace returns to composing");
+}
+
+// Keys (Article 3): chords as text, the presets, the states, the user's
+// changes, and the earlier switch settings carried over as changes.
+void TestKeymap() {
+    using namespace tekito::keys;
+    for (const auto* text : {L"Ctrl+Shift+Space", L"Alt+`", L"Henkan", L"Shift+F7", L"Esc", L"Ctrl+\\", L"LeftAlt"}) {
+        const auto chord = ParseChord(text);
+        Require(chord && ChordText(*chord) == text, "a chord reads back as written");
+    }
+    Require(ParseChord(L"ctrl+space") == ParseChord(L"Ctrl+Space"), "names in any case");
+    Require(!ParseChord(L"Ctrl+Nothing"), "no chord for an unknown key");
+    Require(KeyTyping(L'a') == Key{'A'} && KeyTyping(L'\\') == Key{'\\'} && KeyTyping(L'あ') == Key::None,
+            "the key that types a character");
+
+    for (std::size_t preset = 0; preset < PresetCount(); ++preset) {
+        for (const auto layout : {Layout::Japanese, Layout::Us}) {
+            const auto& keymap = PresetKeymap(preset, layout);
+            std::vector<std::size_t> bad;
+            const auto again = Keymap::Parse(keymap.Text(), &bad);
+            Require(bad.empty() && again == keymap && !keymap.Rows().empty(), "a preset writes and reads back");
+        }
+    }
+    const auto& jis = PresetKeymap(0, Layout::Japanese);
+    const auto& us = PresetKeymap(0, Layout::Us);
+    Require(jis.Find(KeyState::Idle, {Key::Henkan, 0}) && !us.Find(KeyState::Idle, {Key::Henkan, 0}),
+            "Henkan is the Japanese keyboard's");
+    Require(us.Find(KeyState::Any, {Key{'`'}, kAlt}) && !jis.Find(KeyState::Any, {Key{'`'}, kAlt}),
+            "Alt+` stands in for Hankaku/Zenkaku on a US keyboard");
+    const KeyState converted[] = {KeyState::CandidateList, KeyState::Conversion, KeyState::Composing, KeyState::Any};
+    const auto* home = jis.Find(converted, {Key::Home, 0});
+    Require(home && home->state == KeyState::CandidateList && home->operation == Operation::FirstCandidate,
+            "the most particular state with a row decides");
+    const auto* enter = jis.Find(converted, {Key::Enter, 0});
+    Require(enter && enter->state == KeyState::Composing && enter->operation == Operation::Commit,
+            "then the next one that has a row");
+
+    const std::wstring changes = L"+\tComposing\tCtrl+J\tToKatakana\n-\tConversion\tTab\n~\tAny\tHankakuZenkaku\tjapanese,auto\n";
+    const auto edited = WithChanges(jis, changes);
+    Require(edited.Find(KeyState::Composing, {Key{'J'}, kCtrl}) && !edited.Find(KeyState::Conversion, {Key::Tab, 0}) &&
+                edited.Find(KeyState::Any, {Key::HankakuZenkaku, 0})->argument == L"japanese,auto",
+            "changes assign, take away and change an argument");
+    Require(WithChanges(jis, ChangesFrom(jis, edited)) == edited, "the changes made read back as the same table");
+    Require(WithChanges(us, changes).Find(KeyState::Composing, {Key{'J'}, kCtrl}), "and follow another layout's preset");
+
+    Require(ModeRound(L"japanese,mix,auto,direct") ==
+                std::vector<tekito::InputMode>{tekito::InputMode::Japanese, tekito::InputMode::Mixed,
+                                               tekito::InputMode::Convert, tekito::InputMode::Direct},
+            "a round of modes");
+    Require(ModeRoundText(ModeRound(L"auto,bogus,japanese")) == L"auto,japanese", "unknown names are left out");
+
+    // The earlier settings: whatever the switch key, round and Alt keys,
+    // the table does what they did.
+    tekito::userdata::UserSettings settings;
+    for (const int toggleKey : {0, 1, 2, 3}) {
+        for (const int order : {1234, 3124, 4321, 2143}) {
+            for (int modes = 0; modes < 16; ++modes) {
+                EarlierKeySettings earlier;
+                earlier.toggleKey = toggleKey;
+                earlier.switchOrder = order;
+                earlier.switchModes = modes;
+                settings.switchOrder = order;
+                settings.switchModes = modes;
+                for (const auto layout : {Layout::Japanese, Layout::Us}) {
+                    const auto keymap = WithChanges(PresetKeymap(0, layout), ChangesFromEarlier(earlier));
+                    const KeyChord own = layout == Layout::Japanese ? KeyChord{Key::HankakuZenkaku, 0} : KeyChord{Key{'`'}, kAlt};
+                    const KeyChord chord = toggleKey == 1 ? own
+                                           : toggleKey == 2 ? KeyChord{Key::Space, kCtrl}
+                                                            : KeyChord{Key::Space, static_cast<std::uint8_t>(kCtrl | kShift)};
+                    const auto* row = keymap.Find(KeyState::Any, chord);
+                    if (toggleKey == 0) {
+                        Require(!keymap.Find(KeyState::Any, own) && !keymap.Find(KeyState::Any, {Key::HankakuZenkaku, kAlt}),
+                                "no switch key: the keyboard's own is taken away");
+                        continue;
+                    }
+                    Require(row && row->operation == Operation::NextMode, "the switch key switches");
+                    const auto round = ModeRound(row->argument);
+                    for (const auto mode : {tekito::InputMode::Japanese, tekito::InputMode::Mixed, tekito::InputMode::Convert,
+                                            tekito::InputMode::Direct}) {
+                        Require(tekito::userdata::NextRoundMode(settings, true, round, mode) ==
+                                    tekito::userdata::NextSwitchMode(settings, true, mode),
+                                "to the mode the earlier round went to");
+                    }
+                }
+            }
+        }
+    }
+    EarlierKeySettings alts;
+    alts.altSwitches = true;
+    alts.altLeftMode = 2;
+    alts.altRightMode = 4;
+    const auto withAlts = WithChanges(jis, ChangesFromEarlier(alts));
+    const auto* left = withAlts.Find(KeyState::Any, {Key::LeftAlt, 0});
+    Require(left && left->operation == Operation::ToAuto && !withAlts.Find(KeyState::Any, {Key::RightAlt, 0}),
+            "an Alt set to a mode switches to it; one set to none has no row");
 }
 
 // English Auto's keys come from the keymap too: a word's keys while one is
@@ -3037,6 +3133,7 @@ void TestEraseKeepsEarlierWritersOut() {
 }
 
 int main() {
+    TestKeymap();
     TestRunTogether();
     TestFirstSpaceAndLiveCycle();
     TestSpaceBoundaryAndAutoApplyPolicy();

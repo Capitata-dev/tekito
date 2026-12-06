@@ -94,6 +94,10 @@ struct KeyOptions {
     const keys::Keymap* keymap{nullptr};
 };
 
+// The keymap's states that hold now for `composer`, the most particular
+// first (the mode keys read them too).
+[[nodiscard]] keys::KeyStates KeyStatesNow(const JapaneseComposer& composer);
+
 // What `key` does now; nothing when it is the application's (or changes
 // the mode: the text service's). The keymap's row for it in the states
 // that hold now decides; a key without one types its character, and a

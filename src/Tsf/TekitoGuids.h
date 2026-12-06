@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 #include <guiddef.h>
 
 // {6F67E5C8-A873-4B69-8EC3-26DF00F642F1}
@@ -37,5 +39,8 @@ extern const GUID GUID_TekitoDisplayAttributePending;
 // Alt+カタカナひらがな (the ローマ字 key): かな入力 on or off.
 extern const GUID GUID_TekitoKanaInputKey;
 
-// {3B1E7A52-9C4D-4E0B-8F21-6A5D2C9E4B17}
-extern const GUID GUID_TekitoToggleKey;
+// The keys with Ctrl, Alt or Windows that switch modes, one each: TSF
+// sends those to a text service only as preserved keys (the first is the
+// switch key's from before the keymap, {3B1E7A52-9C4D-4E0B-8F21-6A5D2C9E4B17}).
+inline constexpr std::size_t kModeKeyGuidCount = 8;
+extern const GUID kModeKeyGuids[kModeKeyGuidCount];
