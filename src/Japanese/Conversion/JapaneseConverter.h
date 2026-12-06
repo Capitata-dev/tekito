@@ -338,6 +338,15 @@ public:
         counters_.SetParts(counters, numbers);
     }
     void SetDependentStart(std::int64_t penalty) noexcept { dependentStartPenalty_ = penalty; }
+    // Each phrase after the first costs `cost` more (0: off). And when what
+    // is typed reads as a word alone (no particle, auxiliary or ending among
+    // its words), each costs `perCharacter` more for every character typed,
+    // so fewer phrases come first (やまなかちょう: 山中町), and kana the
+    // dictionary lacks stay one phrase.
+    void SetPhraseCost(std::int64_t cost, std::int64_t perCharacter) noexcept {
+        phraseCost_ = cost;
+        wordPhraseCost_ = perCharacter;
+    }
     // Whether what is converted next starts a sentence (the text before the
     // caret ends one, or there is none): only then does SetJoinedStart's
     // cost apply; typed into the middle of a sentence, a particle may well
@@ -447,6 +456,8 @@ private:
     std::uint16_t startContent_{0};
     std::int64_t startPenalty_{0};
     std::int64_t dependentStartPenalty_{0};
+    std::int64_t phraseCost_{0};
+    std::int64_t wordPhraseCost_{0};
     std::vector<bool> dependentParts_;
     Counters counters_;
     mutable bool atSentenceStart_{true};

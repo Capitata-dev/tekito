@@ -43,6 +43,10 @@ constexpr std::int32_t kLetterWordCost = -1500;
 // would come first at the start of a sentence: enough for 平気 over へ行き;
 // 2000 changed more sentences for the worse.
 constexpr std::int64_t kJoinedStartCost = 1000;
+// What each phrase after the first costs; and, when what is typed reads as a
+// word alone, for each character typed (JapaneseConverter::SetPhraseCost).
+constexpr std::int64_t kPhraseCost = 0;
+constexpr std::int64_t kWordPhraseCost = 1000;
 
 // Whether `letters` (USJ) are written so by the written-forms pack or, three
 // letters or more, a name in english-names (which has AQ and EG too), or
@@ -160,6 +164,8 @@ const JapaneseData* ProcessJapaneseData() {
         if (const auto noun = loaded->userParts.For(UserWordKind::Noun)) {
             loaded->converter->SetJoinedStart(noun->right, kJoinedStartCost);
         }
+        // A word typed alone: fewer phrases first (すずきいちろう: 鈴木一郎).
+        loaded->converter->SetPhraseCost(kPhraseCost, kWordPhraseCost);
         if (const auto noun = loaded->userParts.For(UserWordKind::ProperNoun)) {
             loaded->nounContext = noun->right;
             loaded->converter->SetLetterWord(JapaneseConverter::NumberWord{noun->left, noun->right, noun->cost + kLetterWordCost});

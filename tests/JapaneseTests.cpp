@@ -2755,6 +2755,21 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
         Require(!missing.LoadCounterParts(miniPack / L"missing"), "a pack without the lists keeps the fixed counters");
     }
 
+    // A word typed alone: with a cost for each phrase growing with its
+    // length, fewer phrases come first; a sentence keeps its phrases.
+    {
+        auto alone = converter;
+        const auto parts = tekito::japanese::UserPartsOfSpeech::Load(std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-mini" / L"pos.tsv");
+        alone.SetJoinedStart(parts.For(tekito::japanese::UserWordKind::Noun)->right, 1000);
+        auto plain = alone;
+        alone.SetPhraseCost(0, 1000);
+        Require(plain.Convert(L"じまる").size() == 2 && alone.Convert(L"じまる").size() == 1,
+                "two words typed alone become one phrase");
+        Require(alone.Convert(L"がお").size() == plain.Convert(L"がお").size(), "a particle first is no word alone");
+        Require(alone.Convert(L"きかいがとまる").size() == plain.Convert(L"きかいがとまる").size(),
+                "a sentence keeps its phrases");
+    }
+
     // Postal codes: the addresses they cover, from the japanese-zipcode pack.
     {
         using tekito::japanese::PostalCodeDigits;

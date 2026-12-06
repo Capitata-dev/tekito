@@ -113,6 +113,15 @@ void SetNumberWord(tekito::japanese::JapaneseConverter& converter, const std::fi
             }
         }
     }
+    // Phrase costs, as JapaneseData sets them up (0, and 1000 a character
+    // for a word typed alone); TEKITO_EVAL_PHRASE_COST=<cost> and
+    // TEKITO_EVAL_WORD_PHRASE_COST=<cost> others.
+    {
+        const char* phrase = std::getenv("TEKITO_EVAL_PHRASE_COST");
+        const char* word = std::getenv("TEKITO_EVAL_WORD_PHRASE_COST");
+        converter.SetPhraseCost(phrase && *phrase ? std::strtoll(phrase, nullptr, 10) : 0,
+                                word && *word ? std::strtoll(word, nullptr, 10) : 1000);
+    }
     // Counters from the dictionary, as JapaneseData sets them up.
     (void)converter.LoadCounterParts(pack);
     // Names the sentence check leaves, as JapaneseData sets them up

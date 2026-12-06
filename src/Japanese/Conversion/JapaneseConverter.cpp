@@ -601,8 +601,11 @@ std::int64_t MostBonus(const Lattice& lattice, const LanguageModel* model, const
     }
     return most;
 }
+// `phraseCost`: what each phrase after the first costs (a link the matrix
+// puts a phrase break at).
 Searched SearchPath(const Lattice& lattice, std::size_t n, std::uint16_t context, const ConnectionMatrix& matrix,
-                    const LanguageModel* model, const JapaneseConverter::ModelWeights& weights) {
+                    const LanguageModel* model, const JapaneseConverter::ModelWeights& weights,
+                    std::int64_t phraseCost = 0) {
     const auto& nodes = lattice.nodes;
     std::vector<std::int64_t> best(nodes.size(), kInfinity);
     std::vector<int> previous(nodes.size(), -1);
@@ -616,7 +619,8 @@ Searched SearchPath(const Lattice& lattice, std::size_t n, std::uint16_t context
             }
             for (const int p : lattice.endingAt[i]) {
                 if (best[p] >= kInfinity) continue;
-                const std::int64_t plain = best[p] + matrix.Cost(nodes[p].right, node.left) + node.cost;
+                std::int64_t plain = best[p] + matrix.Cost(nodes[p].right, node.left) + node.cost;
+                if (phraseCost != 0 && matrix.IsBoundary(nodes[p].right, node.left)) plain += phraseCost;
                 if (plain - mostBonus >= best[k]) continue;
                 const std::int64_t cost = plain - PairBonus(model, weights, nodes[p], node) - CompoundBonus(lattice, nodes[p], node);
                 if (cost < best[k]) {
@@ -747,8 +751,28 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
     const auto& nodes = lattice.nodes;
 
     // The most likely words for the whole reading.
-    const std::vector<int> path = SearchPath(lattice, n, context, matrix_, model_, weights_).path;
+    std::vector<int> path = SearchPath(lattice, n, context, matrix_, model_, weights_, phraseCost_).path;
     if (path.empty()) return {};
+    // A word typed alone: every word on the path starts a phrase (no
+    // particle, auxiliary or ending joins one), and none is punctuation.
+    const auto wordAlone = [&](const std::vector<int>& words) {
+        if (std::any_of(reading.begin(), reading.end(), [](wchar_t c) { return !IsKanaChar(c); })) return false;
+        // Nor does the first word join one before it (は in は|手).
+        if (startContent_ != 0 && !matrix_.IsBoundary(startContent_, nodes[words.front()].left)) return false;
+        for (std::size_t k = 1; k < words.size(); ++k) {
+            if (!matrix_.IsBoundary(nodes[words[k - 1]].right, nodes[words[k]].left)) return false;
+        }
+        return true;
+    };
+    const auto unknownWord = [&](const Node& node) { return !node.known && !node.user && !node.numeral; };
+    const bool alone = fixedLengths.empty() && breaks.empty() && wordAlone(path);
+    if (alone && wordPhraseCost_ > 0 && path.size() > 1) {
+        // Fewer phrases, each costing more the longer the word, when they
+        // are words alone too.
+        auto fewer = SearchPath(lattice, n, context, matrix_, model_, weights_,
+                                phraseCost_ + wordPhraseCost_ * static_cast<std::int64_t>(n)).path;
+        if (!fewer.empty() && fewer.size() < path.size() && wordAlone(fewer)) path = std::move(fewer);
+    }
     // Phrases: fixed ones as given, then wherever the rules put a boundary.
     std::vector<std::pair<std::size_t, std::size_t>> spans;  // path index ranges
     std::size_t start = 0;
@@ -758,8 +782,10 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
         // A number read in kana and its counter stay one phrase (にじ: 2時,
         // with 虹 among its candidates, not 2 then 時).
         const bool counted = CountsAfterNumber(counters_, dictionary_, before, node, reading);
+        // Typed alone, kana the dictionary lacks stay one phrase.
+        const bool unknownRun = alone && unknownWord(before) && unknownWord(node);
         const bool split = fixedBoundary[node.begin] ||
-                           (node.begin >= fixedEnd && !counted && matrix_.IsBoundary(before.right, node.left));
+                           (node.begin >= fixedEnd && !counted && !unknownRun && matrix_.IsBoundary(before.right, node.left));
         if (split) {
             spans.emplace_back(start, k);
             start = k;
