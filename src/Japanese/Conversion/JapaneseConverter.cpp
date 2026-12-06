@@ -907,6 +907,9 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
         // The content word each candidate stands on (its longest), for the
         // sentence model.
         std::vector<std::wstring> heads;
+        // And the counter it has after a number (畳 of 6畳です), if any, for
+        // the words the sentence has besides (部屋が6畳, not 6条).
+        std::vector<std::wstring> counters;
         // A word some entry of the same reading and writing has as a common
         // name (コカ・コーラ is a noun in one added pack, an organization in
         // Mozc); not a rare one (京都 as a proper noun at 8080, a place first).
@@ -947,11 +950,20 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 k = entry.previous;
                 r = entry.previousRank;
             }
+            std::wstring counter;
             for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
                 auto part = textOf(nodes[*it]);
                 if (topics && (nodes[*it].known || nodes[*it].user) && part.size() > head.size() &&
                     LanguageModel::IsContentWord(part)) {
                     head = part;
+                }
+                if (topics && counter.empty() && homophones_ && homophones_->HasCounters()) {
+                    const Node& node = nodes[*it];
+                    if (node.numberValue > 0 && node.numberPrefix < part.size()) {
+                        counter = LeadingContent(std::wstring_view(part).substr(node.numberPrefix));
+                    } else if (it != parts.rbegin() && CountsAfterNumber(counters_, dictionary_, nodes[*std::prev(it)], node, reading)) {
+                        counter = LeadingContent(part);
+                    }
                 }
                 text += part;
                 spelling = spelling || (nodes[*it].known && nodes[*it].word.spellingCorrection);
@@ -969,6 +981,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 candidate.organization = organization;
                 phrase.candidates.push_back(std::move(candidate));
                 heads.push_back(std::move(head));
+                counters.push_back(std::move(counter));
             }
         }
         // An organization as it is written, with its ・ (ドン・キホーテ, not ドンキホーテ):
@@ -987,6 +1000,8 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                                 phrase.candidates.begin() + static_cast<std::ptrdiff_t>(c) + 1);
                     std::rotate(heads.begin(), heads.begin() + static_cast<std::ptrdiff_t>(c),
                                 heads.begin() + static_cast<std::ptrdiff_t>(c) + 1);
+                    std::rotate(counters.begin(), counters.begin() + static_cast<std::ptrdiff_t>(c),
+                                counters.begin() + static_cast<std::ptrdiff_t>(c) + 1);
                     break;
                 }
             }
@@ -1011,6 +1026,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 if (phrase.candidates.size() >= kMaxCandidates) break;
                 if (!has(word.text)) {
                     heads.push_back(topics && LanguageModel::IsContentWord(word.text) ? word.text : std::wstring{});
+                    counters.emplace_back();
                     phrase.candidates.push_back(std::move(word));
                 }
             }
@@ -1053,16 +1069,18 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     if (!has(word.text)) {
                         const auto stem = word.text.substr(0, word.text.size() - tailText.size());
                         heads.push_back(topics && LanguageModel::IsContentWord(stem) ? stem : std::wstring{});
+                        counters.emplace_back();
                         phrase.candidates.push_back(std::move(word));
                     }
                 }
             }
         }
-        if (topics && !heads.empty() && !heads.front().empty()) {
+        if (topics && !heads.empty() && (!heads.front().empty() || !counters.front().empty())) {
             // When the first choice stands on a content word, the candidates
             // that do too are put in order again with each one's strongest
             // tie to the other phrases' words taken off its cost; the rest
             // keep their places (kana and particles are not told apart so).
+            // So too when it is a number and a counter, by the counter.
             std::vector<std::size_t> places;
             std::vector<std::pair<std::int64_t, PhraseCandidate>> ranked;
             // How much closer to the topic a candidate must be than the first.
@@ -1074,9 +1092,9 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 }
             }
             for (std::size_t c = 0; c < phrase.candidates.size() && c < heads.size() && c < kTopicCandidates; ++c) {
-                if (heads[c].empty()) continue;
+                if (heads[c].empty() && counters[c].empty()) continue;
                 double strongest = 0.0;
-                if (model_ && weights_.costPerTopic > 0) {
+                if (model_ && weights_.costPerTopic > 0 && !heads[c].empty()) {
                     // A compound the model does not know (少年誌) meets the
                     // others as the longest start of it the model knows
                     // (少年), as the same written in parts (少年 師) does:
@@ -1099,7 +1117,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 // those before (English typed among Japanese among them).
                 double inEnglish = 0.0;
                 double japaneseInEnglish = 0.0;
-                if (englishTies_ && (weights_.costPerEnglish > 0 || weights_.costPerEnglishJapanese > 0)) {
+                if (englishTies_ && !heads[c].empty() && (weights_.costPerEnglish > 0 || weights_.costPerEnglishJapanese > 0)) {
                     const auto& mine = englishOf(heads[c]);
                     if (!mine.empty()) {
                         for (const auto& [where, word] : sentenceWords) {
@@ -1161,10 +1179,39 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                         homophone = std::max(homophone, std::min(8.0, strongest + second));
                     }
                 }
+                // A counter after a number, by what else the sentence says
+                // (畳 with 部屋, 条 with 憲法): its longest start the pack has.
+                if (homophones_ && weights_.costPerHomophone > 0 && !counters[c].empty()) {
+                    const std::wstring_view counter = counters[c];
+                    for (std::size_t length = std::min<std::size_t>(3, counter.size()); length >= 1; --length) {
+                        const auto word = counter.substr(0, length);
+                        double best = 0.0, next = 0.0;
+                        bool known = false;
+                        const auto weigh = [&](const std::wstring& context) {
+                            if (const auto w = homophones_->CounterWeight(word, context)) {
+                                known = true;
+                                if (*w > best) {
+                                    next = best;
+                                    best = *w;
+                                } else if (*w > next) {
+                                    next = *w;
+                                }
+                            }
+                        };
+                        for (std::size_t s = 0; s < spanRuns.size(); ++s) {
+                            if (s == spanIndex) continue;
+                            for (const auto& run : spanRuns[s]) weigh(run);
+                        }
+                        for (const auto& run : beforeRuns) weigh(run);
+                        homophone = std::max(homophone, std::min(8.0, best + next));
+                        if (known) break;
+                    }
+                }
                 // Only a clearly better fit than the first choice counts:
                 // small differences are the other models' to settle.
                 double close = 0.0;
-                if (vectors_ && weights_.costPerVector > 0 && around.words >= 2 && c > 0) {
+                if (vectors_ && weights_.costPerVector > 0 && around.words >= 2 && c > 0 && !heads[c].empty() &&
+                    !heads.front().empty()) {
                     const auto mine = vectors_->Closeness(around, heads[c]);
                     const auto first = vectors_->Closeness(around, heads.front());
                     if (mine && first) close = std::max(0.0, *mine - *first - kTopicMargin);

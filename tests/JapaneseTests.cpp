@@ -9,6 +9,7 @@
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
 #include "Japanese/Slips/KeyConverter.h"
 #include "Japanese/Conversion/LanguageModel.h"
+#include "Japanese/Conversion/Homophones.h"
 #include "Japanese/Dictionary/Loanwords.h"
 #include "Ai/AiJudge.h"
 #include "Attribution/ChunkJudge.h"
@@ -510,6 +511,30 @@ void TestDictionary(const MiniPack& pack) {
 
     Require(pack.matrix.IsBoundary(0, 1) && pack.matrix.Cost(0, 0) >= 0,
             "the start of the text is a phrase boundary");
+}
+
+// The homophones pack's words and its counters (counters.tsv: 畳 with 部屋),
+// each looked up apart; a pack without counters.tsv has none.
+void TestHomophoneCounters() {
+    const auto pack = std::filesystem::temp_directory_path() / L"tekito-test-homophones";
+    std::filesystem::create_directories(pack);
+    std::ofstream(pack / L"contexts.tsv", std::ios::binary) << "信任 内閣\t3.50\n";
+    {
+        tekito::japanese::Homophones homophones;
+        Require(homophones.Open(pack) && !homophones.HasCounters(), "a homophones pack without counters opens");
+        Require(homophones.Weight(L"信任", L"内閣") == 3.5 && !homophones.CounterWeight(L"畳", L"部屋"),
+                "its words have weights, counters none");
+    }
+    std::ofstream(pack / L"counters.tsv", std::ios::binary) << "条 憲法\t5.90\n畳 和室\t6.74\n畳 部屋\t4.02\n";
+    {
+        tekito::japanese::Homophones homophones;
+        Require(homophones.Open(pack) && homophones.HasCounters(), "and with counters.tsv");
+        Require(homophones.CounterWeight(L"畳", L"部屋") == 4.02 && !homophones.CounterWeight(L"条", L"部屋") &&
+                    !homophones.Weight(L"畳", L"部屋"),
+                "a counter's words are its own (畳 with 部屋, not 条)");
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(pack, ignored);
 }
 
 void TestDamagedPacks() {
@@ -3322,6 +3347,7 @@ int main(int argc, char** argv) {
     TestDictionary(*pack);
     TestAddedWords(*pack);
     TestDamagedPacks();
+    TestHomophoneCounters();
     TestConversion(*pack);
     TestComposerConversion(*table, *pack);
     TestKeys(*table, *pack);
