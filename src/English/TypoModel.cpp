@@ -1,5 +1,6 @@
 #include "English/TypoModel.h"
 
+#include "English/TypoChannel.h"
 #include "Foundation/KeyboardGeometry.h"
 
 #include <algorithm>
@@ -72,6 +73,47 @@ double WeightedEditDistance(std::wstring_view left, std::wstring_view right) noe
             if (i > 1 && j > 1 && left[i - 1] == right[j - 2] &&
                 left[i - 2] == right[j - 1]) {
                 current[j] = std::min(current[j], beforePrevious[j - 2] + kTranspositionCost);
+            }
+        }
+        beforePrevious = previous;
+        previous = current;
+    }
+    return previous[right.size()];
+}
+
+// -log10 P(left typed | right meant): the cheapest run of slips from the
+// channel, each also paying slipCost.
+double ChannelCost(const TypoChannel& channel, std::wstring_view left, std::wstring_view right,
+                   double slipCost) noexcept {
+    std::array<double, 32> beforePrevious{};
+    std::array<double, 32> previous{};
+    std::array<double, 32> current{};
+    if (left.size() >= previous.size() || right.size() >= current.size()) {
+        return static_cast<double>(std::max(left.size(), right.size())) * (3.0 + slipCost);
+    }
+    const auto at = [](std::wstring_view text, std::size_t index) {
+        return index < text.size() ? text[index] : L'\0';
+    };
+    previous[0] = 0.0;
+    for (std::size_t j = 1; j <= right.size(); ++j) {
+        previous[j] = previous[j - 1] + slipCost + channel.Missing(j > 1 ? right[j - 2] : L'\0', right[j - 1], j == 1);
+    }
+    for (std::size_t i = 1; i <= left.size(); ++i) {
+        current[0] = previous[0] + slipCost +
+                     channel.Extra(i > 1 ? left[i - 2] : L'\0', left[i - 1], at(left, i), i == 1);
+        for (std::size_t j = 1; j <= right.size(); ++j) {
+            const bool same = std::towlower(left[i - 1]) == std::towlower(right[j - 1]);
+            const double substitution =
+                previous[j - 1] + (same ? 0.0 : slipCost + channel.Substitution(right[j - 1], left[i - 1], i == 1 && j == 1));
+            const double extra = previous[j] + slipCost +
+                                 channel.Extra(i > 1 ? left[i - 2] : L'\0', left[i - 1], at(left, i), i == 1);
+            const double missing = current[j - 1] + slipCost +
+                                   channel.Missing(j > 1 ? right[j - 2] : L'\0', right[j - 1], j == 1);
+            current[j] = std::min({substitution, extra, missing});
+            if (i > 1 && j > 1 && left[i - 1] == right[j - 2] && left[i - 2] == right[j - 1] &&
+                left[i - 1] != left[i - 2]) {
+                current[j] = std::min(current[j], beforePrevious[j - 2] + slipCost +
+                                                      channel.Transposition(right[j - 2], right[j - 1], j == 2));
             }
         }
         beforePrevious = previous;
@@ -157,6 +199,20 @@ TypoEvidence TypoModel::Compare(std::wstring_view input,
 
 double TypoModel::WeightedCost(std::wstring_view input, std::wstring_view target) const noexcept {
     return WeightedEditDistance(input, target);
+}
+
+double TypoModel::ErrorCost(std::wstring_view input, std::wstring_view target) const noexcept {
+    // Without a channel: ten per hand-set edit, as ranking has weighed it.
+    constexpr double kEditWeight = 10.0;
+    if (channel_ == nullptr) return kEditWeight * WeightedEditDistance(input, target);
+    // Each slip also pays kSlipCost for a slip being made at all (the
+    // channel's rates are per chance in words that have a slip), and the
+    // whole counts kChannelWeight times a frequency: news counts spread
+    // wider than typing does. Both chosen on the English dev sets (1 to 2
+    // each measured within a few slips; 0.7 fixed about a hundred fewer).
+    constexpr double kSlipCost = 2.0;
+    constexpr double kChannelWeight = 1.5;
+    return kChannelWeight * ChannelCost(*channel_, input, target, kSlipCost);
 }
 
 bool IsPlausibleSlip(std::wstring_view typed, std::wstring_view word) noexcept {

@@ -13,24 +13,25 @@ std::size_t RawSize(const CorrectionCandidate& candidate) {
                                      : candidate.rawText.size();
 }
 
-// Combines the weighted error cost with frequency and context into one
-// continuous score. A strict priority chain (integer distance, then length,
-// then frequency, ...) always lets a smaller integer distance or a same-
-// length candidate win outright regardless of how implausible it otherwise
-// is -- a distance-1 rare word beats a distance-2 common word every time.
+// Combines how unlikely the slips are (TypoModel::ErrorCost, -log10 of the
+// typed word given the candidate) with frequency and context into one
+// continuous score, as a noisy channel does. A strict priority chain
+// (integer distance, then length, then frequency, ...) always lets a
+// smaller integer distance or a same-length candidate win outright
+// regardless of how implausible it otherwise is -- a distance-1 rare word
+// beats a distance-2 common word every time.
 // Weighing the signals together instead lets a large frequency or context
 // gap outweigh a small error-cost gap, and vice versa.
 double CombinedScore(const CorrectionCandidate& candidate) {
-    constexpr double kErrorWeight = 10.0;
     constexpr double kFrequencyWeight = 1.0;
     // Context is how much likelier the words around make the candidate
     // (PhraseModel::ContextGain, ten times log10), frequency is log10 of how
     // often it is seen: context counts for less than its share of a
     // probability, as the phrase pack is small next to the word counts
-    // (0.15 to 0.25 measured the same on the English dev sets; 0.08 and 0.4
-    // fixed fewer slips).
+    // (with the slip channel, 0.08 and 0.15 measured the same on the
+    // English dev sets; 0.3 and 0.5 fixed fewer slips).
     constexpr double kContextWeight = 0.15;
-    return -kErrorWeight * candidate.weightedCost +
+    return -candidate.errorCost +
            kFrequencyWeight * candidate.signals.frequency +
            kContextWeight * candidate.signals.phraseContext;
 }

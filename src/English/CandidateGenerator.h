@@ -7,6 +7,7 @@
 #include "English/MisspellingProvider.h"
 #include "English/PhraseModel.h"
 #include "English/PolicyEngine.h"
+#include "English/TypoChannel.h"
 #include "English/TypoModel.h"
 
 #include <string_view>
@@ -86,6 +87,9 @@ private:
                         std::wstring_view rawText, std::wstring_view lower, std::wstring_view context,
                         const ConversionOptions& options) const;
     [[nodiscard]] bool IsWord(std::wstring_view lower) const;
+    // Whether `lower` is two words that news text writes apart far more
+    // often than joined (ofthe: of the), `typedScore` its own frequency.
+    [[nodiscard]] bool WrittenApartMoreOften(std::wstring_view lower, double typedScore) const;
 
     const ILexiconProvider& lexiconProvider_;
     const ILexiconProvider* supplementaryProvider_{nullptr};
@@ -97,7 +101,12 @@ private:
     // The phrase pack as probabilities: the context's part in ranking.
     PhraseModel phraseModel_{phraseProvider_, frequencyProvider_};
     PolicyEngine policyEngine_;
-    TypoModel typoModel_;
+    // Slips costed by the channel, weighed against word frequencies; an
+    // engine made from a dictionary alone has none, and keeps the hand-set
+    // costs (with every word as likely, the channel would put neume, a
+    // letter left out, before name for neme).
+    [[nodiscard]] static const TypoChannel* ChannelFor(const IFrequencyProvider& frequencyProvider);
+    TypoModel typoModel_{ChannelFor(frequencyProvider_)};
     CandidateRanker ranker_;
 };
 

@@ -20,6 +20,7 @@ tekito_module(tekito_english
         SpaceBoundaryPolicy.cpp
         SpellingVariants.cpp
         SymSpellIndex.cpp
+        TypoChannel.cpp
         TypoModel.cpp
         UserDictionary.cpp
         UserLearning.cpp

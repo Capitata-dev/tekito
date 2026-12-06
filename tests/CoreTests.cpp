@@ -16,6 +16,7 @@
 #include "English/UserDictionary.h"
 #include "English/UserLexiconProvider.h"
 #include "English/UserLearning.h"
+#include "English/TypoChannel.h"
 #include "English/TypoModel.h"
 #include "Dictionary/DictionaryService.h"
 #include "Dictionary/ExternalDictionaryProvider.h"
@@ -1639,6 +1640,54 @@ void TestChatAbbreviationsStayAsTyped() {
             "a common typo that an external slang list contains is still corrected");
 }
 
+void TestTypoChannel() {
+    // The slip table is read from its rows; a key that is no letter costs
+    // the dearest of its kind.
+    const auto path = std::filesystem::temp_directory_path() / L"tekito-typo-channel-test.tsv";
+    {
+        std::ofstream file(path, std::ios::binary);
+        file << "sub\ta\ts\t2.5\nsub\ta\tp\t4.0\ndel-double\tl\t\t1.0\ndel-single\tl\t\t2.0\n"
+                "ins-repeat\t\t\t2.0\nins-near\t\t\t3.0\nins-other\t\t\t3.5\ntrans\th\tt\t1.5\n"
+                "trans-default\t\t\t1.8\nfirst-sub\t\t\t0.5\nnot a row\n";
+    }
+    tekito::TypoChannel channel;
+    const bool loaded = channel.Load(path);
+    std::filesystem::remove(path);
+    const auto costs = [](double value, double expected) { return std::abs(value - expected) < 1e-9; };
+    Require(loaded && costs(channel.Substitution(L'a', L's', false), 2.5) &&
+                costs(channel.Substitution(L'A', L's', true), 3.0) && channel.Substitution(L'a', L'1', false) >= 4.0,
+            "a key for another costs its rate, more in the first letter");
+    Require(costs(channel.Missing(L'l', L'l', false), 1.0) && costs(channel.Missing(L'e', L'l', false), 2.0),
+            "a letter left out costs less where it is doubled");
+    Require(costs(channel.Extra(L'l', L'l', L'o', false), 2.0) && costs(channel.Extra(L'e', L'r', L'x', false), 3.0) &&
+                costs(channel.Extra(L'a', L'p', L'b', false), 3.5),
+            "a key added costs by whether it repeats or neighbors a key around it");
+    Require(costs(channel.Transposition(L'h', L't', false), 1.5) && costs(channel.Transposition(L'x', L'q', false), 1.8),
+            "two letters swapped cost their pair's rate, or the usual one");
+    Require(!tekito::TypoChannel().Load(std::filesystem::temp_directory_path() / L"tekito-no-such-table.tsv"),
+            "a missing slip table is not read");
+
+    const tekito::TypoModel model(&channel);
+    Require(model.HasChannel() && !tekito::TypoModel().HasChannel() && model.ErrorCost(L"sat", L"sat") == 0.0 &&
+                model.ErrorCost(L"sst", L"sat") < model.ErrorCost(L"set", L"sat") &&
+                model.ErrorCost(L"hello", L"hello") == 0.0 && model.ErrorCost(L"helo", L"hello") < model.ErrorCost(L"heo", L"hello"),
+            "the channel costs a typed word by the slips that make it");
+
+    // With the pack: a word news text writes stays as typed when the
+    // closest word would need unlikely slips (signup is not sign with two
+    // keys added), and a common slip is still put right.
+    if (tekito::TypoChannel::Default() != nullptr) {
+        const auto engine = tekito::CreateDefaultConversionEngine();
+        for (const auto& [typed, meant] : {std::pair{L"signup", L"signup "}, {L"teh", L"the "}, {L"recieve", L"receive "}}) {
+            tekito::InputStateMachine state;
+            state.BeginOrUpdate(typed, engine->Convert({typed}).candidates);
+            const auto written = state.OnSpace().text;
+            if (written != meant) std::wcerr << L"[typo channel] " << typed << L" -> " << written << L"\n";
+            Require(written == meant, "slips are put right by how likely they are");
+        }
+    }
+}
+
 void TestTypoModelBoundary() {
     const tekito::TypoModel model;
     const auto repeated = model.Compare(L"meeet", L"meet");
@@ -2626,7 +2675,7 @@ void TestDataPackValidation() {
                              L"dictionary-display", L"frequency", L"phrase", L"slang",
                              L"wiktionary-slang", L"proper-nouns", L"pronunciation",
                              L"emoji", L"social-expression", L"japanese-phonetic",
-                             L"qwerty-typo-catalog", L"special-conversions", L"kaomoji"}) {
+                             L"qwerty-typo-catalog", L"typo-channel", L"special-conversions", L"kaomoji"}) {
         if (IsOptionalPack(pack) && !OptionalPackInstalled(pack)) continue;
         tekito::userdata::DataPackStatus status;
         const bool valid = tekito::userdata::ValidateDataPack(tekito::FindDataPack(dataRoot, pack), status);
@@ -3611,6 +3660,7 @@ int main() {
     TestInstalledDataPacks();
     TestChatAbbreviationsStayAsTyped();
     TestTypoModelBoundary();
+    TestTypoChannel();
     TestTargetTextCandidateDiagnostics();
     TestDictionaryServiceBoundary();
     TestUserDataEncryption();

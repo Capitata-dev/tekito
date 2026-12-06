@@ -1,0 +1,13 @@
+Slip rates estimated from the GitHub Typo Corpus v1.0.0:
+Masato Hagiwara and Masato Mita, "GitHub Typo Corpus: A Large-Scale
+Multilingual Dataset of Misspellings and Grammatical Errors", Proceedings of
+the 12th Language Resources and Evaluation Conference (LREC 2020).
+https://github.com/mhagiwara/github-typo-corpus
+
+The corpus collects edits from public GitHub repositories under the
+Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, CC0-1.0, Unlicense, CC-BY-4.0
+and BSL-1.0 licenses; each edit's text stays under the license of its
+repository. TEKITO counted, in the English edits the corpus marks as typos,
+how often each kind of slip turns a word into another, and keeps only these
+rates per letter: no text of the corpus is in this pack
+(scripts/en/build-typo-channel.py).

@@ -107,6 +107,10 @@ downloads) come from:
   UniDic and NEologd), Japan Post's postal code data (for place names),
   Unicode Unihan, the SKK dictionaries' itaiji list (public domain) and the
   Japanese WordNet (NICT);
+- the GitHub Typo Corpus (Hagiwara and Mita, LREC 2020; edits from
+  repositories under Apache-2.0, MIT, BSD, CC0, Unlicense, CC BY 4.0 and
+  BSL-1.0), for how often each slip is made (the typo-channel pack holds
+  these rates only, no text from it);
 - data written for TEKITO.
 
 Each pack's `NOTICE` and `manifest.json` give its source, version and

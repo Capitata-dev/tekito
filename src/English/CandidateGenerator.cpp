@@ -367,6 +367,10 @@ CandidateGenerator::CandidateGenerator(const ILexiconProvider& lexiconProvider,
       learningProvider_(learningProvider),
       socialLearningProvider_(&socialLearningProvider) {}
 
+const TypoChannel* CandidateGenerator::ChannelFor(const IFrequencyProvider& frequencyProvider) {
+    return &frequencyProvider == &DefaultFrequencyProvider() ? nullptr : TypoChannel::Default();
+}
+
 std::uint32_t CandidateGenerator::Offered(std::wstring_view lowerRaw, std::wstring_view candidate,
                                           std::uint32_t flags) const {
     constexpr std::uint32_t kAutomatic = CandidatePolicyCorrect | CandidatePolicyNormalize;
@@ -673,7 +677,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                                    ? contextScore(misspelling.correction) - rawContextScore
                                    : 0.0},
                               true, false, exact && !exactHasWeakFrequency,
-                              typoModel_.WeightedCost(lower, correction)});
+                              typoModel_.ErrorCost(lower, correction)});
         });
     }
 
@@ -702,7 +706,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                                learningProvider_.Score(lower, Lower(entry.raw)),
                                candidateContextScore - rawContextScore},
                               false, weakExactRecovery, exact && !exactHasWeakFrequency,
-                              typoModel_.WeightedCost(lower, comparableRaw)});
+                              typoModel_.ErrorCost(lower, comparableRaw)});
         }
     };
     const auto candidateSearchLimit = lower.size() <= 2 ? 4096u : 512u;
@@ -740,7 +744,17 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
     constexpr double kSlipGap = 1.5;
     if (!exact && !ranked.empty()) {
         const double typedScore = frequencyProvider_.Score(lower);
-        if (typedScore >= kSeenInText && ranked.front().signals.frequency - typedScore < kSlipGap) {
+        // Or, by the slip model, the word as typed is far likelier than the
+        // closest word with the slips that make it (signup, not sign with
+        // two keys added): kKeptMargin (log10) for how seldom a word typed
+        // is a slip at all. 5 to 11 measured the same on the English dev
+        // sets; without it, about 180 more slips were kept as typed.
+        constexpr double kKeptMargin = 8.0;
+        const auto& closest = ranked.front();
+        const bool likelierAsTyped = typoModel_.HasChannel() &&
+                                     typedScore > closest.signals.frequency - closest.errorCost + kKeptMargin &&
+                                     !WrittenApartMoreOften(lower, typedScore);
+        if (typedScore >= kSeenInText && (closest.signals.frequency - typedScore < kSlipGap || likelierAsTyped)) {
             keptAsTyped = true;
             AddOriginal(output, seen, rawText);
         }
@@ -1129,6 +1143,22 @@ bool CandidateGenerator::IsWord(std::wstring_view lower) const {
         found = found || entry.spellcheckWord;
     });
     return found;
+}
+
+bool CandidateGenerator::WrittenApartMoreOften(std::wstring_view lower, double typedScore) const {
+    // Ten times as often apart: of the, in fact, is it are slips joined;
+    // sign up, follow up are written joined too (signup, followup). The
+    // phrase pack scores a pair ten times log10 of its count.
+    constexpr double kApart = 1.0;
+    constexpr double kPhraseScale = 10.0;
+    for (std::size_t at = 1; at < lower.size(); ++at) {
+        const auto left = lower.substr(0, at);
+        const auto right = lower.substr(at);
+        if (phraseProvider_.Score(right, left) / kPhraseScale >= typedScore + kApart && IsWord(left) && IsWord(right)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::unordered_set<std::wstring>& seen,

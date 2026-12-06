@@ -5,6 +5,8 @@
 
 namespace tekito {
 
+class TypoChannel;
+
 struct TypoEvidence {
     std::size_t distance{0};
     bool repeatedKey{false};
@@ -27,6 +29,10 @@ struct TypoEvidence {
 // rows and does not decide ranking or automatic application.
 class TypoModel final {
 public:
+    TypoModel() = default;
+    // Costs slips by `channel` when given, else by the hand-set costs.
+    explicit TypoModel(const TypoChannel* channel) noexcept : channel_(channel) {}
+
     [[nodiscard]] TypoEvidence Compare(std::wstring_view input,
                                        std::wstring_view target) const noexcept;
 
@@ -38,6 +44,18 @@ public:
     // makes every distance-1 candidate beat every distance-2 one outright.
     [[nodiscard]] double WeightedCost(std::wstring_view input,
                                       std::wstring_view target) const noexcept;
+
+    // How unlikely `input` is as `target` typed, in the unit of word
+    // frequency (log10): -log10 P(input | target) by the channel, each slip
+    // also paying for a slip being made at all; without a channel, the
+    // weighted edit distance at ten per edit.
+    [[nodiscard]] double ErrorCost(std::wstring_view input, std::wstring_view target) const noexcept;
+
+    // Whether slips are costed by a channel estimated from typos.
+    [[nodiscard]] bool HasChannel() const noexcept { return channel_ != nullptr; }
+
+private:
+    const TypoChannel* channel_{nullptr};
 };
 
 }  // namespace tekito

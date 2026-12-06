@@ -28,6 +28,7 @@ LANGUAGE = {
     "product-names": "en",
     "english-pairs": "en",
     "qwerty-typo-catalog": "en",
+    "typo-channel": "en",
     "slang": "en",
     "written-forms": "en",
     "social-expression": "en",

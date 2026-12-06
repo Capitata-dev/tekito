@@ -22,7 +22,9 @@ struct CorrectionCandidate {
     bool sourceBackedCorrection{false};
     bool weakExactRecovery{false};
     bool validWordConflict{false};
-    double weightedCost{0.0};
+    // -log10 P(typed | candidate), in the unit of frequency
+    // (TypoModel::ErrorCost).
+    double errorCost{0.0};
 };
 
 class CandidateRanker final {
