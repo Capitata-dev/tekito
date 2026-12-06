@@ -28,6 +28,7 @@ const settingDefaults = {
   japaneseKanjiNames: false,
   mixCorrection: true,
   mixRejudgeSettled: true,
+  mixSentenceCandidate: true,
   correctAtBoundary: true,
   spacelessEnglish: true,
   spacelessEnglishAlways: false,

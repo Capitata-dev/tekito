@@ -185,6 +185,9 @@ struct MixSettings : JapaneseOptions {
     // Off, a chunk shown stays as shown: the two are kept to be compared
     // (Article 2, supplement 8).
     bool rejudgeSettled{true};
+    // A chunk converted after others offers the sentence checked again as a
+    // whole on its list's first page.
+    bool sentenceCandidate{true};
     // English spelling: 0 = either (as typed), 1 = American, 2 = British.
     int englishSpelling{0};
     // A word typed twice in an English sentence ("the the"): taking it out

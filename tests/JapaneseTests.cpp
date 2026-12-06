@@ -3207,6 +3207,62 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
         RequireText(composer.Commit(), together, "Japanese chunks read as one sentence on Enter");
         composer.ForgetContext();
 
+        // The sentence checked again as a whole is offered in the last
+        // chunk's list, when it reads otherwise than shown; picked, it is
+        // what shows and what Enter commits.
+        const auto typeChunks = [&](std::initializer_list<const wchar_t*> chunks) {
+            for (const auto* chunk : chunks) {
+                Type(composer, chunk);
+                composer.Convert();
+            }
+            composer.ShowCandidates();
+        };
+        const auto sentenceAt = [&]() -> std::optional<std::size_t> {
+            const auto* candidates = composer.FocusedCandidates();
+            for (std::size_t c = 0; candidates && c < candidates->size(); ++c) {
+                if ((*candidates)[c].sentence) return c;
+            }
+            return std::nullopt;
+        };
+        const auto shownText = [&] {
+            std::wstring text;
+            for (const auto& segment : composer.Segments()) text += segment.text;
+            return text;
+        };
+        bool anyOffered = false;
+        // hashi alone is はし; read with wataru, 橋.
+        for (const auto chunks : {std::initializer_list<const wchar_t*>{L"hashi", L"wo", L"wataru"},
+                                  std::initializer_list<const wchar_t*>{L"kami", L"wo", L"kiru"}}) {
+            typeChunks(chunks);
+            const std::wstring shown = shownText();
+            const auto offered = sentenceAt();
+            if (offered) {
+                anyOffered = true;
+                const std::wstring sentence = (*composer.FocusedCandidates())[*offered].text;
+                Require(sentence != shown, "a sentence is offered only when it reads otherwise than shown");
+                composer.SelectCandidate(*offered);
+                RequireText(shownText(), sentence, "the sentence picked shows whole");
+                RequireText(composer.Commit(), sentence, "the sentence picked is committed");
+                // Typed on, the sentence picked stays as it is.
+                composer.ForgetContext();
+                typeChunks(chunks);
+                composer.SelectCandidate(*sentenceAt());
+                Type(composer, L"yo");
+                RequireText(composer.Commit(), sentence + L"よ", "a chunk typed after it joins the sentence picked");
+            } else {
+                RequireText(composer.Commit(), shown, "Enter commits the chunks as shown");
+            }
+            composer.Clear();
+            composer.ForgetContext();
+        }
+        Require(anyOffered, "the sentence read as a whole is offered where the chunks read it otherwise");
+        composer.SetSentenceCandidate(false);
+        typeChunks({L"hashi", L"wo", L"wataru"});
+        Require(!sentenceAt(), "no sentence is offered with the setting off");
+        composer.Clear();
+        composer.ForgetContext();
+        composer.SetSentenceCandidate(true);
+
         Type(composer, L"push");
         composer.Convert();
         composer.ShowCandidates();

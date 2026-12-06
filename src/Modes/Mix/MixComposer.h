@@ -49,6 +49,10 @@ public:
     // language, English as an English sentence writes it); off, a chunk
     // shown stays as shown (MixSettings::rejudgeSettled).
     void SetRejudgeSettled(bool on) noexcept { rejudgeSettled_ = on; }
+    // A chunk converted after others offers the sentence checked again as a
+    // whole, as Enter once committed it, on its list's first page
+    // (MixSettings::sentenceCandidate).
+    void SetSentenceCandidate(bool on) noexcept { sentenceCandidate_ = on; }
     // A word typed twice in an English sentence (the the): taking it out is
     // offered right after it (MixSettings::doubledWordCheck).
     void SetDoubledWordOffer(bool on) noexcept { doubledWordOffer_ = on; }
@@ -142,6 +146,7 @@ protected:
     [[nodiscard]] double SlipGate() const noexcept override { return chunkJudge_ ? 8.0 : 12.0; }
     [[nodiscard]] bool MarksEnglish() const noexcept override { return chunkJudge_ != nullptr; }
     [[nodiscard]] bool EnglishChosen() const noexcept override { return chunkJudge_ && ChoseEnglish(); }
+    void AfterConversion() override;
     // What typing shows as letters, or as MixSplitShown when it splits.
     [[nodiscard]] std::optional<std::wstring> LettersShown() const override;
     // contextWords_ with the English chunk settled right before
@@ -200,6 +205,8 @@ private:
     [[nodiscard]] std::wstring MarksAfterEnglish(std::wstring_view keys) const;
     // The chunk being typed joins the settled ones.
     void SettleChunk();
+    // The chunk being typed as it would settle, its text as it shows.
+    [[nodiscard]] SettledChunk ChunkAsSettled();
     // The chunk judge's judgement of `keys`, with SetSingleVowelKana.
     [[nodiscard]] japanese::ChunkJudge::Judgement JudgeChunk(std::wstring_view keys) const;
     // A chunk that reads both ways takes the language the user chose for it
@@ -243,6 +250,12 @@ private:
                                                            std::vector<std::vector<std::size_t>>* picks = nullptr) const;
     // On Enter: the AI's choice among MixedSentences (SetMixAi).
     void CheckMixedByAi();
+    // The sentence checked again (sentenceChunks_), when it is chosen in
+    // the chunk's list.
+    [[nodiscard]] bool SentenceChosen() const noexcept;
+    // The sentence chosen: the chunks as it has them, the chunk being typed
+    // the last of them.
+    void TakeSentence();
     // The keys of the settled chunks as typed, a space between chunks.
     [[nodiscard]] std::wstring SettledKeys() const;
 
@@ -263,6 +276,13 @@ private:
     const EnglishSpelling* englishSpelling_{nullptr};
     bool englishCorrection_{true};
     bool rejudgeSettled_{true};
+    bool sentenceCandidate_{true};
+    // The settled chunks and the one being converted, checked again as a
+    // whole (AfterConversion), for the list's sentence candidate.
+    std::vector<SettledChunk> sentenceChunks_;
+    // Enter or a capital commits or settles the chunk: no sentence
+    // candidate is worked out for it.
+    bool committing_{false};
     bool doubledWordOffer_{true};
     std::vector<SettledChunk> settled_;
     // The chunk being converted, as judged (BuildPhrases: TakeChunk, then

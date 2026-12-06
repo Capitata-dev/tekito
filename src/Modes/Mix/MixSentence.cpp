@@ -327,6 +327,80 @@ void MixComposer::CheckMixedByAi() {
     }
 }
 
+void MixComposer::AfterConversion() {
+    sentenceChunks_.clear();
+    if (!chunkJudge_ || !sentenceCandidate_ || committing_ || settled_.empty() || !IsConverted() ||
+        conversionReading_.empty() || phrases_.empty() || phrases_.front().candidates.empty()) {
+        return;
+    }
+    // The chunk as it shows, settled as Space settles it.
+    auto chunk = ChunkAsSettled();
+    chunk.isEnglish = ChoseEnglish();
+    std::wstring text = Preedit();
+    while (!text.empty() && text.back() == L' ') text.pop_back();
+    if (!chunk.isEnglish) {
+        if (slipUndone_) chunk.locked = true;
+        if (std::any_of(text.begin(), text.end(), [](wchar_t c) {
+                return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
+            })) {
+            chunk.locked = true;
+        }
+    }
+    (chunk.isEnglish ? chunk.english : chunk.japanese) = text;
+    std::erase(chunk.japaneseChoices, chunk.japanese);
+    chunk.japaneseChoices.insert(chunk.japaneseChoices.begin(), chunk.japanese);
+    chunk.ownEnglish = chunk.english;
+    // The sentence checked again as Enter once checked it: its runs of
+    // Japanese converted together, then the sentence model's choice.
+    auto chunks = settled_;
+    chunks.push_back(std::move(chunk));
+    std::swap(settled_, chunks);
+    LowerSentenceStarts();
+    const std::wstring shown = SettledText();
+    ConvertJapaneseRuns();
+    if (reranker_ && sentenceCheck_) CheckMixedSentence();
+    LowerSentenceStarts();
+    const std::wstring checked = SettledText();
+    std::swap(settled_, chunks);
+    if (checked == shown) return;
+    // The last of the list's first page, so Space goes through the chunk's
+    // own candidates first.
+    PhraseCandidate sentence{checked, 0, PhraseCandidate::Kind::Dictionary, false};
+    sentence.reading = conversionReading_;
+    sentence.sentence = true;
+    auto& candidates = phrases_.front().candidates;
+    const std::size_t at = std::min(candidates.size(), std::max<std::size_t>(pageSize_, 2) - 1);
+    candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(at), std::move(sentence));
+    sentenceChunks_ = std::move(chunks);
+}
+
+bool MixComposer::SentenceChosen() const noexcept {
+    const auto* whole = WholeChoice();
+    return whole && whole->sentence && !sentenceChunks_.empty();
+}
+
+void MixComposer::TakeSentence() {
+    settled_ = std::move(sentenceChunks_);
+    sentenceChunks_.clear();
+    // Chosen by the user: Space and Enter leave it as it is.
+    for (auto& chunk : settled_) chunk.locked = chunk.picked = true;
+    const auto& last = settled_.back();
+    const std::wstring text = last.isEnglish ? last.english : last.japanese;
+    if (last.isEnglish) {
+        context_ = englishContext_;
+        spaceAfterEnglish_ = !(!text.empty() && text.back() >= 0x3000);
+    } else {
+        context_ = ContextAfter(text, 0);
+        spaceAfterEnglish_ = false;
+        RememberWords(text);
+    }
+    lastChunkEnglish_ = false;
+    SetSentenceStart(EndsSentence(text));
+    ClearChunk();
+    lastCommit_.reset();
+    RecountSentence();
+}
+
 std::wstring MixComposer::SettledKeys() const {
     std::wstring keys;
     for (const auto& chunk : settled_) {

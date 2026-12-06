@@ -53,6 +53,7 @@ export const settingTags = {
   kanjiDelay: [...JM, "convert", "look"],
   singleVowel: [M, "convert"],
   rejudge: [M, "convert"],
+  sentenceCandidate: [M, "convert", "list"],
   aiModel: [...JM, "convert", "ai"],
   aiGpu: [...JM, "ai"],
   prediction: [...JM, "predict", "list"],

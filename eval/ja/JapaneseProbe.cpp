@@ -456,6 +456,10 @@ int main(int argc, char** argv) {
                 std::cout << (i ? " | " : "") << ((*list)[i].chunk ? "^" : "") << Narrow((*list)[i].text) << tag;
             }
             std::cout << "  (" << list->size() << ")";
+            // Mix: the sentence checked again, offered in the list.
+            for (const auto& candidate : *list) {
+                if (candidate.sentence) std::cout << "\n  sentence: " << Narrow(candidate.text);
+            }
         }
         std::cout << "\n";
         // Mix: what Enter commits.

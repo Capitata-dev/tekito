@@ -277,6 +277,43 @@ std::wstring MixComposer::MarksAfterEnglish(std::wstring_view keys) const {
 
 void MixComposer::SettleChunk() {
     if (!Typing()) return;
+    if (SentenceChosen()) {
+        TakeSentence();
+        return;
+    }
+    SettledChunk chunk = ChunkAsSettled();
+    const bool asTyped = !IsConverted();
+    auto text = CommitChunk();
+    while (!text.empty() && text.back() == L' ') text.pop_back();
+    chunk.isEnglish = lastChunkEnglish_;
+    lastChunkEnglish_ = false;
+    // Japanese settled as typed (Enter) stays as typed, and an address.
+    if (asTyped && !chunk.isEnglish) chunk.locked = chunk.picked = true;
+    if (IsAddressTyping(chunk.keys)) chunk.locked = chunk.picked = true;
+    // A slip put right in its kana: Enter, which reads the chunk's reading
+    // again, would take it back.
+    if (!chunk.isEnglish && !asTyped && slipUndone_) chunk.locked = true;
+    // English run into the Japanese (meetingde: meetingで) was split off
+    // as it is: the sentence check and the run converted again on Enter,
+    // which read only kana, leave it.
+    if (!chunk.isEnglish && std::any_of(text.begin(), text.end(), [](wchar_t c) {
+            return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
+        })) {
+        chunk.locked = true;
+    }
+    // As it was taken (a candidate picked stays).
+    (chunk.isEnglish ? chunk.english : chunk.japanese) = text;
+    // What was taken comes first.
+    const auto taken = std::find(chunk.japaneseChoices.begin(), chunk.japaneseChoices.end(), chunk.japanese);
+    if (taken != chunk.japaneseChoices.end()) chunk.japaneseChoices.erase(taken);
+    chunk.japaneseChoices.insert(chunk.japaneseChoices.begin(), chunk.japanese);
+    chunk.ownEnglish = chunk.english;
+    lastCommit_.reset();
+    settled_.push_back(std::move(chunk));
+    LowerSentenceStarts();
+}
+
+MixComposer::SettledChunk MixComposer::ChunkAsSettled() {
     SettledChunk chunk;
     chunk.typed = typedCaseKept_ && !typedCase_.empty() ? typedCase_ : Keys(false);
     const std::wstring keys = Keys(false);
@@ -351,35 +388,7 @@ void MixComposer::SettleChunk() {
         // recent text as they settle.
         mixContext_ = recentText_;
     }
-    const bool asTyped = !IsConverted();
-    auto text = CommitChunk();
-    while (!text.empty() && text.back() == L' ') text.pop_back();
-    chunk.isEnglish = lastChunkEnglish_;
-    lastChunkEnglish_ = false;
-    // Japanese settled as typed (Enter) stays as typed, and an address.
-    if (asTyped && !chunk.isEnglish) chunk.locked = chunk.picked = true;
-    if (IsAddressTyping(chunk.keys)) chunk.locked = chunk.picked = true;
-    // A slip put right in its kana: Enter, which reads the chunk's reading
-    // again, would take it back.
-    if (!chunk.isEnglish && !asTyped && slipUndone_) chunk.locked = true;
-    // English run into the Japanese (meetingde: meetingで) was split off
-    // as it is: the sentence check and the run converted again on Enter,
-    // which read only kana, leave it.
-    if (!chunk.isEnglish && std::any_of(text.begin(), text.end(), [](wchar_t c) {
-            return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
-        })) {
-        chunk.locked = true;
-    }
-    // As it was taken (a candidate picked stays).
-    (chunk.isEnglish ? chunk.english : chunk.japanese) = text;
-    // What was taken comes first.
-    const auto taken = std::find(chunk.japaneseChoices.begin(), chunk.japaneseChoices.end(), chunk.japanese);
-    if (taken != chunk.japaneseChoices.end()) chunk.japaneseChoices.erase(taken);
-    chunk.japaneseChoices.insert(chunk.japaneseChoices.begin(), chunk.japanese);
-    chunk.ownEnglish = chunk.english;
-    lastCommit_.reset();
-    settled_.push_back(std::move(chunk));
-    LowerSentenceStarts();
+    return chunk;
 }
 
 bool MixComposer::SingleVowelKana(std::wstring_view keys) const noexcept {

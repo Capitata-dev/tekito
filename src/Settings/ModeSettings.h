@@ -119,6 +119,7 @@ inline void ApplyMixSettings(mix::MixComposer& composer, const UserSettings& set
     composer.SetSingleVowelKana(settings.mix.singleVowelKana);
     composer.SetEnglishCorrection(settings.mix.correction);
     composer.SetRejudgeSettled(settings.mix.rejudgeSettled);
+    composer.SetSentenceCandidate(settings.mix.sentenceCandidate);
     composer.SetDoubledWordOffer(settings.mix.doubledWordCheck);
     composer.SetMixAi(settings.mix.ai, 2.0);
     ApplyModeSettings(composer, settings, true);

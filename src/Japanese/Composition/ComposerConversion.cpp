@@ -151,6 +151,7 @@ void JapaneseComposer::BuildPhrases(bool convert) {
     BuildPhrasesFor(convert);
     if (!convert) return;
     for (auto& phrase : phrases_) KeepKanjiInRange(phrase);
+    AfterConversion();
 }
 
 bool JapaneseComposer::InKanjiRange(std::wstring_view text) const {

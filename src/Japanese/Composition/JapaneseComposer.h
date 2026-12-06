@@ -886,6 +886,9 @@ protected:
         (void)shownLetters;
         return false;
     }
+    // After the phrases are built for a conversion (Mix offers the whole
+    // sentence checked again).
+    virtual void AfterConversion() {}
     // Whether the AI model reads conversions as Space makes them (Mix's
     // reads the whole sentence on Enter).
     [[nodiscard]] virtual bool AiReadsConversions() const noexcept { return true; }

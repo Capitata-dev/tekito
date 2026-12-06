@@ -471,7 +471,8 @@ void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
     const auto hiragana = [](wchar_t c) { return c >= 0x3041 && c <= 0x3096; };
     const auto kanji = [](wchar_t c) { return (c >= 0x4E00 && c <= 0x9FFF) || c == 0x3005; };
     const auto pieceOfWords = [&](const PhraseCandidate& c) {
-        if (c.kind != PhraseCandidate::Kind::Dictionary || c.name || c.setPhrase || c.chunk || c.length != 0 || c.text.size() < 2 ||
+        if (c.kind != PhraseCandidate::Kind::Dictionary || c.name || c.setPhrase || c.chunk || c.sentence || c.length != 0 ||
+            c.text.size() < 2 ||
             std::find(words.begin(), words.end(), c.text) != words.end() ||
             !hiragana(c.text[0]) || std::wstring_view(L"おごみ").find(c.text[0]) != std::wstring_view::npos) {
             return false;

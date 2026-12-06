@@ -48,7 +48,9 @@ wchar_t MixComposer::TakeCapital(wchar_t key) {
     if (key >= L'A' && key <= L'Z' && !Live() && Typing() && !IsConverted() && pending_.empty() &&
         units_.size() >= 2 && caret_ == units_.size() && !TypedLetters() && kanaTyped() &&
         std::none_of(typedCase_.begin(), typedCase_.end(), [](wchar_t c) { return c >= L'A' && c <= L'Z'; })) {
+        committing_ = true;
         Convert();
+        committing_ = false;
     }
     // A converted chunk joins the sentence, and a new one starts.
     if (IsConverted() && !Live()) SettleChunk();
@@ -106,7 +108,9 @@ void MixComposer::SplitAfterCapitals() {
     ClearChunk();
     typedCase_.clear();
     for (const wchar_t c : typed.substr(0, end)) Insert(c);
+    committing_ = true;
     Convert();
+    committing_ = false;
     if (IsConverted()) SettleChunk();
     for (const wchar_t c : rest) Insert(c);
 }
@@ -138,6 +142,9 @@ void MixComposer::Backspace() {
 }
 
 std::vector<PreeditSegment> MixComposer::Segments() const {
+    // The sentence checked again, chosen: it shows whole, in place of the
+    // chunks before.
+    if (SentenceChosen()) return JapaneseComposer::Segments();
     auto segments = HeldSegments();
     for (auto& segment : JapaneseComposer::Segments()) segments.push_back(std::move(segment));
     // English converted with Space shows the space it will be followed by,
@@ -206,6 +213,7 @@ std::vector<PreeditSegment> MixComposer::HeldSegments() const {
 
 std::wstring MixComposer::Commit() {
     if (!chunkJudge_) return CommitChunk();
+    committing_ = true;
     // Enter commits what is shown, and converts nothing: Japanese typed
     // without Space stays kana, unless live conversion shows it converted;
     // English is taken as Space takes it (CommitChunk); a prediction picked
@@ -239,6 +247,7 @@ std::wstring MixComposer::Commit() {
                          (first >= L'0' && first <= L'9');
     if (owed && english) text.insert(0, 1, L' ');
     dropSpaceBefore_ = false;
+    committing_ = false;
     return text;
 }
 
@@ -312,6 +321,7 @@ void MixComposer::ClearChunk() noexcept {
     mixLiveReading_.clear();
     mixLivePhrases_.clear();
     japaneseAfterEnglish_ = false;
+    sentenceChunks_.clear();
 }
 
 void MixComposer::Clear() noexcept {
