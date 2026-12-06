@@ -29,9 +29,13 @@ public:
     [[nodiscard]] double Score(std::wstring_view word) const noexcept override;
     [[nodiscard]] bool CommonWordStartsWith(std::wstring_view prefix, double minimum,
                                             std::size_t limit = 2000) const noexcept override;
+    // Summed over the whole file once, when first asked.
+    [[nodiscard]] double TotalCount() const noexcept override;
 
 private:
     std::filesystem::path path_;
+    mutable std::once_flag totalOnce_;
+    mutable double total_{0.0};
     // Mapped and searched in place: correction asks for hundreds of words
     // per key, and reading each from the file took about 50 us.
     SortedTsv table_;
@@ -54,6 +58,7 @@ public:
                                std::wstring_view context) const noexcept override;
     [[nodiscard]] std::vector<std::wstring> Following(std::wstring_view context, std::wstring_view prefix,
                                                       std::size_t limit) const override;
+    [[nodiscard]] PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override;
 
 private:
     struct IndexRow { std::string key; std::uint64_t offset{0}; };
@@ -79,6 +84,9 @@ private:
     mutable std::size_t contextCacheBytes_{0};
     // A bucket too large to cache, for the call that read it.
     mutable std::vector<ScoreEntry> uncachedBucket_;
+    // Each context's sum of counts and number of words, kept once worked
+    // out (a few numbers each; cleared when it grows large).
+    mutable std::unordered_map<std::string, std::pair<double, double>> totals_;
     bool loaded_{false};
 };
 

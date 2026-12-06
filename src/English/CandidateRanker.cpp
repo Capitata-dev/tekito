@@ -23,11 +23,12 @@ std::size_t RawSize(const CorrectionCandidate& candidate) {
 double CombinedScore(const CorrectionCandidate& candidate) {
     constexpr double kErrorWeight = 10.0;
     constexpr double kFrequencyWeight = 1.0;
-    // data/en/phrase's raw scores run roughly 3-50, versus frequency's roughly
-    // 0-7 (both are corpus-derived but on different scales), so this must be
-    // scaled down to keep context a proportionate vote alongside frequency
-    // and error cost rather than one that mechanically dominates both
-    // whenever it is nonzero.
+    // Context is how much likelier the words around make the candidate
+    // (PhraseModel::ContextGain, ten times log10), frequency is log10 of how
+    // often it is seen: context counts for less than its share of a
+    // probability, as the phrase pack is small next to the word counts
+    // (0.15 to 0.25 measured the same on the English dev sets; 0.08 and 0.4
+    // fixed fewer slips).
     constexpr double kContextWeight = 0.15;
     return -kErrorWeight * candidate.weightedCost +
            kFrequencyWeight * candidate.signals.frequency +

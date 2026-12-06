@@ -48,38 +48,6 @@ std::wstring JoinWords(const std::vector<std::wstring>& words, std::size_t start
     return result;
 }
 
-double ContextScore(const IPhraseContextProvider& provider, std::wstring_view word,
-                    const std::vector<std::wstring>& previousWords,
-                    const std::vector<std::wstring>& followingWords) {
-    constexpr double kSingleWordContextWeight = 0.25;
-    const auto target = Lower(word);
-    double previousScore = 0.0;
-    std::size_t previousCount = 0;
-    for (std::size_t count = 1; count <= std::min<std::size_t>(2, previousWords.size()); ++count) {
-        const auto contextScore = provider.Score(
-            target, JoinWords(previousWords, previousWords.size() - count, count));
-        if (contextScore > 0.0) {
-            previousScore = contextScore;
-            previousCount = count;
-        }
-    }
-
-    double followingScore = 0.0;
-    std::size_t followingCount = 0;
-    for (std::size_t count = 1; count <= std::min<std::size_t>(2, followingWords.size()); ++count) {
-        const auto context = target + (count > 1 ? L" " + followingWords[0] : L"");
-        const auto contextScore = provider.Score(followingWords[count - 1], context);
-        if (contextScore > 0.0) {
-            followingScore = contextScore;
-            followingCount = count;
-        }
-    }
-    const auto score = previousScore + followingScore;
-    return std::max(previousCount, followingCount) <= 1
-               ? score * kSingleWordContextWeight
-               : score;
-}
-
 bool IsAllLower(std::wstring_view value) {
     return std::all_of(value.begin(), value.end(), [](wchar_t ch) {
         return !std::iswalpha(ch) || std::iswlower(ch);
@@ -579,7 +547,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
     const auto previousWords = ContextWords(context);
     const auto followingWords = ContextWords(followingContext);
     const auto contextScore = [&](std::wstring_view word) {
-        return ContextScore(phraseProvider_, word, previousWords, followingWords);
+        return phraseModel_.ContextGain(word, previousWords, followingWords);
     };
     const auto rawContextScore = options.contextSuggestionsEnabled
                                      ? contextScore(lower)

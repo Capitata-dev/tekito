@@ -7,6 +7,7 @@
 #include "English/ExternalRankingProviders.h"
 #include "English/MisspellingProvider.h"
 #include "English/LexiconProvider.h"
+#include "English/PhraseModel.h"
 #include "English/PolicyEngine.h"
 #include "English/RunTogether.h"
 #include "English/SpaceBoundaryPolicy.h"
@@ -2347,6 +2348,37 @@ void TestUserDictionaryImportExport() {
     std::filesystem::remove(path, error);
 }
 
+// The phrase pack as probabilities: a word the context has seen beats one it
+// has not, and a context never seen leaves the word as likely as alone.
+void TestPhraseModel() {
+    class Words final : public tekito::IFrequencyProvider {
+    public:
+        double Score(std::wstring_view word) const noexcept override {
+            return word == L"run" ? 4.0 : word == L"urn" ? 2.0 : word == L"the" ? 5.0 : 0.0;
+        }
+        double TotalCount() const noexcept override { return 1e6; }
+    } words;
+    class Phrases final : public tekito::IPhraseContextProvider {
+    public:
+        double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0.0; }
+        tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+            if (context == L"to") return {word == L"run" ? 40.0 : 0.0, 1000.0, 200.0};
+            if (context == L"run") return {word == L"the" ? 30.0 : 0.0, 300.0, 50.0};
+            return {};
+        }
+    } phrases;
+    const tekito::PhraseModel model(phrases, words);
+    const std::vector<std::wstring> before{L"have", L"to"};
+    const std::vector<std::wstring> after{L"the"};
+    Require(model.ContextGain(L"run", before, after) > 0.0 &&
+                model.ContextGain(L"run", before, after) > model.ContextGain(L"urn", before, after),
+            "a word seen in its context is likelier there than one never seen");
+    Require(std::abs(model.ContextGain(L"run", {L"zzz"}, {})) < 1e-9, "a context never seen changes nothing");
+    Require(model.LogProbability(L"run", before) > model.LogProbability(L"urn", before) &&
+                model.LogProbability(L"run", before) < 0.0,
+            "and its probability stays a probability");
+}
+
 void TestUserLearningStore() {
     tekito::UserLearningStore learning;
     {
@@ -2689,6 +2721,7 @@ public:
         ++calls;
         return word == L"neume" ? 10.0 : 1.0;
     }
+    [[nodiscard]] double TotalCount() const noexcept override { return 1e12; }
 
     mutable int calls{0};
 };
@@ -2699,6 +2732,12 @@ public:
                                std::wstring_view context) const noexcept override {
         ++calls;
         return word == L"neume" && context == L"context" ? 5.0 : 0.0;
+    }
+    [[nodiscard]] tekito::PhraseCounts Counts(std::wstring_view word,
+                                              std::wstring_view context) const noexcept override {
+        ++calls;
+        return context == L"context" ? tekito::PhraseCounts{word == L"neume" ? 3.0 : 0.0, 10.0, 2.0}
+                                     : tekito::PhraseCounts{};
     }
 
     mutable int calls{0};
@@ -3578,6 +3617,7 @@ int main() {
     TestEraseKeepsEarlierWritersOut();
     TestLocalDataPackProviders();
     TestUserDictionaryImportExport();
+    TestPhraseModel();
     TestUserLearningStore();
     TestSqliteUserLearningRepository();
     TestDataPackValidation();

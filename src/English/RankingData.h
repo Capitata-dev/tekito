@@ -24,6 +24,18 @@ public:
                                                     std::size_t /*limit*/ = 2000) const noexcept {
         return false;
     }
+    // How many words the scores count in all (each score is log10 of how
+    // often the word was seen); 0: not known.
+    [[nodiscard]] virtual double TotalCount() const noexcept { return 0.0; }
+};
+
+// What the phrase pack counts after one context: how often a word followed
+// it, how often any word did, and how many different words did. All 0 when
+// the context was never seen.
+struct PhraseCounts {
+    double pair{0.0};
+    double total{0.0};
+    double kinds{0.0};
 };
 
 class IPhraseContextProvider {
@@ -36,6 +48,10 @@ public:
     [[nodiscard]] virtual std::vector<std::wstring> Following(std::wstring_view /*context*/,
                                                               std::wstring_view /*prefix*/,
                                                               std::size_t /*limit*/) const {
+        return {};
+    }
+    [[nodiscard]] virtual PhraseCounts Counts(std::wstring_view /*word*/,
+                                              std::wstring_view /*context*/) const noexcept {
         return {};
     }
 };

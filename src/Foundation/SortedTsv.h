@@ -24,7 +24,7 @@ public:
     void ForEachRow(std::string_view key,
                     const std::function<bool(const std::vector<std::string_view>& fields)>& row) const;
     // The same for every row whose first field starts with `prefix`, in
-    // file order.
+    // file order (an empty prefix: every row).
     void ForEachRowStartingWith(std::string_view prefix,
                                 const std::function<bool(const std::vector<std::string_view>& fields)>& row) const;
 

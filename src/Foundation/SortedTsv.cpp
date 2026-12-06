@@ -42,7 +42,7 @@ void SortedTsv::ForEachRowStartingWith(std::string_view prefix,
 
 void SortedTsv::ForEachRowFrom(std::string_view key, bool prefix,
                                const std::function<bool(const std::vector<std::string_view>& fields)>& row) const {
-    if (!IsOpen() || key.empty()) return;
+    if (!IsOpen() || (key.empty() && !prefix)) return;
     const std::size_t size = file_.Size();
     std::size_t lo = 0, hi = size;
     while (lo < hi) {

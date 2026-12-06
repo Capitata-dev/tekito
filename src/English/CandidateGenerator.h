@@ -5,6 +5,7 @@
 #include "English/ConversionEngine.h"
 #include "English/LexiconProvider.h"
 #include "English/MisspellingProvider.h"
+#include "English/PhraseModel.h"
 #include "English/PolicyEngine.h"
 #include "English/TypoModel.h"
 
@@ -93,6 +94,8 @@ private:
     const IPhraseContextProvider& phraseProvider_;
     const IUserLearningProvider& learningProvider_;
     const SocialLearningProvider* socialLearningProvider_{nullptr};
+    // The phrase pack as probabilities: the context's part in ranking.
+    PhraseModel phraseModel_{phraseProvider_, frequencyProvider_};
     PolicyEngine policyEngine_;
     TypoModel typoModel_;
     CandidateRanker ranker_;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cwctype>
 #include <fstream>
 #include <string_view>
@@ -185,6 +186,25 @@ bool ExternalFrequencyProvider::BuildIndex(const std::filesystem::path& dataPath
     return BuildIndexFile(dataPath, indexPath, kFrequencyHeader, stride, false);
 }
 
+double ExternalFrequencyProvider::TotalCount() const noexcept {
+    if (!loaded_) return 0.0;
+    try {
+        std::call_once(totalOnce_, [this] {
+            double total = 0.0;
+            table_.ForEachRowStartingWith("", [&](const std::vector<std::string_view>& fields) {
+                double score = 0.0;
+                if (fields.size() >= 2) std::from_chars(fields[1].data(), fields[1].data() + fields[1].size(), score);
+                total += std::pow(10.0, score);
+                return true;
+            });
+            total_ = total;
+        });
+    } catch (...) {
+        return 0.0;
+    }
+    return total_;
+}
+
 double ExternalFrequencyProvider::Score(std::wstring_view word) const noexcept {
     if (!loaded_) return 0.0;
     double score = 0.0;
@@ -264,6 +284,31 @@ double ExternalPhraseContextProvider::Score(std::wstring_view word,
         return ScoreFromContextBucket(Bucket(asciiContext), asciiWord);
     } catch (...) {
         return 0.0;
+    }
+}
+
+PhraseCounts ExternalPhraseContextProvider::Counts(std::wstring_view word, std::wstring_view context) const noexcept {
+    // Scores are ten times log10 of the count.
+    const auto count = [](double score) { return std::pow(10.0, score / 10.0); };
+    const auto asciiContext = ToAscii(context);
+    const auto asciiWord = ToAscii(word);
+    if (asciiContext.empty() || asciiWord.empty()) return {};
+    std::lock_guard lock(dataFileMutex_);
+    if (!loaded_) return {};
+    try {
+        constexpr std::size_t kMostTotals = 200000;
+        auto known = totals_.find(asciiContext);
+        const auto& entries = Bucket(asciiContext);
+        if (known == totals_.end()) {
+            if (totals_.size() >= kMostTotals) totals_.clear();
+            double total = 0.0;
+            for (const auto& entry : entries) total += count(entry.score);
+            known = totals_.emplace(asciiContext, std::pair{total, static_cast<double>(entries.size())}).first;
+        }
+        const double pair = ScoreFromContextBucket(entries, asciiWord);
+        return {pair > 0.0 ? count(pair) : 0.0, known->second.first, known->second.second};
+    } catch (...) {
+        return {};
     }
 }
 

@@ -14,6 +14,7 @@ tekito_module(tekito_english
         ExternalSlangProvider.cpp
         LexiconProvider.cpp
         MisspellingProvider.cpp
+        PhraseModel.cpp
         PolicyEngine.cpp
         RunTogether.cpp
         SpaceBoundaryPolicy.cpp
