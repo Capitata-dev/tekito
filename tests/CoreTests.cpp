@@ -19,6 +19,7 @@
 #include "Dictionary/DictionaryService.h"
 #include "Dictionary/ExternalDictionaryProvider.h"
 #include "Modes/Auto/EnglishKeys.h"
+#include "Modes/Auto/EnglishTyping.h"
 #include "Modes/Auto/InputStateMachine.h"
 #include "Settings/SettingsSchema.h"
 #include "Settings/UserSettings.h"
@@ -558,6 +559,180 @@ void TestEnglishKeys() {
             "a changed table gives keys new operations");
     Require(tekito::EnglishKeyActionFor(state, {Key::Tab, 0}, changed) == EnglishKeyAction::EndWord,
             "and a key taken out ends the word as a caret key does");
+}
+
+// English typing on a document that is a string, the composition after it.
+class StringDocument final : public tekito::EnglishDocument {
+public:
+    std::wstring text;
+    std::wstring composition;
+    bool composing{false};
+    bool listShown{false};
+    // Nothing before the word can be read (some applications).
+    bool unreadable{false};
+    std::wstring recent;
+
+    std::wstring TextBeforeCaret() override { return unreadable ? std::wstring{} : text + composition; }
+    std::wstring RecentlyTyped() override { return recent; }
+    bool ReadAroundComposition(std::wstring& before, std::wstring& after) override {
+        before = unreadable ? std::wstring{} : text;
+        after.clear();
+        return !unreadable;
+    }
+    bool HasComposition() override { return composing; }
+    bool StartComposition() override { return composing = true; }
+    bool StartCompositionBefore(std::size_t count) override {
+        if (composing || text.size() < count) return false;
+        composition = text.substr(text.size() - count);
+        text.erase(text.size() - count);
+        return composing = true;
+    }
+    bool ReplaceComposition(const std::wstring& shown) override {
+        composition = shown;
+        return composing;
+    }
+    bool EndComposition() override {
+        text += composition;
+        composition.clear();
+        composing = false;
+        return true;
+    }
+    bool Insert(const std::wstring& inserted) override {
+        text += inserted;
+        return true;
+    }
+    bool InsertPair(const std::wstring& open, const std::wstring& close) override { return Insert(open + L"|" + close); }
+    bool ReplaceBeforeCaret(std::size_t count, const std::wstring& replaced) override {
+        if (text.size() < count) return false;
+        text = text.substr(0, text.size() - count) + replaced;
+        return true;
+    }
+    void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+        if (text.ends_with(shown)) text = text.substr(0, text.size() - shown.size()) + typed;
+    }
+    bool ShowCandidates() override { return listShown = true; }
+    void HideCandidates() override { listShown = false; }
+};
+
+// Offers the word as typed and "fixed".
+class FixedEngine final : public tekito::IConversionEngine {
+public:
+    tekito::ConversionResult Convert(const tekito::ConversionRequest& request) const override {
+        tekito::ConversionResult result;
+        tekito::Candidate typed;
+        typed.text = request.rawText;
+        typed.isOriginal = true;
+        typed.label = tekito::SemanticLabel::Original;
+        result.candidates.push_back(typed);
+        tekito::Candidate fixed;
+        fixed.text = L"fixed";
+        result.candidates.push_back(fixed);
+        return result;
+    }
+};
+
+void TestEnglishTyping() {
+    using Kind = tekito::EnglishInput::Kind;
+    using tekito::keys::Key;
+    const FixedEngine engine;
+    const auto input = [](Kind kind, wchar_t character = 0) {
+        tekito::EnglishInput in;
+        in.kind = kind;
+        in.character = character;
+        return in;
+    };
+    const auto type = [&](tekito::EnglishTyping& typing, tekito::EnglishDocument& document, std::wstring_view keys) {
+        for (const wchar_t key : keys) {
+            const auto in = typing.TranslateCharacter(key);
+            if (!in) {
+                document.Insert(std::wstring(1, key));
+                continue;
+            }
+            const bool through = typing.LetsKeyThrough(*in);
+            if (typing.Handle(document, *in) != tekito::EnglishOutcome::Taken || through) {
+                document.Insert(std::wstring(1, key));
+            }
+        }
+    };
+
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument document;
+        type(typing, document, L"hi");
+        Require(document.composition == L"Hi" && document.listShown, "a word at the start gets its capital, with the list");
+        Require(typing.RawText() == L"Hi", "the word is kept as typed");
+        Require(typing.Handle(document, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken &&
+                    typing.Handle(document, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken,
+                "Backspace takes the letters");
+        Require(!document.composing && !document.listShown && !typing.Machine().IsActive(),
+                "and the word ends once it is empty");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument document;
+        document.unreadable = true;
+        document.recent = L"See you. ";
+        type(typing, document, L"t");
+        Require(document.composition == L"T", "what was typed says a sentence starts when nothing can be read");
+        StringDocument unknown;
+        unknown.unreadable = true;
+        tekito::EnglishTyping other;
+        other.SetEngine(&engine);
+        type(other, unknown, L"t");
+        Require(unknown.composition == L"t", "text that cannot be read is no sentence start");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        tekito::EnglishTypingOptions options;
+        options.smartPunctuation = true;
+        options.bracketPairs = true;
+        typing.SetOptions(options);
+        StringDocument document;
+        document.text = L"so ";
+        type(typing, document, L"don't");
+        Require(document.composition == L"don\u2019t" && typing.RawText() == L"don't",
+                "curly quotes show the apostrophe curled, the word kept as typed");
+        Require(typing.Handle(document, input(Kind::Commit)) == tekito::EnglishOutcome::Taken &&
+                    document.text == L"so don\u2019t",
+                "Enter commits it as shown");
+        type(typing, document, L" \"");
+        Require(document.text == L"so don\u2019t \u201C", "a quote after a space opens");
+        type(typing, document, L"(");
+        Require(document.text.ends_with(L"(|)"), "a bracket comes with its closing one");
+        StringDocument dash;
+        dash.text = L"word-";
+        Require(typing.TranslateKey({Key{'-'}, 0}, L'-', tekito::keys::DefaultKeymap(), false)->kind == Kind::SmartPunctuation,
+                "a hyphen outside a word may make a dash");
+        Require(typing.Handle(dash, input(Kind::SmartPunctuation, L'-')) == tekito::EnglishOutcome::Taken &&
+                    dash.text == L"word\u2014",
+                "the second hyphen makes an em dash");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument document;
+        document.text = L"see example.";
+        type(typing, document, L"com");
+        Require(document.text == L"see example.com" && !document.composing, "inside an address letters are typed as they are");
+        Require(!typing.TranslateCharacter(L'7'), "a digit with no word is the application's");
+        type(typing, document, L" ab");
+        Require(typing.TranslateCharacter(L'7')->kind == Kind::EndWord, "and ends a word being typed");
+        Require(typing.TranslateCharacter(L'.')->kind == Kind::Punctuation, "a period ends it as punctuation");
+        Require(typing.TranslateKey({Key::Space, 0}, L' ', tekito::keys::DefaultKeymap(), true)->kind == Kind::Convert,
+                "Space converts");
+        Require(typing.LetsKeyThrough(input(Kind::Commit)) && typing.LetsKeyThrough(input(Kind::EndWord)),
+                "Enter without the list, and a key ending the word, still reach the application");
+        Require(typing.Handle(document, input(Kind::NextCandidate)) == tekito::EnglishOutcome::Taken &&
+                    typing.Handle(document, input(Kind::NextCandidate)) == tekito::EnglishOutcome::Taken &&
+                    document.composition == L"fixed" && !typing.LetsKeyThrough(input(Kind::Commit)),
+                "Tab picks a candidate (the first is the word as typed), and Enter then only commits it");
+        Require(typing.Handle(document, input(Kind::Cancel)) == tekito::EnglishOutcome::Taken &&
+                    document.composition == L"ab",
+                "Esc goes back to the word as typed");
+    }
 }
 
 void TestTabAndShiftTabCandidateSelection() {
@@ -3145,6 +3320,7 @@ int main() {
     TestFixedPageSize();
     TestShiftSpaceAndRestore();
     TestEnglishKeys();
+    TestEnglishTyping();
     TestTabAndShiftTabCandidateSelection();
     TestSemanticCandidateActions();
     TestInputModeDirectPassThrough();

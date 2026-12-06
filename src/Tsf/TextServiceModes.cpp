@@ -101,7 +101,7 @@ void TextService::HideJapaneseWord(const std::wstring& reading, const std::wstri
 void TextService::SetJapaneseProfile(bool japanese) {
     if (japanese == japaneseProfile_) return;
     Trace(japanese ? L"Profile Japanese" : L"Profile English");
-    if (Composer().IsComposing() || state_.IsActive()) FinishCompositionLater();
+    if (Composer().IsComposing() || english_.Machine().IsActive()) FinishCompositionLater();
     japaneseProfile_ = japanese;
     activationSettling_ = japanese;
     if (japanese) {
@@ -211,7 +211,7 @@ bool TextService::TranslateModeKey(WPARAM wParam, ModeKey& key) const {
 }
 
 std::optional<TextService::ModeKey> TextService::ModeKeyFor(keys::KeyChord chord) const {
-    const auto states = TypesJapanese(mode_) ? japanese::KeyStatesNow(Composer()) : EnglishKeyStates(state_);
+    const auto states = TypesJapanese(mode_) ? japanese::KeyStatesNow(Composer()) : EnglishKeyStates(english_.Machine());
     for (const auto state : states.Span()) {
         const auto* row = keymap_.Find(state, chord);
         if (!row) continue;
@@ -354,7 +354,7 @@ void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
 void TextService::ApplyModeKey(ITfContext* context, const ModeKey& key) {
     if (key.ignored) return;
     // What is being typed is committed as it stands before the switch.
-    if (context && (Composer().IsComposing() || state_.IsActive())) {
+    if (context && (Composer().IsComposing() || english_.Machine().IsActive())) {
         KeyInput commit{};
         commit.type = Composer().IsComposing() ? KeyInput::Type::JapaneseCommit
                                               : KeyInput::Type::EndComposition;
@@ -392,11 +392,11 @@ void TextService::SetInputMode(InputMode mode) {
     // Only the Japanese profile has Japanese and Mix, each when it is on.
     mode = AvailableMode(mode);
     englishSegment_ = false;
-    const bool finishWord = (mode != InputMode::Convert && state_.IsActive()) ||
+    const bool finishWord = (mode != InputMode::Convert && english_.Machine().IsActive()) ||
                             (mode != mode_ && Composer().IsComposing());
     mode_ = mode;
     if (mode == InputMode::Mixed) mix::AttachMixData(mix_);
-    state_.SetInputMode(mode == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
+    english_.Machine().SetInputMode(mode == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
     if (japaneseProfile_) {
         userSettings_.lastJapaneseProfileMode = mode;
         if (!TypesJapanese(mode)) userSettings_.japaneseProfileEnglishMode = mode;

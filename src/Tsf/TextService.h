@@ -2,7 +2,7 @@
 
 #include "English/ConversionEngine.h"
 #include "English/EnglishSpelling.h"
-#include "Modes/Auto/InputStateMachine.h"
+#include "Modes/Auto/EnglishTyping.h"
 #include "Modes/Mix/MixComposer.h"
 #include "English/UserLearning.h"
 #include "Keys/Keymap.h"
@@ -119,19 +119,15 @@ private:
     ~TextService();
 
     bool TranslateKey(WPARAM wParam, LPARAM lParam, KeyInput& input);
-    // The English typing keys, whatever the mode.
+    // The English typing keys, whatever the mode (EnglishTyping::TranslateKey).
     bool TranslateEnglishKey(WPARAM wParam, KeyInput& input);
-    // A character key in English: part of a word, punctuation, or anything
-    // else (which ends the word and goes on to the application).
-    bool TranslateEnglishCharacter(wchar_t character, KeyInput& input) const;
     // A SpecialEnd key stays one only when the text before the caret, with
     // it, ends in a spelling or sum; otherwise it becomes the key it would
     // have been. False: the key goes on to the application untouched.
     bool ResolveSpecialKey(ITfContext* context, KeyInput& input);
-    [[nodiscard]] std::optional<SpecialConversions::Ending> SpecialEnding(std::wstring_view preceding,
-                                                                         wchar_t character) const;
-    HRESULT HandleSpecialEnd(ITfContext* context, TfEditCookie editCookie, wchar_t character);
-    HRESULT HandleSmartPunctuation(ITfContext* context, TfEditCookie editCookie, wchar_t character);
+    // English typing's document: the edit session's context
+    // (TextServiceEnglish.cpp).
+    class EnglishEdit;
     // Starts the composition over the `count` characters before the caret.
     HRESULT StartCompositionBefore(ITfContext* context, TfEditCookie editCookie, std::size_t count);
     // Japanese mode: Shift+letter with nothing typed starts an English word
@@ -150,8 +146,8 @@ private:
     void ClearCompositionUnderline(TfEditCookie editCookie);
     HRESULT InsertAtSelection(ITfContext* context, TfEditCookie editCookie,
                               const std::wstring& text);
-    void RefreshCandidates(ITfContext* context, TfEditCookie editCookie);
-    void ShowCandidates(ITfContext* context, TfEditCookie editCookie);
+    // The English candidate list; whether it is shown (Settings may turn it off).
+    bool ShowCandidates(ITfContext* context, TfEditCookie editCookie);
     RECT GetCandidateAnchor(ITfContext* context, TfEditCookie editCookie) const;
     // The caret (or the selection) outside a composition, the composition
     // inside one.
@@ -322,15 +318,6 @@ private:
     ITfContext* compositionContext_{nullptr};
     DWORD activateFlags_{0};
 
-    std::wstring rawText_;
-    // English: a word a period or colon put right, with the mark, as shown
-    // and as typed (haruka. for hanuka.): a letter or digit typed right
-    // after it makes it part of an address or a name (haruka.sato@), and it
-    // goes back as typed.
-    std::wstring markFixShown_;
-    std::wstring markFixTyped_;
-    CapitalizationOrigin capitalizationOrigin_{CapitalizationOrigin::Unknown};
-    bool sentenceStart_{false};
     // What the composition shows now, and the end of what was typed here
     // since focus or the caret last moved: some applications show TSF only
     // the text since the last composition, so a sentence start is judged
@@ -339,7 +326,9 @@ private:
     std::wstring typedTail_;
     void NoteTyped(std::wstring_view text);
     void NotePassedKey(WPARAM key);
-    InputStateMachine state_;
+    // English typing: English Auto, and an English word typed with Shift
+    // in Japanese.
+    EnglishTyping english_;
     UserDictionary userDictionary_;
     UserLearningStore userLearning_;
     UserLearningProvider userLearningProvider_;
@@ -380,19 +369,17 @@ private:
     bool updatingCompartments_{false};
 
     // The mode in effect: Convert or Direct, or Japanese in the ja-JP
-    // profile. state_ holds Convert only while English Auto is on.
+    // profile. English typing's state machine holds Convert only while English
+    // Auto is on.
     InputMode mode_{InputMode::Convert};
     bool japaneseProfile_{false};
     // Windows closes a ja-JP profile right after it activates; until the
     // first key, compartment changes are answered with TEKITO's own mode
     // rather than followed.
     bool activationSettling_{false};
-    // An English word typed with Shift in Japanese is being typed; state_
-    // runs in Convert meanwhile.
+    // An English word typed with Shift in Japanese is being typed; English
+    // typing's state machine runs in Convert meanwhile.
     bool englishSegment_{false};
-    // The English composition is a symbol's spelling or a sum (SpecialEnd),
-    // not a word: typing on keeps it as it is, and nothing is learned.
-    bool symbolComposition_{false};
     // Japanese mode's composer and Mix's, each with its own settings.
     japanese::JapaneseComposer japanese_;
     mix::MixComposer mix_;

@@ -46,10 +46,7 @@ HRESULT TextService::EnsureComposition(ITfContext* context, TfEditCookie editCoo
 HRESULT TextService::ReplaceComposition(ITfContext* context, TfEditCookie editCookie,
                                         const std::wstring& written) {
     if (!composition_) return E_UNEXPECTED;
-    std::wstring text = written;
-    if (userSettings_.english.smartPunctuation && (!TypesJapanese(mode_) || englishSegment_)) {
-        std::replace(text.begin(), text.end(), L'\'', L'\u2019');
-    }
+    const std::wstring& text = written;
     ComPtr<ITfRange> range;
     HRESULT hr = composition_->GetRange(range.Put());
     if (FAILED(hr)) {
@@ -134,7 +131,7 @@ void TextService::ClearCompositionUnderline(TfEditCookie editCookie) {
 }
 
 HRESULT TextService::EndComposition(TfEditCookie editCookie) {
-    symbolComposition_ = false;
+    english_.CompositionEnded();
     if (!composition_) return S_OK;
     NoteTyped(compositionText_);
     compositionText_.clear();

@@ -1,7 +1,7 @@
 // A window to try Japanese and English typing in without registering the
 // input method: keys go through the same code the text service uses
 // (JapaneseKeyPressFor, japanese::TranslateKey and ApplyKey, CandidateListFor
-// in Japanese; the conversion engine and InputStateMachine in English), with
+// in Japanese; EnglishTyping in English), with
 // the real candidate window, the installed Data Packs and your settings, user
 // words and learning, which it reads but never writes back.
 //
@@ -22,8 +22,7 @@
 #include "English/ConversionEngine.h"
 #include "English/EnglishSpelling.h"
 #include "Foundation/DataPacks.h"
-#include "Modes/Auto/EnglishKeys.h"
-#include "Modes/Auto/InputStateMachine.h"
+#include "Modes/Auto/EnglishTyping.h"
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Modes/Mix/MixComposer.h"
 #include "Japanese/Composition/JapaneseData.h"
@@ -36,8 +35,6 @@
 #include "English/UserDictionary.h"
 #include "English/UserLearning.h"
 #include "Tsf/CandidateWindow.h"
-#include "Tsf/EditSession.h"
-#include "Tsf/EnglishText.h"
 #include "Tsf/JapaneseKeyPress.h"
 #include "Settings/ModeSettings.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
@@ -66,25 +63,18 @@
 namespace {
 
 namespace ja = tekito::japanese;
-using tekito::tsf::KeyInput;
 
 constexpr int kMargin = 24;
 
-// English typing: what the text service keeps for it (TextService.h).
-struct EnglishTyping {
+// English typing, with what the testbed keeps for it.
+struct English {
     std::unique_ptr<tekito::IConversionEngine> engine;
     // Mix spells English with it as the text service does.
     std::unique_ptr<tekito::EnglishSpelling> spelling;
-    tekito::InputStateMachine state;
-    // The word as typed.
-    std::wstring rawText;
+    tekito::EnglishTyping typing;
     // The composition as shown after the committed text.
     std::wstring composition;
     bool composing{false};
-    bool sentenceStart{false};
-    tekito::CapitalizationOrigin capitalization{tekito::CapitalizationOrigin::Unknown};
-    // A symbol's spelling or a sum ("->", "1+2=") is being offered.
-    bool symbolComposition{false};
     // Whether the candidate list is up; it is placed once the page is drawn.
     bool listShown{false};
 };
@@ -109,7 +99,7 @@ struct Testbed {
     tekito::UserLearningProvider englishLearningProvider{englishLearning};
     tekito::SocialLearningStore socialLearning;
     tekito::SocialLearningProvider socialLearningProvider{socialLearning};
-    EnglishTyping en;
+    English en;
     bool english{false};
     tekito::tsf::CandidateWindow candidates;
     // What was typed and committed so far; the composition follows it.
@@ -176,10 +166,7 @@ void ApplyOverrides(Testbed& bed, std::wstring_view commandLine) {
 void SetUpEnglish(Testbed& bed) {
     bed.englishLearningProvider.SetEnabled(bed.settings.learningEnabled);
     bed.socialLearningProvider.SetProfile(bed.settings.english.socialExpressionRange, bed.settings.socialPersonalization);
-    const auto rows = static_cast<std::size_t>(bed.settings.candidateRows);
-    bed.en.state.SetPageSizes(rows ? rows : 5, rows ? rows : 10);
-    bed.en.state.SetDoubleSpacePeriod(bed.settings.english.doubleSpacePeriod);
-    bed.en.state.SetCorrectAtBoundary(bed.settings.english.correctAtBoundary);
+    tekito::userdata::ApplyEnglishSettings(bed.en.typing, bed.settings);
 }
 
 // Loads the English Data Packs the first time English is used; this takes a
@@ -192,6 +179,7 @@ bool EnsureEngine(Testbed& bed) {
         tekito::CreateDefaultConversionEngine(bed.englishWords, bed.englishLearningProvider, bed.socialLearningProvider);
     SetCursor(old);
     if (!bed.en.engine) return false;
+    bed.en.typing.SetEngine(bed.en.engine.get());
     bed.en.spelling = std::make_unique<tekito::EnglishSpelling>(*bed.en.engine);
     bed.mix.SetEnglishSpelling(bed.en.spelling.get());
     return true;
@@ -472,7 +460,7 @@ void ShowCandidates(Testbed& bed) {
 // The English candidate list, as the text service shows it (ShowCandidates,
 // EnglishRows and SelectedEnglishMeaning).
 void ShowEnglishCandidates(Testbed& bed) {
-    const auto& state = bed.en.state;
+    const auto& state = bed.en.typing.Machine();
     if (!bed.en.listShown || !bed.settings.candidateWindowEnabled) {
         bed.candidates.Hide();
         return;
@@ -559,10 +547,9 @@ bool PlainKey(Testbed& bed, WPARAM key) {
     }
 }
 
-// English typing. The functions below follow TextService: TranslateEnglishKey,
-// TranslateEnglishCharacter, HandleKeyInEditSessionCore and the document
-// edits they make, with `text` as the document and the composition after it.
-// Nothing is learned here.
+// English typing goes through EnglishTyping as in the text service, with the
+// page as its document: `text`, and the composition after it. Nothing is
+// learned here.
 
 // The character a key types with the keyboard as it is now, if it types one.
 wchar_t CharacterFor(WPARAM key) {
@@ -575,361 +562,79 @@ wchar_t CharacterFor(WPARAM key) {
     return count == 1 && buffer[0] >= 0x20 && buffer[0] != 0x7f ? buffer[0] : 0;
 }
 
-tekito::SpecialConversionOptions SpecialOptions(const Testbed& bed) {
-    return tekito::userdata::SpecialOptionsFor(bed.settings);
-}
+class PageDocument final : public tekito::EnglishDocument {
+public:
+    explicit PageDocument(Testbed& bed) : bed_(bed), en_(bed.en) {}
 
-// What comes before the caret (ReadSelectionContext), composition included.
-std::wstring Preceding(const Testbed& bed) {
-    const std::wstring all = bed.text + bed.en.composition;
-    return all.size() > 256 ? all.substr(all.size() - 256) : all;
-}
+    // As much as the text service reads (ReadSelectionContext).
+    std::wstring TextBeforeCaret() override {
+        const std::wstring all = bed_.text + en_.composition;
+        return all.size() > 256 ? all.substr(all.size() - 256) : all;
+    }
+    bool ReadAroundComposition(std::wstring& before, std::wstring& after) override {
+        before = bed_.text.size() > 128 ? bed_.text.substr(bed_.text.size() - 128) : bed_.text;
+        after.clear();
+        return true;
+    }
+    bool HasComposition() override { return en_.composing; }
+    bool StartComposition() override {
+        en_.composing = true;
+        return true;
+    }
+    bool StartCompositionBefore(std::size_t count) override {
+        if (en_.composing || bed_.text.size() < count) return false;
+        en_.composition = bed_.text.substr(bed_.text.size() - count);
+        bed_.text.erase(bed_.text.size() - count);
+        en_.composing = true;
+        return true;
+    }
+    bool ReplaceComposition(const std::wstring& text) override {
+        if (!en_.composing) return false;
+        en_.composition = text;
+        return true;
+    }
+    bool EndComposition() override {
+        en_.typing.CompositionEnded();
+        bed_.text += en_.composition;
+        en_.composition.clear();
+        en_.composing = false;
+        return true;
+    }
+    bool Insert(const std::wstring& text) override {
+        bed_.text += text;
+        return true;
+    }
+    // The page has no caret to put between them: the closing one is left out.
+    bool InsertPair(const std::wstring& open, const std::wstring&) override { return Insert(open); }
+    bool ReplaceBeforeCaret(std::size_t count, const std::wstring& text) override {
+        if (bed_.text.size() < count) return false;
+        bed_.text.erase(bed_.text.size() - count);
+        bed_.text += text;
+        return true;
+    }
+    void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+        if (!bed_.text.ends_with(shown)) return;
+        bed_.text.erase(bed_.text.size() - shown.size());
+        bed_.text += typed;
+    }
+    // Placed once the page is drawn (ShowEnglishCandidates).
+    bool ShowCandidates() override {
+        en_.listShown = true;
+        return bed_.settings.candidateWindowEnabled;
+    }
+    void HideCandidates() override { en_.listShown = false; }
 
-// What comes before the composition (ReadCompositionContext).
-std::wstring BeforeComposition(const Testbed& bed) {
-    return bed.text.size() > 128 ? bed.text.substr(bed.text.size() - 128) : bed.text;
-}
+private:
+    Testbed& bed_;
+    English& en_;
+};
 
-void ReplaceComposition(Testbed& bed, const std::wstring& written) {
-    if (!bed.en.composing) return;
-    std::wstring text = written;
-    if (bed.settings.english.smartPunctuation) std::replace(text.begin(), text.end(), L'\'', L'\u2019');
-    bed.en.composition = std::move(text);
-}
-
-void EndComposition(Testbed& bed) {
-    bed.en.symbolComposition = false;
-    bed.text += bed.en.composition;
-    bed.en.composition.clear();
-    bed.en.composing = false;
-}
-
-// Ends the word as it stands and forgets it.
+// The word ends as it is shown.
 void FinishWord(Testbed& bed) {
-    EndComposition(bed);
-    bed.en.listShown = false;
-    bed.en.state.Reset();
-    bed.en.rawText.clear();
-}
-
-bool TranslateEnglishCharacter(const Testbed& bed, wchar_t character, KeyInput& input) {
-    const auto& state = bed.en.state;
-    if (bed.settings.english.smartPunctuation && (character == L'"' || character == L'\'')) {
-        const bool inWord = state.IsActive() && state.State() == tekito::CompositionState::Composing;
-        if (inWord && character == L'"') {
-            input.type = KeyInput::Type::Punctuation;
-            input.character = L'\u201D';
-            input.punctuationRole = tekito::PunctuationRole::ClauseSeparator;
-            return true;
-        }
-        if (!inWord) {
-            input.type = KeyInput::Type::SmartPunctuation;
-            input.character = character;
-            return true;
-        }
-    }
-    tekito::PunctuationRole role{};
-    if (tekito::tsf::TryClassifyPunctuation(character, role)) {
-        if (!state.IsActive()) return false;
-        input.type = KeyInput::Type::Punctuation;
-        input.character = character;
-        input.punctuationRole = role;
-        return true;
-    }
-    if (!tekito::tsf::IsWordCharacter(character)) {
-        if (!state.IsActive()) return false;
-        input.type = KeyInput::Type::EndComposition;
-        return true;
-    }
-    if (!state.IsActive() && !std::iswalpha(character)) return false;
-    input.type = KeyInput::Type::Printable;
-    input.character = character;
-    return true;
-}
-
-bool TranslateEnglishKey(const Testbed& bed, WPARAM key, wchar_t character, KeyInput& input) {
-    if (!bed.en.engine) return false;
-    const auto& state = bed.en.state;
-    using tekito::EnglishKeyAction;
-    switch (tekito::EnglishKeyActionFor(state, tekito::tsf::KeyChordFor(key), tekito::keys::DefaultKeymap())) {
-    case EnglishKeyAction::Application: return false;
-    case EnglishKeyAction::Typing: break;
-    case EnglishKeyAction::Convert: input.type = KeyInput::Type::Space; return true;
-    case EnglishKeyAction::NextCandidate: input.type = KeyInput::Type::NextCandidate; return true;
-    case EnglishKeyAction::PreviousCandidate: input.type = KeyInput::Type::PreviousCandidate; return true;
-    case EnglishKeyAction::Backspace: input.type = KeyInput::Type::Backspace; return true;
-    case EnglishKeyAction::Cancel: input.type = KeyInput::Type::Cancel; return true;
-    case EnglishKeyAction::Commit: input.type = KeyInput::Type::Enter; return true;
-    case EnglishKeyAction::EndWord: input.type = KeyInput::Type::EndComposition; return true;
-    }
-    if (!character) return false;
-    if (bed.settings.english.smartPunctuation && character == L'-' &&
-        !(state.IsActive() && state.State() == tekito::CompositionState::Composing)) {
-        input.type = KeyInput::Type::SmartPunctuation;
-        input.character = character;
-        return true;
-    }
-    if (tekito::SpecialConversions::Installed().MayEndEnglish(character, SpecialOptions(bed))) {
-        input.type = KeyInput::Type::SpecialEnd;
-        input.character = character;
-        return true;
-    }
-    return TranslateEnglishCharacter(bed, character, input);
-}
-
-std::optional<tekito::SpecialConversions::Ending> SpecialEnding(const Testbed& bed, std::wstring_view preceding,
-                                                                wchar_t character) {
-    std::wstring text(preceding);
-    text.push_back(character);
-    auto ending = tekito::SpecialConversions::Installed().EnglishEnding(text, SpecialOptions(bed));
-    if (ending && ending->length < 2) ending.reset();
-    return ending;
-}
-
-bool ResolveSpecialKey(const Testbed& bed, KeyInput& input) {
-    if (input.type != KeyInput::Type::SpecialEnd) return true;
-    if (SpecialEnding(bed, Preceding(bed), input.character)) return true;
-    const wchar_t character = input.character;
-    input = KeyInput{};
-    return TranslateEnglishCharacter(bed, character, input);
-}
-
-void RefreshEnglishCandidates(Testbed& bed) {
-    auto& en = bed.en;
-    const auto& settings = bed.settings;
-    tekito::ConversionRequest request;
-    request.rawText = en.rawText;
-    request.context.precedingText = BeforeComposition(bed);
-    request.context.sentenceStart = en.sentenceStart;
-    request.capitalization.origin = en.capitalization;
-    request.options.correctionEnabled = settings.english.correction;
-    request.options.commonMisspellingsEnabled = settings.english.commonMisspellings;
-    request.options.contextSuggestionsEnabled = settings.english.contextSuggestions;
-    request.options.completionEnabled = settings.english.completion;
-    request.options.japanesePhoneticSuggestionsEnabled = settings.english.phoneticSuggestions;
-    request.options.socialExpressionRange = settings.english.socialExpressionRange;
-    request.options.nextWordPrediction = settings.english.nextWordPrediction;
-    request.options.doubledWords = settings.english.doubledWordCheck;
-    request.options.spacelessEnglish = settings.english.spacelessEnglish;
-    request.options.spacelessEnglishAlways = settings.english.spacelessEnglishAlways;
-    request.options.special = SpecialOptions(bed);
-    auto result = en.engine->Convert(request);
-    en.state.BeginOrUpdate(en.rawText, std::move(result.candidates));
-    en.listShown = true;
-}
-
-// A symbol's spelling or a sum just finished before the caret (HandleSpecialEnd).
-void HandleSpecialEnd(Testbed& bed, wchar_t character) {
-    auto& en = bed.en;
-    const std::wstring preceding = Preceding(bed);
-    const auto ending = SpecialEnding(bed, preceding, character);
-    FinishWord(bed);
-    const std::size_t before = ending ? ending->length - 1 : 0;
-    if (!ending || bed.text.size() < before) {
-        bed.text.push_back(character);
-        return;
-    }
-    // The composition takes in what was typed before the key.
-    bed.text.erase(bed.text.size() - before);
-    en.composing = true;
-    en.rawText = preceding.substr(preceding.size() - before);
-    en.rawText.push_back(character);
-    ReplaceComposition(bed, en.rawText);
-    std::vector<tekito::Candidate> candidates;
-    tekito::Candidate typed;
-    typed.text = en.rawText;
-    typed.label = tekito::SemanticLabel::Original;
-    typed.isOriginal = true;
-    typed.isProtected = true;
-    typed.policyFlags = tekito::CandidatePolicyProtect;
-    candidates.push_back(std::move(typed));
-    for (const auto& offer : ending->offers) {
-        if (offer == en.rawText) continue;
-        tekito::Candidate candidate;
-        candidate.text = offer;
-        candidate.isProtected = true;
-        candidate.policyFlags = tekito::CandidatePolicySuggestOnly;
-        candidates.push_back(std::move(candidate));
-    }
-    en.symbolComposition = true;
-    en.state.BeginOrUpdate(en.rawText, std::move(candidates));
-    en.listShown = true;
-}
-
-// Curly quotes and dashes typed outside a word (HandleSmartPunctuation).
-void HandleSmartPunctuation(Testbed& bed, wchar_t character) {
-    FinishWord(bed);
-    const auto preceding = Preceding(bed);
-    if (character == L'-') {
-        if (tekito::tsf::MakesEmDash(preceding)) {
-            bed.text.back() = L'\u2014';
-            return;
-        }
-        if (SpecialEnding(bed, preceding, character)) {
-            HandleSpecialEnd(bed, character);
-            return;
-        }
-        bed.text.push_back(L'-');
-        return;
-    }
-    bed.text.push_back(tekito::tsf::SmartQuote(character, preceding));
-}
-
-// Whether the key was taken (S_OK in the text service); one that was not goes
-// on to the page as a plain key.
-bool HandleEnglishKey(Testbed& bed, const KeyInput& input) {
-    using Type = KeyInput::Type;
-    using tekito::ActionKind;
-    auto& en = bed.en;
-    auto& state = en.state;
-    if (input.type == Type::SpecialEnd) {
-        HandleSpecialEnd(bed, input.character);
-        return true;
-    }
-    if (input.type == Type::SmartPunctuation) {
-        HandleSmartPunctuation(bed, input.character);
-        return true;
-    }
-    // A spelling or a sum: typing on keeps it as typed; Backspace takes its
-    // last character and keeps the rest.
-    if (en.symbolComposition && state.State() == tekito::CompositionState::Composing) {
-        if (input.type == Type::Backspace) {
-            if (!en.rawText.empty()) en.rawText.pop_back();
-            ReplaceComposition(bed, en.rawText);
-            FinishWord(bed);
-            return true;
-        }
-        if (input.type == Type::Printable) FinishWord(bed);
-    }
-
-    switch (input.type) {
-    case Type::Printable: {
-        if (!en.composing && !state.IsActive() && !tekito::tsf::CanStartWordAfter(Preceding(bed))) {
-            // Inside a URL, address, path or identifier: typed as is.
-            bed.text.push_back(input.character);
-            return true;
-        }
-        const auto action = state.OnPrintable();
-        if (action.kind == ActionKind::CommitAndStartNext) {
-            EndComposition(bed);
-            en.listShown = false;
-            en.rawText.clear();
-        }
-        en.composing = true;
-        auto character = input.character;
-        if (en.rawText.empty()) {
-            en.sentenceStart = tekito::IsSentenceStart(BeforeComposition(bed));
-            en.capitalization = tekito::CapitalizationOrigin::UserTyped;
-            if (en.sentenceStart && std::iswlower(character)) {
-                character = static_cast<wchar_t>(std::towupper(character));
-                en.capitalization = tekito::CapitalizationOrigin::EngineApplied;
-            }
-        } else if (en.capitalization == tekito::CapitalizationOrigin::EngineApplied && en.rawText.size() == 1 &&
-                   std::iswupper(character)) {
-            en.rawText.front() = static_cast<wchar_t>(std::towlower(en.rawText.front()));
-            en.capitalization = tekito::CapitalizationOrigin::UserTyped;
-        }
-        en.rawText.push_back(character);
-        ReplaceComposition(bed, en.rawText);
-        RefreshEnglishCandidates(bed);
-        return true;
-    }
-
-    case Type::Space: {
-        const auto rawBefore = en.rawText;
-        const auto action = state.OnSpace();
-        if (action.kind == ActionKind::CommitAndStartNext) {
-            ReplaceComposition(bed, action.text);
-            EndComposition(bed);
-            en.listShown = false;
-            en.rawText.clear();
-            return true;
-        }
-        if (action.kind != ActionKind::ReplaceComposition) return false;
-        ReplaceComposition(bed, action.text);
-        en.listShown = action.showCandidates;
-        return true;
-    }
-
-    case Type::NextCandidate:
-    case Type::PreviousCandidate:
-    case Type::CandidateSelection: {
-        tekito::InputAction action;
-        if (input.type == Type::CandidateSelection) {
-            action = state.OnCandidateSelected(input.candidateIndex);
-        } else if (input.type == Type::PreviousCandidate) {
-            action = state.OnPreviousCandidate();
-        } else {
-            action = state.OnNextCandidate();
-        }
-        if (action.kind != ActionKind::ReplaceComposition) return false;
-        ReplaceComposition(bed, action.text);
-        en.listShown = true;
-        return true;
-    }
-
-    case Type::Backspace: {
-        const auto action = state.OnBackspace();
-        if (action.kind == ActionKind::RestoreOriginal) {
-            en.rawText = action.text;
-            ReplaceComposition(bed, en.rawText);
-            en.listShown = true;
-            return true;
-        }
-        if (!en.rawText.empty()) en.rawText.pop_back();
-        if (en.rawText.empty()) {
-            ReplaceComposition(bed, en.rawText);
-            FinishWord(bed);
-            return true;
-        }
-        ReplaceComposition(bed, en.rawText);
-        RefreshEnglishCandidates(bed);
-        return true;
-    }
-
-    case Type::Punctuation: {
-        const auto action = state.OnPunctuation(input.character, input.punctuationRole);
-        if (action.kind != ActionKind::ReplaceComposition) return false;
-        ReplaceComposition(bed, action.text);
-        EndComposition(bed);
-        en.listShown = false;
-        en.rawText.clear();
-        return true;
-    }
-
-    case Type::Cancel: {
-        const auto action = state.OnCancel();
-        if (action.kind != ActionKind::ReplaceComposition && action.kind != ActionKind::RestoreOriginal) return false;
-        ReplaceComposition(bed, action.text);
-        if (action.kind == ActionKind::RestoreOriginal) {
-            en.rawText = action.text;
-            en.listShown = true;
-            return true;
-        }
-        EndComposition(bed);
-        en.listShown = false;
-        en.rawText.clear();
-        return true;
-    }
-
-    case Type::Enter: {
-        if (!state.IsActive()) return false;
-        const auto action = state.OnEnter();
-        if (action.kind != ActionKind::CommitBeforeNewline && action.kind != ActionKind::EndComposition) return false;
-        ReplaceComposition(bed, action.text);
-        EndComposition(bed);
-        en.listShown = false;
-        en.rawText.clear();
-        return true;
-    }
-
-    case Type::EndComposition:
-        FinishWord(bed);
-        return true;
-
-    default:
-        return false;
-    }
+    PageDocument page(bed);
+    tekito::EnglishInput end;
+    end.kind = tekito::EnglishInput::Kind::EndWord;
+    (void)bed.en.typing.Handle(page, end);
 }
 
 // A key English did not take, as a plain text box would treat it; whether
@@ -962,15 +667,22 @@ bool EnglishPlainKey(Testbed& bed, WPARAM key, wchar_t character) {
 
 bool OnEnglishKey(Testbed& bed, WPARAM key) {
     const wchar_t character = CharacterFor(key);
-    KeyInput input{};
+    auto& typing = bed.en.typing;
+    PageDocument page(bed);
+    std::optional<tekito::EnglishInput> input;
+    if (bed.en.engine) {
+        input = typing.TranslateKey(tekito::tsf::KeyChordFor(key), character, tekito::keys::DefaultKeymap(), true);
+        if (input) input = typing.ResolveSpecial(*input, page.TextBeforeCaret());
+    }
     bool used = true;
-    if (!TranslateEnglishKey(bed, key, character, input) || !ResolveSpecialKey(bed, input)) {
+    if (!input) {
         used = EnglishPlainKey(bed, key, character);
     } else {
-        // Keys that end the word and still reach the page (LetsKeyThrough).
-        const bool through = input.type == KeyInput::Type::EndComposition ||
-                             (input.type == KeyInput::Type::Enter && !bed.en.state.IsCandidateNavigationActive());
-        if (!HandleEnglishKey(bed, input) || through) used = EnglishPlainKey(bed, key, character);
+        // Keys that end the word and still reach the page.
+        const bool through = typing.LetsKeyThrough(*input);
+        if (typing.Handle(page, *input) != tekito::EnglishOutcome::Taken || through) {
+            used = EnglishPlainKey(bed, key, character);
+        }
     }
     Refresh(bed);
     return used;
@@ -1361,10 +1073,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) 
     if (!bed->candidates.Initialize(instance, [](std::size_t index) {
             if (!g_bed) return;
             if (g_bed->english) {
-                KeyInput click{};
-                click.type = KeyInput::Type::CandidateSelection;
+                tekito::EnglishInput click;
+                click.kind = tekito::EnglishInput::Kind::CandidateSelection;
                 click.candidateIndex = index;
-                if (g_bed->en.state.IsActive()) (void)HandleEnglishKey(*g_bed, click);
+                PageDocument page(*g_bed);
+                if (g_bed->en.typing.Machine().IsActive()) (void)g_bed->en.typing.Handle(page, click);
                 Refresh(*g_bed);
                 return;
             }

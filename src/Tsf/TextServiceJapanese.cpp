@@ -82,8 +82,8 @@ bool TextService::TranslateEnglishSegmentKey(WPARAM wParam, KeyInput& input) {
         return true;
     }
     // After the word and its space, a letter without Shift is Japanese again.
-    const bool afterWord = !state_.IsActive() || state_.State() == CompositionState::Boundary ||
-                           (state_.State() == CompositionState::Cycling && !state_.IsCandidateNavigationActive());
+    const bool afterWord = !english_.Machine().IsActive() || english_.Machine().State() == CompositionState::Boundary ||
+                           (english_.Machine().State() == CompositionState::Cycling && !english_.Machine().IsCandidateNavigationActive());
     const wchar_t ch = TypedCharacter(wParam);
     if (afterWord && !KeyDown(VK_SHIFT) && ch > 0x20 && ch < 0x7F) {
         input.type = KeyInput::Type::EnglishSegmentEnd;
@@ -98,7 +98,7 @@ bool TextService::TranslateEnglishSegmentKey(WPARAM wParam, KeyInput& input) {
 
 void TextService::EndEnglishSegment() {
     englishSegment_ = false;
-    if (TypesJapanese(mode_)) state_.SetInputMode(InputMode::Direct);
+    if (TypesJapanese(mode_)) english_.Machine().SetInputMode(InputMode::Direct);
 }
 
 HRESULT TextService::HandleEnglishSegmentEnd(ITfContext* context, TfEditCookie editCookie,
@@ -109,8 +109,7 @@ HRESULT TextService::HandleEnglishSegmentEnd(ITfContext* context, TfEditCookie e
         const HRESULT hr = EndComposition(editCookie);
         if (FAILED(hr)) return hr;
     }
-    state_.Reset();
-    rawText_.clear();
+    english_.Reset();
     EndEnglishSegment();
     if (input.type != KeyInput::Type::EnglishSegmentEnd) return S_OK;
     // The letter starts Japanese typing.
@@ -178,8 +177,7 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
         const HRESULT hr = CommitJapanese(context, editCookie);
         // An English word left from before a switch ends as typed.
         candidateWindow_.Hide();
-        state_.Reset();
-        rawText_.clear();
+        english_.Reset();
         return hr;
     }
     // An opening bracket with its closing one, the caret between. While
@@ -516,14 +514,14 @@ void TextService::MarkMeanings(std::vector<Candidate>& candidates, std::size_t f
 }
 
 std::vector<Candidate> TextService::EnglishRows() const {
-    auto rows = state_.Candidates();
-    MarkMeanings(rows, state_.PageStart(), state_.VisibleCount());
+    auto rows = english_.Machine().Candidates();
+    MarkMeanings(rows, english_.Machine().PageStart(), english_.Machine().VisibleCount());
     return rows;
 }
 
 CandidateDetail TextService::SelectedEnglishMeaning() const {
-    const auto& candidates = state_.Candidates();
-    const std::size_t selected = state_.SelectedIndex();
+    const auto& candidates = english_.Machine().Candidates();
+    const std::size_t selected = english_.Machine().SelectedIndex();
     return selected < candidates.size() ? MeaningFor(candidates[selected].text) : CandidateDetail{};
 }
 

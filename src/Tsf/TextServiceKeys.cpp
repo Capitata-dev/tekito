@@ -14,7 +14,7 @@ bool TextService::LetsKeyThrough(const KeyInput& input) const noexcept {
         return input.type == KeyInput::Type::EndComposition;
     }
     return input.type == KeyInput::Type::EndComposition ||
-           (input.type == KeyInput::Type::Enter && !state_.IsCandidateNavigationActive());
+           (input.type == KeyInput::Type::Enter && !english_.Machine().IsCandidateNavigationActive());
 }
 
 bool TextService::ProcessPassesThrough() const noexcept {
@@ -26,8 +26,7 @@ bool TextService::ProcessPassesThrough() const noexcept {
 void TextService::FinishCompositionLater() {
     candidateWindow_.Hide();
     if (!compositionContext_) {
-        state_.Reset();
-        rawText_.clear();
+        english_.Reset();
         ForEachComposer([](auto& composer) { composer.Clear(); });
         return;
     }
@@ -43,8 +42,7 @@ void TextService::FinishCompositionLater() {
     if (session) session->Release();
     if (FAILED(hr)) {
         TraceHr(L"FinishCompositionLater RequestEditSession failed", hr);
-        state_.Reset();
-        rawText_.clear();
+        english_.Reset();
         ForEachComposer([](auto& composer) { composer.Clear(); });
     }
 }
@@ -181,7 +179,7 @@ bool TextService::TranslateKey(WPARAM wParam, LPARAM, KeyInput& input) {
         if (TranslateEnglishSegmentKey(wParam, input)) return true;
         return TranslateJapaneseKey(wParam, input);
     }
-    if (state_.Mode() == InputMode::Direct) return false;
+    if (english_.Machine().Mode() == InputMode::Direct) return false;
     return TranslateEnglishKey(wParam, input);
 }
 
@@ -235,7 +233,7 @@ HRESULT TextService::HandleKeyInEditSession(ITfContext* context, TfEditCookie ed
         StopWatchingAiAnswer();
     }
     // An English word typed with Shift in Japanese ends once it is committed.
-    if (englishSegment_ && !state_.IsActive()) EndEnglishSegment();
+    if (englishSegment_ && !english_.Machine().IsActive()) EndEnglishSegment();
     return hr;
 }
 

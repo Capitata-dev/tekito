@@ -129,7 +129,7 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
     UpdateActiveProfile();
     activationSettling_ = japaneseProfile_;
     mode_ = SharedMode();
-    state_.SetInputMode(mode_ == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
+    english_.Machine().SetInputMode(mode_ == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
     runtimeModeGeneration_ = runtimeMode_->ModeGeneration();
     runtimeSettingsGeneration_ = runtimeMode_->SettingsGeneration();
     runtimeDictionaryGeneration_ = runtimeMode_->DictionaryGeneration();
@@ -208,7 +208,7 @@ HRESULT TextService::Deactivate() {
     if (settingsLoaded_) {
         userdata::UserSettings latestSettings = userSettings_;
         if (settingsRepository_) (void)settingsRepository_->LoadSettings(latestSettings);
-        latestSettings.lastInputMode = runtimeMode_ ? runtimeMode_->Mode() : state_.Mode();
+        latestSettings.lastInputMode = runtimeMode_ ? runtimeMode_->Mode() : english_.Machine().Mode();
         if (runtimeMode_) latestSettings.lastJapaneseProfileMode = runtimeMode_->JapaneseMode();
         latestSettings.japaneseProfileEnglishMode = userSettings_.japaneseProfileEnglishMode;
         userSettings_ = latestSettings;
@@ -234,8 +234,7 @@ HRESULT TextService::Deactivate() {
         candidateElement_->Release();
         candidateElement_ = nullptr;
     }
-    state_.Reset();
-    rawText_.clear();
+    english_.Reset();
     ForEachComposer([](auto& composer) { composer.Clear(); });
     UnregisterLangBarItem();
     UnadviseContextSinks();
@@ -353,11 +352,13 @@ bool TextService::EnsureEngine() {
     englishSpelling_ = std::make_unique<EnglishSpelling>(*candidateEngine_);
     englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.mix.englishSpelling, 0, 2)));
     mix_.SetEnglishSpelling(englishSpelling_.get());
+    english_.SetEngine(candidateEngine_.get());
     return true;
 }
 
 void TextService::ResetEngine() {
     mix_.SetEnglishSpelling(nullptr);
+    english_.SetEngine(nullptr);
     englishSpelling_.reset();
     candidateEngine_.reset();
 }
@@ -372,7 +373,7 @@ void TextService::ApplySettings() {
     processExcludedByUser_ = std::any_of(
         userSettings_.excludedApps.begin(), userSettings_.excludedApps.end(),
         [&](const std::wstring& name) { return _wcsicmp(name.c_str(), processName_.c_str()) == 0; });
-    if (!wasPassingThrough && ProcessPassesThrough() && state_.IsActive()) {
+    if (!wasPassingThrough && ProcessPassesThrough() && english_.Machine().IsActive()) {
         FinishCompositionLater();
     }
     if (threadManager_) {
@@ -384,10 +385,7 @@ void TextService::ApplySettings() {
     if (englishSpelling_) {
         englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.mix.englishSpelling, 0, 2)));
     }
-    const auto rows = static_cast<std::size_t>(userSettings_.candidateRows);
-    state_.SetPageSizes(rows ? rows : 5, rows ? rows : 10);
-    state_.SetDoubleSpacePeriod(userSettings_.english.doubleSpacePeriod);
-    state_.SetCorrectAtBoundary(userSettings_.english.correctAtBoundary);
+    userdata::ApplyEnglishSettings(english_, userSettings_);
     japanesePage_ = userdata::JapanesePageSize(userSettings_);
 }
 
@@ -563,9 +561,7 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
         compositionContext_ = nullptr;
         compositionText_.clear();
         candidateWindow_.Hide();
-        state_.Reset();
-        rawText_.clear();
-        symbolComposition_ = false;
+        english_.Reset();
         ForEachComposer([](auto& composer) { composer.Clear(); });
     }
     return S_OK;
@@ -664,9 +660,7 @@ HRESULT TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* compo
         compositionContext_ = nullptr;
     }
     candidateWindow_.Hide();
-    state_.Reset();
-    rawText_.clear();
-    symbolComposition_ = false;
+    english_.Reset();
     ForEachComposer([](auto& composer) { composer.Clear(); });
     return S_OK;
 }

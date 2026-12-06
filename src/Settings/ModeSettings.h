@@ -4,6 +4,7 @@
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Composition/JapaneseData.h"
 #include "Japanese/Composition/JapaneseKeys.h"
+#include "Modes/Auto/EnglishTyping.h"
 #include "Modes/Mix/MixComposer.h"
 #include "Settings/UserSettings.h"
 #include "Special/SpecialConversions.h"
@@ -17,9 +18,10 @@ class JapaneseLearningStore;
 
 namespace tekito::userdata {
 
-// The user's settings as Japanese mode and Mix take them, shared by the
-// text service, the testbed and the tools so all type alike. Each mode
-// reads only its own options (UserSettings::japanese, UserSettings::mix).
+// The user's settings as English Auto, Japanese mode and Mix take them,
+// shared by the text service, the testbed and the tools so all type alike.
+// Each mode reads only its own options (UserSettings::english,
+// UserSettings::japanese, UserSettings::mix).
 
 // The special conversions the user turned on.
 [[nodiscard]] inline SpecialConversionOptions SpecialOptionsFor(const UserSettings& settings) noexcept {
@@ -123,6 +125,39 @@ inline void ApplyMixSettings(mix::MixComposer& composer, const UserSettings& set
     composer.SetDoubledWordOffer(settings.mix.doubledWordCheck);
     composer.SetMixAi(settings.mix.ai, 2.0);
     ApplyModeSettings(composer, settings, true);
+}
+
+// English typing's options (EnglishTyping).
+[[nodiscard]] inline EnglishTypingOptions EnglishTypingOptionsFor(const UserSettings& settings) noexcept {
+    const auto& english = settings.english;
+    EnglishTypingOptions options;
+    options.smartPunctuation = english.smartPunctuation;
+    options.bracketPairs = english.bracketPairs;
+    auto& conversion = options.conversion;
+    conversion.correctionEnabled = english.correction;
+    conversion.capitalizedCorrection = english.capitalizedCorrection;
+    conversion.commonMisspellingsEnabled = english.commonMisspellings;
+    conversion.contextSuggestionsEnabled = english.contextSuggestions;
+    conversion.completionEnabled = english.completion;
+    conversion.japanesePhoneticSuggestionsEnabled = english.phoneticSuggestions;
+    conversion.socialExpressionRange = english.socialExpressionRange;
+    conversion.nextWordPrediction = english.nextWordPrediction;
+    conversion.doubledWords = english.doubledWordCheck;
+    conversion.spacelessEnglish = english.spacelessEnglish;
+    conversion.spacelessEnglishAlways = english.spacelessEnglishAlways;
+    conversion.spelling = static_cast<EnglishVariety>(std::clamp(english.spelling, 0, 2));
+    conversion.special = SpecialOptionsFor(settings);
+    return options;
+}
+
+// The user's settings on English typing.
+inline void ApplyEnglishSettings(EnglishTyping& typing, const UserSettings& settings) {
+    typing.SetOptions(EnglishTypingOptionsFor(settings));
+    auto& machine = typing.Machine();
+    const auto rows = static_cast<std::size_t>(settings.candidateRows);
+    machine.SetPageSizes(rows ? rows : 5, rows ? rows : 10);
+    machine.SetDoubleSpacePeriod(settings.english.doubleSpacePeriod);
+    machine.SetCorrectAtBoundary(settings.english.correctAtBoundary);
 }
 
 }  // namespace tekito::userdata

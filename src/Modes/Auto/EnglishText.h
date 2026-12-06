@@ -6,10 +6,9 @@
 #include <cwctype>
 #include <string_view>
 
-namespace tekito::tsf {
+namespace tekito {
 
-// How English typing reads the characters around a word. Shared by the text
-// service and the testbed so both type alike.
+// How English typing reads the characters around a word.
 
 // Punctuation that ends a word: the sentence enders and the clause marks.
 inline bool TryClassifyPunctuation(wchar_t ch, PunctuationRole& role) {
@@ -72,4 +71,4 @@ inline wchar_t SmartQuote(wchar_t character, std::wstring_view preceding) {
     return character == L'"' ? (opening ? L'\u201C' : L'\u201D') : (opening ? L'\u2018' : L'\u2019');
 }
 
-}  // namespace tekito::tsf
+}  // namespace tekito

@@ -7,55 +7,17 @@
 namespace tekito::tsf {
 
 void TextService::OnCandidateSelected(std::size_t index) {
-    if (!compositionContext_ || (!state_.IsActive() && !Composer().IsConverted())) return;
+    if (!compositionContext_ || (!english_.Machine().IsActive() && !Composer().IsConverted())) return;
     KeyInput input{};
     input.type = KeyInput::Type::CandidateSelection;
     input.candidateIndex = index;
     [[maybe_unused]] const auto ignored = RequestKeyEditSession(compositionContext_, input);
 }
 
-void TextService::RefreshCandidates(ITfContext* context, TfEditCookie editCookie) {
-    ScopedTraceDuration totalDuration(L"Perf RefreshCandidates");
-    if (!candidateEngine_) {
-        state_.Reset();
-        candidateWindow_.Hide();
-        return;
-    }
-    Context conversionContext;
-    ReadCompositionContext(composition_, editCookie, conversionContext.precedingText,
-                            conversionContext.followingText);
-    ConversionRequest request;
-    request.rawText = rawText_;
-    request.context = std::move(conversionContext);
-    request.context.sentenceStart = sentenceStart_;
-    request.capitalization.origin = capitalizationOrigin_;
-    request.options.correctionEnabled = userSettings_.english.correction;
-    request.options.capitalizedCorrection = userSettings_.english.capitalizedCorrection;
-    request.options.commonMisspellingsEnabled = userSettings_.english.commonMisspellings;
-    request.options.contextSuggestionsEnabled = userSettings_.english.contextSuggestions;
-    request.options.completionEnabled = userSettings_.english.completion;
-    request.options.japanesePhoneticSuggestionsEnabled =
-        userSettings_.english.phoneticSuggestions;
-    request.options.socialExpressionRange = userSettings_.english.socialExpressionRange;
-    request.options.nextWordPrediction = userSettings_.english.nextWordPrediction;
-    request.options.doubledWords = userSettings_.english.doubledWordCheck;
-    request.options.spacelessEnglish = userSettings_.english.spacelessEnglish;
-    request.options.spacelessEnglishAlways = userSettings_.english.spacelessEnglishAlways;
-    request.options.spelling = static_cast<EnglishVariety>(std::clamp(userSettings_.english.spelling, 0, 2));
-    request.options.special = SpecialOptions();
-    {
-        ScopedTraceDuration duration(L"Perf CandidateEngine");
-        auto result = candidateEngine_->Convert(request);
-        state_.BeginOrUpdate(rawText_, std::move(result.candidates));
-    }
-    ScopedTraceDuration duration(L"Perf CandidateWindow");
-    ShowCandidates(context, editCookie);
-}
-
-void TextService::ShowCandidates(ITfContext* context, TfEditCookie editCookie) {
+bool TextService::ShowCandidates(ITfContext* context, TfEditCookie editCookie) {
     if (!userSettings_.candidateWindowEnabled) {
         candidateWindow_.Hide();
-        return;
+        return false;
     }
     const RECT anchor = GetCandidateAnchor(context, editCookie);
     candidateAnchor_ = anchor;
@@ -63,21 +25,10 @@ void TextService::ShowCandidates(ITfContext* context, TfEditCookie editCookie) {
     candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
     candidateWindow_.SetRainbow(userSettings_.rainbowAccent);
     candidateWindow_.SetJapanese(userdata::UseJapaneseUi(userSettings_.uiLanguage));
-    candidateWindow_.Show(anchor, EnglishRows(), state_.SelectedIndex(), state_.PageStart(), state_.VisibleCount(),
-                          SelectedEnglishMeaning(), {}, 0, state_.PageIndex(), state_.PageCount());
-    // Not where nothing is learned (secret mode, a private window, learning off).
-    const bool secret = runtimeMode_ && runtimeMode_->Secret();
-    const bool keepsNothing = !userSettings_.learningEnabled || secret ||
-                              (userSettings_.noLearningInPrivate && privateField_);
-    if (userSettings_.socialPersonalization > 0 && !keepsNothing) {
-        const auto trigger = rawText_.starts_with(L':') ? std::wstring_view(rawText_).substr(1)
-                                                        : std::wstring_view(rawText_);
-        for (const auto& candidate : state_.Candidates()) {
-            if (candidate.socialRange != SocialRangeUnspecified) {
-                socialLearning_.RecordExposure(trigger, candidate.text);
-            }
-        }
-    }
+    const auto& machine = english_.Machine();
+    candidateWindow_.Show(anchor, EnglishRows(), machine.SelectedIndex(), machine.PageStart(), machine.VisibleCount(),
+                          SelectedEnglishMeaning(), {}, 0, machine.PageIndex(), machine.PageCount());
+    return true;
 }
 
 RECT TextService::CaretAnchor(ITfContext* context, TfEditCookie editCookie) const {

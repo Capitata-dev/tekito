@@ -9,7 +9,6 @@
 #include "Tsf/Compartments.h"
 #include "Tsf/DisplayAttributes.h"
 #include "Tsf/Diagnostics.h"
-#include "Tsf/EnglishText.h"
 #include "Tsf/JapaneseKeyPress.h"
 #include "Tsf/Globals.h"
 #include "Tsf/TekitoGuids.h"
