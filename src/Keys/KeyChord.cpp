@@ -80,7 +80,7 @@ Key KeyTyping(wchar_t character) noexcept {
     if ((character >= L'A' && character <= L'Z') || (character >= L'0' && character <= L'9')) {
         return static_cast<Key>(character);
     }
-    if (std::wstring_view(L"`-=[]\;',./").find(character) != std::wstring_view::npos) return static_cast<Key>(character);
+    if (std::wstring_view(L"`-=[]\\;',./").find(character) != std::wstring_view::npos) return static_cast<Key>(character);
     return Key::None;
 }
 

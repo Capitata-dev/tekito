@@ -4,12 +4,15 @@
 #include "Japanese/Text/KanjiSets.h"
 
 #include <algorithm>
+#include <array>
 #include <unordered_set>
 
 namespace tekito::japanese {
 namespace {
 
-using Key = KeyPress::Key;
+using keys::Key;
+using keys::KeyState;
+using keys::Operation;
 using Action = KeyCommand::Action;
 
 KeyCommand Make(Action action) {
@@ -24,8 +27,14 @@ KeyCommand WithDelta(Action action, int delta) {
     return command;
 }
 
-// Keys that move the caret or focus: they settle the text and go on to the
-// application.
+KeyCommand PassingOn() {
+    auto command = Make(Action::Commit);
+    command.letKeyThrough = true;
+    return command;
+}
+
+// Keys that move the caret or focus: without a row they settle the text and
+// go on to the application.
 bool IsCaretKey(Key key) {
     switch (key) {
     case Key::Left: case Key::Right: case Key::Up: case Key::Down:
@@ -37,211 +46,225 @@ bool IsCaretKey(Key key) {
     }
 }
 
+// The states that hold now, the most particular first.
+struct States {
+    std::array<KeyState, 8> list{};
+    std::size_t count{0};
+    void Add(KeyState state) { list[count++] = state; }
+};
+
+States StatesNow(const JapaneseComposer& composer) {
+    States states;
+    if (!composer.IsComposing()) {
+        states.Add(KeyState::Idle);
+    } else {
+        // Predictions while typing (also while the live conversion is shown).
+        if (composer.IsTyping() && !composer.Predictions().empty()) {
+            if (composer.ChosenPrediction()) states.Add(KeyState::Prediction);
+            states.Add(KeyState::Suggestion);
+        }
+        if (composer.IsLivePreview()) states.Add(KeyState::LiveConversion);
+        if (composer.IsConverted()) {
+            if (composer.IsCandidateListOpen()) states.Add(KeyState::CandidateList);
+            states.Add(KeyState::Conversion);
+        } else {
+            states.Add(KeyState::Composition);
+        }
+        states.Add(KeyState::Composing);
+    }
+    states.Add(KeyState::Any);
+    return states;
+}
+
+// What `operation` does now; nothing when it does not apply (the next
+// state's row, or the key's own default, decides then).
+std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& composer, const KeyOptions& options) {
+    const bool composing = composer.IsComposing();
+    const bool converted = composer.IsConverted();
+    const std::size_t pageSize = std::max<std::size_t>(options.pageSize, 1);
+    const auto* list = composer.IsCandidateListOpen() ? composer.FocusedCandidates() : nullptr;
+    const std::size_t at = composer.FocusedSelection();
+    const auto form = [&](KanaForm kana) -> std::optional<KeyCommand> {
+        if (!composing) return std::nullopt;
+        auto command = Make(Action::Transliterate);
+        command.form = kana;
+        return command;
+    };
+    switch (operation) {
+    case Operation::Convert:
+        if (!composing) return std::nullopt;
+        return Make(Action::Convert);
+    case Operation::NextCandidate:
+    case Operation::PreviousCandidate:
+        if (!converted) return std::nullopt;
+        return Make(operation == Operation::NextCandidate ? Action::NextCandidate : Action::PreviousCandidate);
+    case Operation::NextPage:
+    case Operation::PreviousPage: {
+        // A page at a time: the first page, then the pages of columns after
+        // it. Past the last page, round to the first, and back from the
+        // first to the last, as Space goes round: the text stays.
+        if (!list) return std::nullopt;
+        const std::size_t size = list->size();
+        const auto page = ListPageOf(at, size, options.pageSize);
+        if (page.pages <= 1) return Make(Action::Nothing);
+        if (operation == Operation::NextPage) {
+            const std::size_t next = page.start + page.count;
+            return WithDelta(Action::NextCandidate, static_cast<int>(next >= size ? size - at : next - at));
+        }
+        const auto before = ListPageOf(page.start == 0 ? size - 1 : page.start - 1, size, options.pageSize);
+        return WithDelta(Action::PreviousCandidate,
+                         static_cast<int>(page.start == 0 ? at + size - before.start : at - before.start));
+    }
+    case Operation::FirstCandidate:
+        if (!list || list->empty()) return std::nullopt;
+        return at == 0 ? Make(Action::Nothing) : WithDelta(Action::PreviousCandidate, static_cast<int>(at));
+    case Operation::LastCandidate: {
+        if (!list || list->empty()) return std::nullopt;
+        const std::size_t last = list->size() - 1;
+        return at >= last ? Make(Action::Nothing) : WithDelta(Action::NextCandidate, static_cast<int>(last - at));
+    }
+    case Operation::NextColumn:
+    case Operation::PreviousColumn: {
+        // Into the columns after the first page, and back to its top.
+        if (!converted) return std::nullopt;
+        const bool next = operation == Operation::NextColumn;
+        if (list && list->size() > pageSize) {
+            if (next && at < pageSize) return WithDelta(Action::NextCandidate, static_cast<int>(pageSize - at));
+            if (!next && at >= pageSize) return WithDelta(Action::PreviousCandidate, static_cast<int>(at));
+        }
+        return Make(next ? Action::NextCandidate : Action::PreviousCandidate);
+    }
+    case Operation::FocusLeft:
+    case Operation::FocusRight:
+    case Operation::FocusFirst:
+    case Operation::FocusLast: {
+        if (!converted) return std::nullopt;
+        constexpr int kFar = 100000;
+        const int delta = operation == Operation::FocusLeft    ? -1
+                          : operation == Operation::FocusRight ? 1
+                          : operation == Operation::FocusFirst ? -kFar
+                                                               : kFar;
+        return WithDelta(Action::MoveFocus, delta);
+    }
+    case Operation::Shrink:
+    case Operation::Grow:
+        if (!converted) return std::nullopt;
+        return WithDelta(Action::Resize, operation == Operation::Shrink ? -1 : 1);
+    case Operation::CaretLeft:
+    case Operation::CaretRight:
+    case Operation::CaretStart:
+    case Operation::CaretEnd: {
+        if (!composing) return std::nullopt;
+        constexpr int kFar = 100000;
+        const int delta = operation == Operation::CaretLeft    ? -1
+                          : operation == Operation::CaretRight ? 1
+                          : operation == Operation::CaretStart ? -kFar
+                                                               : kFar;
+        return WithDelta(Action::MoveCaret, delta);
+    }
+    case Operation::DeleteForward:
+        if (!composing) return std::nullopt;
+        return Make(Action::Delete);
+    case Operation::Backspace:
+        if (!composing) return std::nullopt;
+        return Make(Action::Backspace);
+    case Operation::Cancel:
+        if (!composing) return std::nullopt;
+        return Make(Action::Cancel);
+    case Operation::Commit:
+        if (!composing) return std::nullopt;
+        return Make(Action::Commit);
+    case Operation::CommitToFocus:
+        if (!composing) return std::nullopt;
+        // Commits it all unless chosen in Settings.
+        return Make(options.shiftEnterToFocus && composer.CanCommitToFocus() ? Action::CommitToFocus : Action::Commit);
+    case Operation::ShowCandidates:
+        if (!composer.IsTyping() && !converted) return std::nullopt;
+        return Make(Action::ShowCandidates);
+    case Operation::NextPrediction:
+    case Operation::PreviousPrediction:
+        if (!composer.IsTyping() || composer.Predictions().empty()) return std::nullopt;
+        return Make(operation == Operation::NextPrediction ? Action::NextPrediction : Action::PreviousPrediction);
+    case Operation::ClearPrediction:
+        if (!composer.IsTyping() || !composer.ChosenPrediction()) return std::nullopt;
+        return Make(Action::ClearPrediction);
+    case Operation::CycleKana:
+        if (!composing) return std::nullopt;
+        return Make(Action::CycleKana);
+    case Operation::ToHiragana:
+        return form(KanaForm::Hiragana);
+    case Operation::ToKatakana:
+        return form(KanaForm::Katakana);
+    case Operation::ToHalfKatakana:
+        return form(KanaForm::HalfWidthKatakana);
+    case Operation::ToWideAlphanumeric:
+        return form(KanaForm::FullWidthAlphanumeric);
+    case Operation::ToHalfAlphanumeric:
+        return form(KanaForm::HalfWidthAlphanumeric);
+    case Operation::UndoCommit:
+        if (composing || !composer.LastCommit()) return std::nullopt;
+        return Make(Action::UndoCommit);
+    case Operation::Forget:
+        if (!composing || (!composer.CanForgetChosen() && !composer.CanHideChosen())) return std::nullopt;
+        return Make(Action::ForgetChosen);
+    case Operation::Reconvert:
+        // The caller finds the text (JapaneseComposer::Reconvert).
+        if (composing) return std::nullopt;
+        return Make(Action::Reconvert);
+    case Operation::InsertSpace:
+    case Operation::InsertOtherSpace: {
+        if (composing) return std::nullopt;
+        const bool fullWidth = options.fullWidthSpace == (operation == Operation::InsertSpace);
+        // A half-width space is the application's own.
+        if (!fullWidth) return std::nullopt;
+        auto command = Make(Action::InsertOutside);
+        command.character = L'\x3000';
+        return command;
+    }
+    case Operation::Nothing:
+        return Make(Action::Nothing);
+    default:
+        // The mode's: the text service's.
+        return std::nullopt;
+    }
+}
+
 }  // namespace
 
 std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const KeyPress& key,
                                        const KeyOptions& options) {
+    const auto& keymap = options.keymap ? *options.keymap : keys::DefaultKeymap();
+    const States states = StatesNow(composer);
+    for (std::size_t i = 0; i < states.count; ++i) {
+        const auto* row = keymap.Find(states.list[i], key.chord);
+        if (!row) continue;
+        // A mode key is the text service's.
+        if (keys::IsModeOperation(row->operation)) return std::nullopt;
+        if (auto command = Carry(row->operation, composer, options)) return command;
+    }
     const bool composing = composer.IsComposing();
-    if (!composing && key.key == Key::Backspace && key.control && !key.shift && composer.LastCommit()) {
-        return Make(Action::UndoCommit);
-    }
-    if (composing && key.key == Key::Delete && key.control && !key.shift &&
-        (composer.CanForgetChosen() || composer.CanHideChosen())) {
-        return Make(Action::ForgetChosen);
-    }
-    if (key.command) {
-        // Shortcuts act on the committed text.
+    // Shortcuts act on the committed text.
+    if (key.chord.IsShortcut()) {
         if (!composing) return std::nullopt;
-        auto command = Make(Action::Commit);
-        command.letKeyThrough = true;
-        return command;
+        return PassingOn();
     }
-    // Predictions while typing (also while the live conversion is shown).
-    if (composer.IsTyping() && !composer.Predictions().empty()) {
-        const bool chosen = composer.ChosenPrediction().has_value();
-        switch (key.key) {
-        case Key::Tab:
-            return Make(key.shift ? Action::PreviousPrediction : Action::NextPrediction);
-        case Key::Down:
-            return Make(Action::NextPrediction);
-        case Key::Up:
-            if (chosen) return Make(Action::PreviousPrediction);
-            break;
-        case Key::Escape:
-            if (chosen) return Make(Action::ClearPrediction);
-            break;
-        default:
-            break;
-        }
-    }
-    // Live: the arrows edit the typed text, as before conversion.
-    if (composer.IsLivePreview() && !key.shift) {
-        switch (key.key) {
-        case Key::Left:
-            return WithDelta(Action::MoveCaret, -1);
-        case Key::Right:
-            return WithDelta(Action::MoveCaret, 1);
-        case Key::Home:
-            return WithDelta(Action::MoveCaret, -100000);
-        case Key::End:
-            return WithDelta(Action::MoveCaret, 100000);
-        case Key::Delete:
-            return Make(Action::Delete);
-        default:
-            break;
-        }
-    }
-    if (composer.IsConverted()) {
-        switch (key.key) {
-        case Key::Space:
-            return Make(key.shift ? Action::PreviousCandidate : Action::Convert);
-        case Key::Down:
-            return Make(Action::NextCandidate);
-        case Key::Up:
-            return Make(Action::PreviousCandidate);
-        case Key::PageDown:
-        case Key::PageUp: {
-            // With the list open, a page at a time: the first page, then
-            // the pages of columns after it.
-            if (!composer.IsCandidateListOpen() || !composer.FocusedCandidates()) break;
-            const std::size_t size = composer.FocusedCandidates()->size();
-            const std::size_t at = composer.FocusedSelection();
-            const auto page = ListPageOf(at, size, options.pageSize);
-            // Past the last page, round to the first, and back from the
-            // first to the last, as Space goes round: the text stays.
-            if (key.key == Key::PageDown) {
-                const std::size_t next = page.start + page.count;
-                if (page.pages <= 1) return Make(Action::Nothing);
-                return WithDelta(Action::NextCandidate, static_cast<int>(next >= size ? size - at : next - at));
-            }
-            if (page.pages <= 1) return Make(Action::Nothing);
-            const auto before = ListPageOf(page.start == 0 ? size - 1 : page.start - 1, size, options.pageSize);
-            return WithDelta(Action::PreviousCandidate,
-                             static_cast<int>(page.start == 0 ? at + size - before.start : at - before.start));
-        }
-        case Key::Home:
-        case Key::End: {
-            // The list open: its first or last candidate. Otherwise the
-            // first or last phrase, as in Microsoft IME; the text stays.
-            const auto* candidates = composer.IsCandidateListOpen() ? composer.FocusedCandidates() : nullptr;
-            if (candidates && !candidates->empty()) {
-                const std::size_t at = composer.FocusedSelection();
-                if (key.key == Key::Home) {
-                    return at == 0 ? Make(Action::Nothing) : WithDelta(Action::PreviousCandidate, static_cast<int>(at));
-                }
-                const std::size_t last = candidates->size() - 1;
-                return at >= last ? Make(Action::Nothing) : WithDelta(Action::NextCandidate, static_cast<int>(last - at));
-            }
-            if (key.shift) break;
-            return WithDelta(Action::MoveFocus, key.key == Key::Home ? -100000 : 100000);
-        }
-        case Key::Left:
-        case Key::Right:
-            // The phrase beside, with the list open too (Shift resizes it);
-            // the list's columns are Tab's and PageDown's.
-            return WithDelta(key.shift ? Action::Resize : Action::MoveFocus, key.key == Key::Left ? -1 : 1);
-        default:
-            break;
-        }
-        // With the list open, 1-9 choose from the first page, the one
-        // numbered.
-        if (key.digit >= 1 && key.digit <= 9 && composer.IsCandidateListOpen() && !key.shift) {
-            // In the columns, unnumbered, a digit stays with the list.
-            if (composer.FocusedSelection() >= std::max<std::size_t>(options.pageSize, 1)) return Make(Action::Nothing);
-            const auto* candidates = composer.FocusedCandidates();
-            const std::size_t index = static_cast<std::size_t>(key.digit - 1);
-            if (candidates && index < candidates->size()) {
-                auto command = Make(Action::SelectCandidate);
-                command.index = index;
-                return command;
-            }
-        }
-    }
-    if (composing && !composer.IsConverted()) {
-        // Before conversion the arrows edit the typed text, as in Microsoft IME.
-        switch (key.key) {
-        case Key::Left:
-            return WithDelta(Action::MoveCaret, -1);
-        case Key::Right:
-            return WithDelta(Action::MoveCaret, 1);
-        case Key::Home:
-            return WithDelta(Action::MoveCaret, -100000);
-        case Key::End:
-            return WithDelta(Action::MoveCaret, 100000);
-        case Key::Delete:
-            return Make(Action::Delete);
-        default:
-            break;
-        }
-    }
-    switch (key.key) {
-    case Key::Space:
-    case Key::Convert:
-        if (composing) return Make(Action::Convert);
-        // The caller finds the text (JapaneseComposer::Reconvert).
-        if (key.key == Key::Convert) return Make(Action::Reconvert);
-        if (key.key == Key::Space) {
-            const bool fullWidth = options.fullWidthSpace != key.shift;
-            // A half-width space is the application's own.
-            if (!fullWidth) return std::nullopt;
-            auto command = Make(Action::InsertOutside);
-            command.character = L'\x3000';
+    // With the list open, 1-9 choose from the first page, the one numbered.
+    if (key.digit >= 1 && key.digit <= 9 && composer.IsCandidateListOpen() && !key.Shift()) {
+        // In the columns, unnumbered, a digit stays with the list.
+        if (composer.FocusedSelection() >= std::max<std::size_t>(options.pageSize, 1)) return Make(Action::Nothing);
+        const auto* candidates = composer.FocusedCandidates();
+        const std::size_t index = static_cast<std::size_t>(key.digit - 1);
+        if (candidates && index < candidates->size()) {
+            auto command = Make(Action::SelectCandidate);
+            command.index = index;
             return command;
         }
-        return std::nullopt;
-    case Key::NonConvert:
-        if (!composing) return std::nullopt;
-        return Make(Action::CycleKana);
-    case Key::Enter:
-        if (!composing) return std::nullopt;
-        if (key.shift && options.shiftEnterToFocus && composer.CanCommitToFocus()) return Make(Action::CommitToFocus);
-        return Make(Action::Commit);
-    case Key::Backspace:
-        if (!composing) return std::nullopt;
-        return Make(Action::Backspace);
-    case Key::Escape:
-        if (!composing) return std::nullopt;
-        return Make(Action::Cancel);
-    case Key::F6:
-    case Key::F7:
-    case Key::F8:
-    case Key::F9:
-    case Key::F10: {
-        if (!composing) return std::nullopt;
-        constexpr KanaForm forms[] = {KanaForm::Hiragana, KanaForm::Katakana, KanaForm::HalfWidthKatakana,
-                                      KanaForm::FullWidthAlphanumeric, KanaForm::HalfWidthAlphanumeric};
-        auto command = Make(Action::Transliterate);
-        command.form = forms[static_cast<int>(key.key) - static_cast<int>(Key::F6)];
-        return command;
     }
-    default:
-        break;
-    }
-    // Tab while typing shows the candidates rather than ending the text with
-    // a tab (the predictions come first, above, when there are some); once
-    // converted it steps through them.
-    if (key.key == Key::Tab && (composer.IsTyping() || composer.IsConverted())) {
-        if (composer.IsConverted() && !composer.IsLivePreview()) {
-            // With the list open: Tab goes into the columns after the first
-            // page, Shift+Tab back to its top.
-            const auto* candidates = composer.IsCandidateListOpen() ? composer.FocusedCandidates() : nullptr;
-            const std::size_t pageSize = std::max<std::size_t>(options.pageSize, 1);
-            if (candidates && candidates->size() > pageSize) {
-                const std::size_t at = composer.FocusedSelection();
-                if (!key.shift && at < pageSize) return WithDelta(Action::NextCandidate, static_cast<int>(pageSize - at));
-                if (key.shift && at >= pageSize) return WithDelta(Action::PreviousCandidate, static_cast<int>(at));
-            }
-            return Make(key.shift ? Action::PreviousCandidate : Action::NextCandidate);
-        }
-        return Make(Action::ShowCandidates);
-    }
-    if (IsCaretKey(key.key)) {
+    if (IsCaretKey(key.chord.key)) {
         if (!composing) return std::nullopt;
-        auto command = Make(Action::Commit);
-        command.letKeyThrough = true;
-        return command;
+        return PassingOn();
     }
-    if (key.key == Key::Character && key.character > 0x20 && key.character != 0x7F) {
+    if (key.character > 0x20 && key.character != 0x7F) {
         auto command = Make(Action::Insert);
         command.character = key.character;
         return command;

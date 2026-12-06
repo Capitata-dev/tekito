@@ -264,7 +264,7 @@ int main(int argc, char** argv) {
 // conversion converts again). "learned" prints, after each line, what
 // learning took from it (reading = text).
     if (std::find_if(argv + 3, argv + argc, [](const char* a) { return std::string(a) == "keys"; }) != argv + argc) {
-        using Key = tekito::japanese::KeyPress::Key;
+        using Key = tekito::keys::Key;
         const auto options = tekito::userdata::JapaneseKeyOptions(settings, mix);
         const bool showPhrases = std::find_if(argv + 3, argv + argc, [](const char* a) { return std::string(a) == "phrases"; }) != argv + argc;
         const bool showLearned = std::find_if(argv + 3, argv + argc, [](const char* a) { return std::string(a) == "learned"; }) != argv + argc;
@@ -302,9 +302,9 @@ int main(int argc, char** argv) {
                     // {s-...}: the same key with Shift.
                     const std::wstring plain = name.starts_with(L"{s-") ? L"{" + name.substr(3) : name;
                     for (const auto& [text, key] : named) {
-                        if (plain == text) press.key = key;
+                        if (plain == text) press.chord.key = key;
                     }
-                    if (plain != name && name != L"{s-enter}") press.shift = true;
+                    if (plain != name && name != L"{s-enter}") press.chord.modifiers |= tekito::keys::kShift;
                     if (name == L"{pause}") {
                         (void)composer.RefineLive();
                         std::wstring shown;
@@ -314,24 +314,21 @@ int main(int argc, char** argv) {
                         continue;
                     }
                     if (name == L"{s-enter}") {
-                        press.key = Key::Enter;
-                        press.shift = true;
+                        press.chord = {Key::Enter, tekito::keys::kShift};
                     }
                 } else if (keys[i] == L' ') {
-                    press.key = Key::Space;
+                    press.chord.key = Key::Space;
                 } else {
-                    press.key = Key::Character;
-                    press.character = keys[i];
-                    press.shift = keys[i] >= L'A' && keys[i] <= L'Z';
-                    if (keys[i] >= L'1' && keys[i] <= L'9') press.digit = keys[i] - L'0';
+                    press = tekito::japanese::KeyPress::Typing(
+                        keys[i], keys[i] >= L'A' && keys[i] <= L'Z' ? tekito::keys::kShift : 0);
                 }
                 const auto command = tekito::japanese::TranslateKey(composer, press, options);
                 if (!command) {
                     // The application's: a plain text box.
-                    if (press.key == Key::Character) document += press.character;
-                    if (press.key == Key::Space) document += L' ';
-                    if (press.key == Key::Enter) document += L'\n';
-                    if (press.key == Key::Backspace && !document.empty()) document.pop_back();
+                    if (press.character) document += press.character;
+                    if (press.chord.key == Key::Space) document += L' ';
+                    if (press.chord.key == Key::Enter) document += L'\n';
+                    if (press.chord.key == Key::Backspace && !document.empty()) document.pop_back();
                 } else {
                     const auto outcome = tekito::japanese::ApplyKey(composer, *command);
                     if (outcome.uncommitted && document.ends_with(*outcome.uncommitted)) {

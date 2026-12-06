@@ -89,7 +89,7 @@ enum class KeyState : std::uint8_t {
     Composition,        // typed, not converted
     Suggestion,         // typed, with predictions shown
     Prediction,         // a prediction chosen
-    LiveConversion,     // typed, shown converted as typed (without Shift)
+    LiveConversion,     // typed, shown converted as typed
     Conversion,         // converted
     CandidateList,      // converted, with the list open
     // English Auto (and Direct, for the mode keys).

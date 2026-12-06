@@ -131,8 +131,9 @@ function Assert-ModuleBoundaries {
     }
     $moduleOfDir = @{}
     # A directory may hold more than one library (UserData's SQLite).
-    foreach ($name in $dirOf.Keys) { $moduleOfDir[$dirOf[$name]] = @($moduleOfDir[$dirOf[$name]] | Where-Object { $_ }) + $name }
-    $broken = foreach ($dir in $moduleOfDir.Keys) {
+    # (PSBase.Keys: a directory named Keys would hide the property.)
+    foreach ($name in $dirOf.PSBase.Keys) { $moduleOfDir[$dirOf[$name]] = @($moduleOfDir[$dirOf[$name]] | Where-Object { $_ }) + $name }
+    $broken = foreach ($dir in $moduleOfDir.PSBase.Keys) {
         # This module and every module under it.
         $seen = [Collections.Generic.HashSet[string]]::new()
         $todo = [Collections.Generic.Stack[string]]::new()

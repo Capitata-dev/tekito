@@ -6,6 +6,10 @@
 
 namespace tekito::tsf {
 
+// The key `virtualKey` is, by name (the keys that type a character by where
+// they are on a US keyboard), and the modifiers held now.
+[[nodiscard]] keys::KeyChord KeyChordFor(WPARAM virtualKey);
+
 // A virtual key and the keyboard state now, as the Japanese composer's key
 // handling reads it (japanese::TranslateKey). Shared by the text service
 // and the testbed. `ignoreCapsLock` types letters as if Caps Lock were off.

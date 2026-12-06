@@ -13,5 +13,5 @@ tekito_module(tekito_japanese_composition
         JapaneseComposer.cpp
         JapaneseData.cpp
         JapaneseKeys.cpp
-    DEPENDS tekito_attribution tekito_ai_judge tekito_japanese_learning
+    DEPENDS tekito_attribution tekito_ai_judge tekito_japanese_learning tekito_keys
 )

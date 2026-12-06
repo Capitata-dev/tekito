@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Japanese/Composition/JapaneseComposer.h"
+#include "Keys/Keymap.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,43 +18,29 @@ namespace tekito::japanese {
 
 // A key pressed in Japanese mode.
 struct KeyPress {
-    enum class Key : std::uint8_t {
-        Other,      // anything not below: the application's
-        Character,  // a key that types `character`
-        Space,
-        Convert,     // Henkan
-        NonConvert,  // Muhenkan
-        Enter,
-        Backspace,
-        Escape,
-        Tab,
-        Left,
-        Right,
-        Up,
-        Down,
-        Home,
-        End,
-        PageUp,
-        PageDown,
-        Delete,
-        Insert,
-        F6,
-        F7,
-        F8,
-        F9,
-        F10,
-    };
-    Key key{Key::Other};
-    // Character: what the key types.
+    // The key and the modifiers held (keys::Key::None for a key the table
+    // has no name for, such as one on the number pad).
+    keys::KeyChord chord;
+    // What the key types; 0 for none (a named key, or a shortcut).
     wchar_t character{0};
     // 1-9 for those digit keys (the top row or the number pad), else 0:
     // with the candidate list open they choose from it.
     int digit{0};
-    bool shift{false};
-    // Ctrl, Alt or Windows held: a shortcut for the application.
-    bool command{false};
-    // Ctrl held (without Alt).
-    bool control{false};
+
+    [[nodiscard]] bool Shift() const noexcept { return chord.Has(keys::kShift); }
+
+    [[nodiscard]] static KeyPress Of(keys::Key key, std::uint8_t modifiers = 0) noexcept {
+        KeyPress press;
+        press.chord = {key, modifiers};
+        return press;
+    }
+    // The key that types `character` on a US keyboard (its digit for 1-9).
+    [[nodiscard]] static KeyPress Typing(wchar_t character, std::uint8_t modifiers = 0) noexcept {
+        KeyPress press = Of(keys::KeyTyping(character), modifiers);
+        press.character = character;
+        if (character >= L'1' && character <= L'9') press.digit = character - L'0';
+        return press;
+    }
 };
 
 // What a key does to the composition.
@@ -103,9 +90,14 @@ struct KeyOptions {
     std::size_t pageSize{9};
     // Shift+Enter commits up to the focused phrase (CommitToFocus).
     bool shiftEnterToFocus{false};
+    // Which key does what; TEKITO's own for a Japanese keyboard when none.
+    const keys::Keymap* keymap{nullptr};
 };
 
-// What `key` does now; nothing when it is the application's.
+// What `key` does now; nothing when it is the application's (or changes
+// the mode: the text service's). The keymap's row for it in the states
+// that hold now decides; a key without one types its character, and a
+// shortcut or a key that moves the caret ends the composition.
 [[nodiscard]] std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const KeyPress& key,
                                                      const KeyOptions& options);
 

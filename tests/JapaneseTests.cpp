@@ -654,16 +654,14 @@ void TestWidthMarks() {
 void TestMarksDoNotCommit(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
     const tekito::japanese::KeyOptions options;
     std::wstring committed;
     for (const wchar_t key : std::wstring_view(L"watashinonamaehanakanodesu.")) {
-        KeyPress p;
-        p.key = Key::Character;
-        p.character = key;
+        const KeyPress p = KeyPress::Typing(key);
         const auto command = tekito::japanese::TranslateKey(composer, p, options);
         if (!command) continue;
         const auto outcome = tekito::japanese::ApplyKey(composer, *command);
@@ -686,7 +684,7 @@ void TestMarksDoNotCommit(const RomajiTable& table, const MiniPack& pack) {
 void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyPress;
     using tekito::japanese::ListPageOf;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const auto first = ListPageOf(3, 50, 12);
     Require(first.start == 0 && first.count == 12 && !first.columns, "the first page: twelve in one column");
     const auto second = ListPageOf(12, 50, 12);
@@ -700,10 +698,7 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     tekito::japanese::KeyOptions options;
     options.pageSize = 2;
     const auto press = [](Key key, bool shift = false) {
-        KeyPress p;
-        p.key = key;
-        p.shift = shift;
-        return p;
+        return KeyPress::Of(key, shift ? tekito::keys::kShift : 0);
     };
     const auto hit = [&](const KeyPress& key) {
         const auto command = tekito::japanese::TranslateKey(composer, key, options);
@@ -712,9 +707,7 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
         return true;
     };
     for (const wchar_t key : std::wstring_view(L"nakano")) {
-        KeyPress p;
-        p.key = Key::Character;
-        p.character = key;
+        const KeyPress p = KeyPress::Typing(key);
         hit(p);
     }
     hit(press(Key::Space));
@@ -738,10 +731,7 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
                 actionOf(press(Key::Right, true)) == Action::Resize,
             "with the list open, Left and Right move between the phrases and Shift resizes");
     Require(hit(press(Key::Up)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "Up back to the top");
-    KeyPress digit;
-    digit.key = Key::Character;
-    digit.character = L'2';
-    digit.digit = 2;
+    const KeyPress digit = KeyPress::Typing(L'2');
     Require(hit(press(Key::Tab)) && composer.FocusedSelection() == 2, "Tab again");
     Require(hit(press(Key::Tab, true)) && composer.FocusedSelection() == 0, "Shift+Tab back to the top");
     Require(hit(press(Key::PageDown)) && composer.FocusedSelection() == 2, "PageDown: the columns");
@@ -771,23 +761,16 @@ void TestKeys(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
     using Action = KeyCommand::Action;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
     const tekito::japanese::KeyOptions options;
     const auto press = [](Key key, bool shift = false) {
-        KeyPress p;
-        p.key = key;
-        p.shift = shift;
-        return p;
+        return KeyPress::Of(key, shift ? tekito::keys::kShift : 0);
     };
     const auto type = [](wchar_t character) {
-        KeyPress p;
-        p.key = Key::Character;
-        p.character = character;
-        if (character >= L'1' && character <= L'9') p.digit = character - L'0';
-        return p;
+        return KeyPress::Typing(character);
     };
     // Carries out what `key` does; whether it did anything.
     const auto hit = [&](const KeyPress& key, tekito::japanese::KeyOutcome* outcome = nullptr) {
@@ -821,7 +804,7 @@ void TestKeys(const RomajiTable& table, const MiniPack& pack) {
     RequireText(composer.Preedit(), L"わたしのなまえはなかのです", "letters become kana");
     Require(action(press(Key::Left)) == Action::MoveCaret, "Left moves the caret before conversion");
     KeyPress shortcut = type(L'c');
-    shortcut.command = true;
+    shortcut.chord.modifiers |= tekito::keys::kCtrl;
     const auto commitAndPass = tekito::japanese::TranslateKey(composer, shortcut, options);
     Require(commitAndPass && commitAndPass->action == Action::Commit && commitAndPass->letKeyThrough,
             "a shortcut commits the text and goes on to the application");
@@ -867,6 +850,34 @@ void TestKeys(const RomajiTable& table, const MiniPack& pack) {
     outcome = tekito::japanese::ApplyKey(composer, click);
     Require(outcome.committed == predictions.rows.front().text && !composer.IsComposing(),
             "a click on a prediction commits it");
+
+    // The keys' table decides: Ctrl+U to Ctrl+T as F6 to F10 while typing,
+    // the application's otherwise; a changed table changes what they do.
+    const auto ctrl = [](wchar_t letter) { return KeyPress::Of(tekito::keys::KeyTyping(letter), tekito::keys::kCtrl); };
+    Require(!action(ctrl(L'i')), "Ctrl+I with nothing typed is the application's");
+    Type(composer, L"kana");
+    const auto katakana = tekito::japanese::TranslateKey(composer, ctrl(L'i'), options);
+    Require(katakana && katakana->action == Action::Transliterate &&
+                katakana->form == tekito::japanese::KanaForm::Katakana,
+            "Ctrl+I makes it katakana, as F7");
+    const auto changed = tekito::keys::WithChanges(tekito::keys::DefaultKeymap(),
+                                                   L"+ Composing Ctrl+J ToKatakana\n"
+                                                   L"- Composing Ctrl+I\n"
+                                                   L"+ Composition Enter Convert\n");
+    auto remapped = options;
+    remapped.keymap = &changed;
+    const auto with = [&](const KeyPress& key) {
+        const auto command = tekito::japanese::TranslateKey(composer, key, remapped);
+        return command ? std::optional<Action>(command->action) : std::nullopt;
+    };
+    Require(with(ctrl(L'j')) == Action::Transliterate, "a key given an operation does it");
+    const auto passed = tekito::japanese::TranslateKey(composer, ctrl(L'i'), remapped);
+    Require(passed && passed->action == Action::Commit && passed->letKeyThrough,
+            "a key taken out is a shortcut again: the text is committed");
+    Require(with(press(Key::Enter)) == Action::Convert, "a row in a particular state comes first");
+    hit(press(Key::Space));
+    Require(with(press(Key::Enter)) == Action::Commit, "and holds only in that state");
+    composer.Clear();
 }
 
 // Live conversion (Settings): the text is shown converted while typing.
@@ -874,16 +885,14 @@ void TestLiveConversion(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
     using Action = KeyCommand::Action;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
     composer.SetLiveConversion(true);
     const tekito::japanese::KeyOptions options;
     const auto press = [](Key key) {
-        KeyPress p;
-        p.key = key;
-        return p;
+        return KeyPress::Of(key);
     };
     const auto action = [&](const KeyPress& key) {
         const auto command = tekito::japanese::TranslateKey(composer, key, options);
@@ -938,9 +947,7 @@ void TestLiveConversion(const RomajiTable& table, const MiniPack& pack) {
     RequireText(composer.Preedit(), picked, "back to the picked one");
     Require(action(press(Key::Escape)) == Action::Cancel, "Esc while picking");
 
-    KeyPress letter;
-    letter.key = Key::Character;
-    letter.character = L'n';
+    const KeyPress letter = KeyPress::Typing(L'n');
     const auto typed = tekito::japanese::ApplyKey(composer, *tekito::japanese::TranslateKey(composer, letter, options));
     Require(!typed.committed, "typing after Space does not commit");
     Type(composer, L"o");
@@ -1195,15 +1202,12 @@ void TestCapitals(const RomajiTable& table, const MiniPack& pack) {
 void TestUndoCommit(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
     const tekito::japanese::KeyOptions options;
-    KeyPress undo;
-    undo.key = Key::Backspace;
-    undo.command = true;
-    undo.control = true;
+    const KeyPress undo = KeyPress::Of(Key::Backspace, tekito::keys::kCtrl);
 
     Require(!tekito::japanese::TranslateKey(composer, undo, options), "nothing to take back at first");
     Type(composer, L"watashinonamaehanakanodesu");
@@ -1247,8 +1251,7 @@ void TestReconvert(const RomajiTable& table, const MiniPack& pack) {
     composer.Clear();
     Require(composer.Reconvert(L"なかの") && composer.IsConverted(), "kana reconvert too");
     composer.Clear();
-    tekito::japanese::KeyPress henkan;
-    henkan.key = tekito::japanese::KeyPress::Key::Convert;
+    const auto henkan = tekito::japanese::KeyPress::Of(tekito::keys::Key::Henkan);
     const auto command = tekito::japanese::TranslateKey(composer, henkan, {});
     Require(command && command->action == tekito::japanese::KeyCommand::Action::Reconvert,
             "Henkan with nothing typed asks for reconversion");
@@ -2135,10 +2138,7 @@ void TestComposerLearning(const RomajiTable& table, const MiniPack& pack) {
     composer.Convert();
     composer.PreviousCandidate();
     Require(composer.CanForgetChosen(), "a learned candidate can be forgotten");
-    tekito::japanese::KeyPress forget;
-    forget.key = tekito::japanese::KeyPress::Key::Delete;
-    forget.command = true;
-    forget.control = true;
+    const auto forget = tekito::japanese::KeyPress::Of(tekito::keys::Key::Delete, tekito::keys::kCtrl);
     const auto command = tekito::japanese::TranslateKey(composer, forget, {});
     Require(command && command->action == tekito::japanese::KeyCommand::Action::ForgetChosen, "with Ctrl+Delete");
     (void)tekito::japanese::ApplyKey(composer, *command);
