@@ -17,6 +17,7 @@
 #include <fstream>
 #include "Japanese/Text/Notation.h"
 #include "Japanese/Text/Particles.h"
+#include "Japanese/Text/ReadingAlternations.h"
 #include "Japanese/Conversion/TopicVectors.h"
 
 #include <algorithm>
@@ -72,6 +73,9 @@ struct Node {
     // name the sentence check leaves.
     bool abbreviation{false};
     std::wstring text;
+    // A word of the dictionary read otherwise than typed (ReadingAlternations:
+    // とおり for とうり typed): that reading; empty when read as typed.
+    std::wstring read;
     // A word of the dictionary that is a number read in kana and its counter
     // (三時 for さんじ): the number, and how many characters write it.
     std::uint64_t numberValue{0};
@@ -175,7 +179,8 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
                      const JapaneseConverter::NumberWord* letters, const Compounds* compounds, std::int64_t compoundCost,
                      const Notation* notation = nullptr, int notationLevel = Notation::kDefault,
                      std::int64_t notationCost = 0, const UnusualReadings* unusual = nullptr,
-                     std::int64_t unusualCost = 0, std::int64_t archaicCost = 0) {
+                     std::int64_t unusualCost = 0, std::int64_t archaicCost = 0,
+                     const ReadingAlternationCosts* alternations = nullptr) {
     const std::size_t n = codes.size();
     Lattice lattice;
     if (compounds && compoundCost > 0) lattice.compoundCost = compoundCost;
@@ -249,85 +254,156 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
             }
         }
     }
+    // A word of the dictionary over the kana typed from `i`, `length` of
+    // them, read `part`: as typed (`alternation` < 0), or otherwise for
+    // `alternation` more.
+    const auto addWord = [&](std::size_t i, std::size_t length, const DictionaryWord& word, std::wstring_view part,
+                             std::int64_t alternation) {
+        if (user && user->HasSuppressed()) {
+            const auto typed = reading.substr(i, length);
+            if (user->Suppresses(typed, dictionary.Surface(word, part))) return;
+        }
+        Node node;
+        node.begin = static_cast<std::uint32_t>(i);
+        node.end = static_cast<std::uint32_t>(i + length);
+        node.left = word.left;
+        node.right = word.right;
+        node.cost = word.cost + (word.spellingCorrection ? kSpellingCorrectionPenalty : 0) +
+                    std::max<std::int64_t>(alternation, 0);
+        if (alternation >= 0) node.read = std::wstring(part);
+        // A word read as its kanji are hardly read (餌 read え), or as
+        // only old Japanese read it (天 read あめ).
+        if (unusual && unusual->HasReading(part)) {
+            if (const auto kind = unusual->Find(part, dictionary.Surface(word, part))) {
+                node.cost += *kind == UnusualReadings::Kind::Archaic ? archaicCost : unusualCost;
+            }
+        }
+        node.known = true;
+        node.word = word;
+        // A number and its counter the dictionary writes in kanji
+        // (三時, not 一切 for いっさい): its number, for the number
+        // style.
+        // So too its number alone before the counter (三 then 時; に,
+        // a number the dictionary leaves in kana, then 歳).
+        bool commonerWord = false;
+        // Not for words read otherwise.
+        for (std::size_t c = 0; alternation < 0 && c < counted[i].size(); ++c) {
+            const auto& counter = counted[i][c];
+            const std::size_t numberLength = counter.length;
+            const std::uint64_t value = counter.value;
+            const auto surface = dictionary.Surface(word, part);
+            const auto kanji = SmallKanji(value);
+            if (kanji.empty()) continue;
+            const auto digits = std::to_wstring(value);
+            const std::size_t prefix = surface.starts_with(kanji) ? kanji.size() : surface.starts_with(digits) ? digits.size() : 0;
+            const auto* read = length > numberLength ? counter.CounterOf(length - numberLength) : nullptr;
+            if (read && prefix > 0 && counters->Counts(*read, std::wstring_view(surface).substr(prefix), word.left)) {
+                node.numberValue = value;
+                node.numberPrefix = prefix;
+            } else if (numberLength == length &&
+                       (surface == kanji || surface == std::to_wstring(value) ||
+                        (number && word.left == number->left && surface == part))) {
+                node.numberValue = value;
+                node.numberPrefix = surface.size();
+                // Only when they are all that is typed (にじ: 虹; にじに: 2時に).
+                commonerWord = commonerWord || (i == 0 && numberLength + counter.CounterLength() == n && countedCommonerWords[i][c]);
+            }
+        }
+        if (commonerWord) node.cost += kHomophoneCost;
+        if (lattice.compoundCost > 0 && !word.spellingCorrection) {
+            const auto surface = dictionary.Surface(word, part);
+            const auto kanji = [](wchar_t c) { return (c >= 0x4E00 && c <= 0x9FFF) || c == 0x3005; };
+            if (surface.size() == 1 && kanji(surface.front())) {
+                const auto counts = compounds->Find(surface, part);
+                node.compoundEnds = counts.ends;
+                node.compoundStarts = counts.starts;
+            } else if (surface.size() >= 2) {
+                node.kanjiLast = kanji(surface.back());
+                node.kanjiFirst = kanji(surface.front());
+            }
+        }
+        if (model) {
+            auto surface = dictionary.Surface(word, part);
+            node.logCount = model->LogCount(surface);
+            if (node.logCount) {
+                node.pairStart = LanguageModel::PairStart(surface);
+                node.surface = std::move(surface);
+            }
+        }
+        add(std::move(node));
+    };
+    // Words read with one or two kana typed as said or as often spelled
+    // (とうり: 通り, こんいちわ: こんにちわ), each costing more; the particles
+    // は and へ typed わ and え, alone.
+    std::vector<std::vector<ReadingAlternation>> alternationsAt(alternations ? n : 0);
+    for (std::size_t p = 0; p < alternationsAt.size(); ++p) ReadingAlternationsAt(reading, p, alternationsAt[p]);
+    const auto alternationCode = [&](wchar_t with) {
+        const auto code = dictionary.Encode(std::wstring_view(&with, 1));
+        return code.size() == 1 ? std::optional<std::uint8_t>(code[0]) : std::nullopt;
+    };
+    const auto addAlternated = [&](std::size_t i) {
+        // Within the longest a word read so may be.
+        constexpr std::size_t kWordKana = 12;
+        const std::size_t last = std::min(n, i + kWordKana);
+        struct Variant {
+            ReadingCodes codes;
+            std::wstring reading;
+            std::size_t after{0};
+            std::int64_t cost{0};
+            int changed{0};
+        };
+        std::vector<Variant> variants;
+        variants.push_back({ReadingCodes(ReadingCodesView(codes).substr(i, last - i)), std::wstring(reading.substr(i, last - i))});
+        for (std::size_t p = i + 1; p < last; ++p) {
+            const std::size_t count = variants.size();
+            for (std::size_t v = 0; v < count; ++v) {
+                if (variants[v].changed >= 2) continue;
+                for (const auto& alternation : alternationsAt[p]) {
+                    if (alternation.kind == ReadingAlternationKind::Particle) continue;
+                    const auto code = alternationCode(alternation.with);
+                    if (!code) continue;
+                    Variant changed = variants[v];
+                    changed.codes[p - i] = *code;
+                    changed.reading[p - i] = alternation.with;
+                    changed.after = p - i + 1;
+                    changed.cost += alternations->Cost(alternation.kind);
+                    ++changed.changed;
+                    variants.push_back(std::move(changed));
+                }
+            }
+        }
+        for (std::size_t v = 1; v < variants.size(); ++v) {
+            const auto& variant = variants[v];
+            dictionary.CommonPrefixSearch(variant.codes, [&](std::size_t length, std::uint32_t record) {
+                if (length < variant.after || crosses(i, i + length)) return;
+                const auto part = std::wstring_view(variant.reading).substr(0, length);
+                dictionary.ForEachWord(record, [&](const DictionaryWord& word) {
+                    addWord(i, length, word, part, variant.cost);
+                });
+            });
+        }
+        for (const auto& alternation : alternationsAt[i]) {
+            if (alternation.kind != ReadingAlternationKind::Particle) continue;
+            const auto code = alternationCode(alternation.with);
+            if (!code) continue;
+            const ReadingCodes one(1, *code);
+            const std::wstring part(1, alternation.with);
+            if (const auto record = dictionary.Find(one)) {
+                dictionary.ForEachWord(*record, [&](const DictionaryWord& word) {
+                    if (dictionary.Surface(word, part) == part) addWord(i, 1, word, part, alternations->Cost(alternation.kind));
+                });
+            }
+        }
+    };
     for (std::size_t i = 0; i < n; ++i) {
         dictionary.CommonPrefixSearch(ReadingCodesView(codes).substr(i),
                                       [&](std::size_t length, std::uint32_t record) {
             if (crosses(i, i + length)) return;
             dictionary.ForEachWord(record, [&](const DictionaryWord& word) {
-                if (user && user->HasSuppressed()) {
-                    const auto part = reading.substr(i, length);
-                    if (user->Suppresses(part, dictionary.Surface(word, part))) return;
-                }
-                Node node;
-                node.begin = static_cast<std::uint32_t>(i);
-                node.end = static_cast<std::uint32_t>(i + length);
-                node.left = word.left;
-                node.right = word.right;
-                node.cost = word.cost + (word.spellingCorrection ? kSpellingCorrectionPenalty : 0);
-                // A word read as its kanji are hardly read (餌 read え), or as
-                // only old Japanese read it (天 read あめ).
-                if (unusual && unusual->HasReading(reading.substr(i, length))) {
-                    const auto part = reading.substr(i, length);
-                    if (const auto kind = unusual->Find(part, dictionary.Surface(word, part))) {
-                        node.cost += *kind == UnusualReadings::Kind::Archaic ? archaicCost : unusualCost;
-                    }
-                }
-                node.known = true;
-                node.word = word;
-                // A number and its counter the dictionary writes in kanji
-                // (三時, not 一切 for いっさい): its number, for the number
-                // style.
-                // So too its number alone before the counter (三 then 時; に,
-                // a number the dictionary leaves in kana, then 歳).
-                bool commonerWord = false;
-                for (std::size_t c = 0; c < counted[i].size(); ++c) {
-                    const auto& counter = counted[i][c];
-                    const std::size_t numberLength = counter.length;
-                    const std::uint64_t value = counter.value;
-                    const auto part = reading.substr(i, length);
-                    const auto surface = dictionary.Surface(word, part);
-                    const auto kanji = SmallKanji(value);
-                    if (kanji.empty()) continue;
-                    const auto digits = std::to_wstring(value);
-                    const std::size_t prefix = surface.starts_with(kanji) ? kanji.size() : surface.starts_with(digits) ? digits.size() : 0;
-                    const auto* read = length > numberLength ? counter.CounterOf(length - numberLength) : nullptr;
-                    if (read && prefix > 0 && counters->Counts(*read, std::wstring_view(surface).substr(prefix), word.left)) {
-                        node.numberValue = value;
-                        node.numberPrefix = prefix;
-                    } else if (numberLength == length &&
-                               (surface == kanji || surface == std::to_wstring(value) ||
-                                (number && word.left == number->left && surface == part))) {
-                        node.numberValue = value;
-                        node.numberPrefix = surface.size();
-                        // Only when they are all that is typed (にじ: 虹; にじに: 2時に).
-                        commonerWord = commonerWord || (i == 0 && numberLength + counter.CounterLength() == n && countedCommonerWords[i][c]);
-                    }
-                }
-                if (commonerWord) node.cost += kHomophoneCost;
-                if (lattice.compoundCost > 0 && !word.spellingCorrection) {
-                    const auto part = reading.substr(i, length);
-                    const auto surface = dictionary.Surface(word, part);
-                    const auto kanji = [](wchar_t c) { return (c >= 0x4E00 && c <= 0x9FFF) || c == 0x3005; };
-                    if (surface.size() == 1 && kanji(surface.front())) {
-                        const auto counts = compounds->Find(surface, part);
-                        node.compoundEnds = counts.ends;
-                        node.compoundStarts = counts.starts;
-                    } else if (surface.size() >= 2) {
-                        node.kanjiLast = kanji(surface.back());
-                        node.kanjiFirst = kanji(surface.front());
-                    }
-                }
-                if (model) {
-                    auto surface = dictionary.Surface(word, reading.substr(i, length));
-                    node.logCount = model->LogCount(surface);
-                    if (node.logCount) {
-                        node.pairStart = LanguageModel::PairStart(surface);
-                        node.surface = std::move(surface);
-                    }
-                }
-                add(std::move(node));
+                addWord(i, length, word, reading.substr(i, length), -1);
             });
         });
+        if (alternations) addAlternated(i);
         if (user) {
             user->ForEachPrefixOf(reading.substr(i), [&](std::size_t length, const JapaneseUserDictionary::Entry& entry) {
                 if (crosses(i, i + length)) return;
@@ -580,7 +656,8 @@ void PenalizeJoinedStart(Lattice& lattice, std::uint16_t context, const Connecti
         const bool alsoOther = std::any_of(lattice.beginningAt[0].begin(), lattice.beginningAt[0].end(), [&](int other) {
             const auto& o = lattice.nodes[static_cast<std::size_t>(other)];
             return other != k && o.end == node.end && !o.user && !dependent(o) && o.word.surface == node.word.surface &&
-                   o.word.surfaceOffset == node.word.surfaceOffset && o.word.added == node.word.added;
+                   o.word.surfaceOffset == node.word.surfaceOffset && o.word.added == node.word.added &&
+                   o.read == node.read;
         });
         if (!alsoOther) node.cost += dependentPenalty;
     }
@@ -659,7 +736,7 @@ struct PathEntry {
 
 // What `node` writes its part of `reading` as.
 std::wstring NodeText(const JapaneseDictionary& dictionary, const Node& node, std::wstring_view reading) {
-    const auto part = reading.substr(node.begin, node.end - node.begin);
+    const auto part = node.read.empty() ? reading.substr(node.begin, node.end - node.begin) : std::wstring_view(node.read);
     if (node.numberPrefix > 0) {
         // In digits, for the number style (三時: 3時).
         return std::to_wstring(node.numberValue) + dictionary.Surface(node.word, part).substr(node.numberPrefix);
@@ -748,7 +825,8 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     Lattice lattice = BuildLattice(dictionary_, codes, fixedBoundary, reading, pairs ? model_ : nullptr, user,
                                          number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
-                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
+                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
+                                         alternations_ && alternationsOn_ ? &*alternations_ : nullptr);
     PenalizeJoinedStart(lattice, context, matrix_, startContent_, atSentenceStart_ ? startPenalty_ : 0,
                         atSentenceStart_ ? dependentStartPenalty_ : 0, &dependentParts_);
     if (edgeScorer_) {
@@ -1338,7 +1416,8 @@ std::vector<SentenceGuess> JapaneseConverter::BestSentences(std::wstring_view re
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, pairs ? model_ : nullptr, user,
                                          number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
-                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
+                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
+                                         alternations_ && alternationsOn_ ? &*alternations_ : nullptr);
     PenalizeJoinedStart(lattice, context, matrix_, startContent_, atSentenceStart_ ? startPenalty_ : 0,
                         atSentenceStart_ ? dependentStartPenalty_ : 0, &dependentParts_);
     if (edgeScorer_) {
@@ -1536,7 +1615,8 @@ std::optional<std::int64_t> JapaneseConverter::Cost(std::wstring_view reading, s
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, pairs ? model_ : nullptr, user,
                                          number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
-                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
+                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
+                                         alternations_ && alternationsOn_ ? &*alternations_ : nullptr);
     const auto searched = SearchPath(lattice, n, context, matrix_, model_, weights_);
     if (searched.path.empty()) return std::nullopt;
     return searched.cost;
@@ -1551,7 +1631,8 @@ JapaneseConverter::LatticeExport JapaneseConverter::ExportLattice(std::wstring_v
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     const Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, pairs ? model_ : nullptr, nullptr,
                                          number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
-                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
+                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
+                                         alternations_ && alternationsOn_ ? &*alternations_ : nullptr);
     exported.words.reserve(lattice.nodes.size());
     for (const Node& node : lattice.nodes) {
         exported.words.push_back({node.begin, node.end, node.left, node.right, node.cost, node.known,
@@ -1581,7 +1662,8 @@ std::optional<PhraseCandidate> JapaneseConverter::Best(std::wstring_view reading
     // Quick on purpose: the language model is left out.
     Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, nullptr, user,
                                          number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
-                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_);
+                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
+                                         alternations_ && alternationsOn_ ? &*alternations_ : nullptr);
     const auto& nodes = lattice.nodes;
     std::vector<std::int64_t> best(nodes.size(), kInfinity);
     std::vector<int> previous(nodes.size(), -1);
@@ -1621,7 +1703,9 @@ std::optional<PhraseCandidate> JapaneseConverter::Best(std::wstring_view reading
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
         const Node& node = nodes[*it];
         result.text += node.user ? node.text
-                                 : dictionary_.Surface(node.word, reading.substr(node.begin, node.end - node.begin));
+                                 : dictionary_.Surface(node.word, node.read.empty()
+                                                                      ? reading.substr(node.begin, node.end - node.begin)
+                                                                      : std::wstring_view(node.read));
         result.spellingCorrection = result.spellingCorrection || node.word.spellingCorrection;
     }
     // A text the user never wants for this reading is not the likeliest.

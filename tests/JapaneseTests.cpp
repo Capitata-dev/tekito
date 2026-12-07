@@ -596,6 +596,44 @@ void TestConversion(const MiniPack& pack) {
     Require(converter.Convert(L"").empty(), "nothing to convert gives no phrases");
 }
 
+void TestReadingAlternationsInConversion(const MiniPack& pack) {
+    tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    converter.SetReadingAlternations(tekito::japanese::ReadingAlternationCosts{});
+    RequireText(Joined(converter.Convert(L"わたしのなまえわなかのです"), true), L"私の|名前は|中野です",
+                "わ typed for the particle は reads as it");
+    RequireText(Joined(converter.Convert(L"わたしのなまえはなかのです"), true), L"私の|名前は|中野です",
+                "kana typed as the dictionary reads them convert as before");
+    converter.UseReadingAlternations(false);
+    Require(Joined(converter.Convert(L"わたしのなまえわなかのです"), true) != L"私の|名前は|中野です",
+            "with them off, わ stays わ");
+}
+
+void TestReadingAlternations() {
+    using tekito::japanese::ReadingAlternationKind;
+    const auto has = [](std::wstring_view reading, std::size_t at, wchar_t with, ReadingAlternationKind kind) {
+        std::vector<tekito::japanese::ReadingAlternation> found;
+        tekito::japanese::ReadingAlternationsAt(reading, at, found);
+        return std::any_of(found.begin(), found.end(), [&](const auto& a) { return a.with == with && a.kind == kind; });
+    };
+    Require(has(L"とうり", 1, L'お', ReadingAlternationKind::LongO) && has(L"がっこお", 3, L'う', ReadingAlternationKind::LongO),
+            "おう and おお for each other");
+    Require(has(L"せんせえ", 3, L'い', ReadingAlternationKind::LongE) && has(L"ねいさん", 1, L'え', ReadingAlternationKind::LongE),
+            "えい and ええ for each other");
+    Require(has(L"きずく", 1, L'づ', ReadingAlternationKind::Voiced) && has(L"てじか", 1, L'ぢ', ReadingAlternationKind::Voiced),
+            "ず and じ for づ and ぢ");
+    Require(has(L"こんいちわ", 2, L'に', ReadingAlternationKind::AfterN), "a vowel after ん for the な row (konnichiwa)");
+    Require(has(L"なまえわ", 3, L'は', ReadingAlternationKind::Particle) && has(L"がっこうえ", 4, L'へ', ReadingAlternationKind::Particle),
+            "わ and え for the particles");
+    Require(!has(L"ほんお", 2, L'を', ReadingAlternationKind::Particle), "not お for を (おめでとう)");
+    Require(!has(L"かう", 1, L'お', ReadingAlternationKind::LongO) && !has(L"う", 0, L'お', ReadingAlternationKind::LongO),
+            "no long vowel without the vowel before");
+    Require(tekito::japanese::KanaVowel(L'ょ') == L'お' && tekito::japanese::KanaVowel(L'ん') == 0, "the vowel a kana ends in");
+
+    tekito::japanese::ReadingAlternationCosts costs;
+    Require(costs.Set("long-o=1234") && costs.Cost(ReadingAlternationKind::LongO) == 1234, "a cost set by name");
+    Require(!costs.Set("long-x=1") && !costs.Set("long-o=") && !costs.Set("long-o"), "unknown names and numbers refused");
+}
+
 std::wstring SegmentsText(const JapaneseComposer& composer) {
     std::wstring out;
     for (const auto& segment : composer.Segments()) {
@@ -3427,6 +3465,7 @@ int main(int argc, char** argv) {
     TestDamagedPacks();
     TestHomophoneCounters();
     TestConversion(*pack);
+    TestReadingAlternationsInConversion(*pack);
     TestComposerConversion(*table, *pack);
     TestKeys(*table, *pack);
     TestListColumns(*table, *pack);
@@ -3448,6 +3487,7 @@ int main(int argc, char** argv) {
     TestUserWords(*table, *pack);
     TestSpecialConversions(*table, *pack);
     TestSentenceReranker(*table, *pack);
+    TestReadingAlternations();
     TestKeySlips();
     TestKanaSlips(*table, *pack);
     TestCandidateOrder(*table, *pack);

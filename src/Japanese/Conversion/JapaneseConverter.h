@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Japanese/Conversion/Counters.h"
+#include "Japanese/Text/ReadingAlternations.h"
 
 #include <algorithm>
 #include <array>
@@ -412,6 +413,14 @@ public:
         unusualCost_ = cost;
         archaicCost_ = archaicCost;
     }
+    // Words read with kana typed as they are said or often spelled (とうり:
+    // 通り, せんせえ: 先生, わ: the particle は), costing `costs` more
+    // (ReadingAlternations); nullopt: off.
+    void SetReadingAlternations(std::optional<ReadingAlternationCosts> costs) noexcept { alternations_ = costs; }
+    // Whether they are read for the conversions from now on (the composer
+    // converting says, JapaneseOptions::soundReadings; the converter is
+    // shared).
+    void UseReadingAlternations(bool on) const noexcept { alternationsOn_ = on; }
     // The parts of speech (left ids) of names the sentence check leaves
     // (PhraseCandidate::name): organizations (東武, 西友) and the like.
     // `organization`: the part of organizations (0: none), written with
@@ -432,6 +441,8 @@ private:
     const ConnectionMatrix& matrix_;
     const LanguageModel* model_{nullptr};
     const UnusualReadings* unusualReadings_{nullptr};
+    std::optional<ReadingAlternationCosts> alternations_;
+    mutable bool alternationsOn_{true};
     std::int64_t unusualCost_{0};
     std::int64_t archaicCost_{0};
     const TopicVectors* vectors_{nullptr};

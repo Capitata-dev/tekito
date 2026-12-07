@@ -110,6 +110,9 @@ struct JapaneseOptions {
     // (KeyConverter / KanaSlips), then convert; the keys as typed stay a
     // choice. Off: convert as typed; slip readings stay in the list only.
     bool slipAutoApply{true};
+    // Kana typed as said convert as the dictionary reads them (とうり: 通り,
+    // せんせえ: 先生, わ: the particle は; japanese::ReadingAlternations).
+    bool soundReadings{true};
     // The symbol or emoji a reading names on the first page of its list
     // (まる: ○, わらい: 😂); off, with the other symbols at the end.
     bool firstPageSymbol{true};

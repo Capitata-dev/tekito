@@ -116,6 +116,8 @@ const JapaneseData* ProcessJapaneseData() {
         if (loaded->unusualReadings.Open(PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
             loaded->converter->SetUnusualReadings(&loaded->unusualReadings);
         }
+        // Kana typed as said (とうり: 通り, わ: は), at their own costs.
+        loaded->converter->SetReadingAlternations(ReadingAlternationCosts{});
         if (loaded->model.Open(PackDirectory(L"japanese-lm"))) {
             loaded->converter->SetLanguageModel(&loaded->model);
         }

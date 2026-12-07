@@ -34,7 +34,7 @@ std::vector<Phrase> JapaneseComposer::ConvertReading(const std::wstring& reading
             }
             out.push_back({begin, piece.size(), std::move(candidates)});
         } else {
-            SyncEdgeContext();
+            SyncConverter();
             const std::uint16_t left = begin == from ? context : begin > 0 && ascii[begin - 1] ? letterContext_ : 0;
             auto phrases = converter_->Convert(piece, {}, left, words, userDictionary_);
             // Every part of the reading has a phrase, or it would drop out of
@@ -562,7 +562,7 @@ void JapaneseComposer::ResizeFocus(int delta) {
     std::vector<PhraseState> kept(phrases_.begin(), phrases_.begin() + static_cast<long long>(focus_));
 
     phrases_.clear();
-    SyncEdgeContext();
+    SyncConverter();
     AddPhrases(converter_->Convert(reading, fixed, context_, WordsWithEnglish(), userDictionary_), reading);
     if (phrases_.size() <= focus_) {
         BuildPhrases(true);

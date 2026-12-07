@@ -216,7 +216,7 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
     std::vector<SentenceGuess> guesses;
     const bool learned = std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& p) { return p.learned; });
     if (converter_ && wholeSentences_ > 0 && !learned && !typingOn) {
-        SyncEdgeContext();
+        SyncConverter();
         guesses = converter_->BestSentences(conversionReading_, wholeSentences_, context_, userDictionary_);
     }
     // A name or set phrase that stays in its phrase stays in them too
@@ -260,7 +260,7 @@ void JapaneseComposer::TakeWritten(const std::wstring& text, std::span<const std
     // Else the reading split where the text's phrases break, when that
     // makes it.
     if (!breaks.empty() && converter_) {
-        SyncEdgeContext();
+        SyncConverter();
         auto rebuilt = converter_->Convert(conversionReading_, {}, context_, WordsWithEnglish(), userDictionary_, breaks);
         // Numbers as the number style writes them, as the first conversion's.
         for (auto& phrase : rebuilt) StyleKanaNumbers(phrase.candidates);

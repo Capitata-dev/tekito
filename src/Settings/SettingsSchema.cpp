@@ -164,6 +164,8 @@ const Setting kSettings[] = {
                        L"mixSentenceCheck", nullptr, "japanese_sentence_check"),
     TEKITO_BOTH_SWITCH(slipAutoApply, "japanese_slip_auto_apply", L"japaneseSlipAutoApply", "mix_slip_auto_apply",
                        L"mixSlipAutoApply", nullptr, "japanese_slip_auto_apply"),
+    TEKITO_BOTH_SWITCH(soundReadings, "japanese_sound_readings", L"japaneseSoundReadings", "mix_sound_readings",
+                       L"mixSoundReadings", nullptr, "japanese_sound_readings"),
     TEKITO_BOTH_SWITCH(firstPageSymbol, "japanese_first_page_symbol", L"japaneseFirstPageSymbol", "mix_first_page_symbol",
                        L"mixFirstPageSymbol", nullptr, nullptr),
     TEKITO_BOTH_SWITCH(typedForms, "japanese_typed_forms", L"japaneseTypedForms", "mix_typed_forms", L"mixTypedForms",

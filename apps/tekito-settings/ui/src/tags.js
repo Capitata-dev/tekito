@@ -64,6 +64,7 @@ export const settingTags = {
   phonetic: [E, "list", "convert"],
   // 入力ミスの修正
   slipAutoApply: [...JM, "slips"],
+  soundReadings: [...JM, "slips", "convert"],
   englishCorrection: [...EM, "slips"],
   atBoundary: [E, "slips"],
   spelling: [...EM, "slips", "notation"],

@@ -68,6 +68,7 @@ inline void ApplyModeSettings(japanese::JapaneseComposer& composer, const UserSe
     composer.SetHalfWidthLetters(options.letterWidth == 1);
     composer.SetSentenceCheck(options.sentenceCheck);
     composer.SetSlipAutoApply(options.slipAutoApply);
+    composer.SetSoundReadings(options.soundReadings);
     // Japanese mode's own: Mix keeps a chunk typed with a capital as typed
     // anyway.
     composer.SetCasedWords(!mixed && settings.japanese.casedWords);

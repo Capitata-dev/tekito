@@ -18,5 +18,7 @@ namespace tekito::japanese {
 // ASCII (including the space) to full-width, and back.
 [[nodiscard]] std::wstring ToFullWidthAscii(std::wstring_view text);
 [[nodiscard]] std::wstring ToHalfWidthAscii(std::wstring_view text);
+// The vowel a hiragana ends in (か: あ, ゅ: う), or 0 (ん, ー, katakana).
+[[nodiscard]] wchar_t KanaVowel(wchar_t kana) noexcept;
 
 }  // namespace tekito::japanese

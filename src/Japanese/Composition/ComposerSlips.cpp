@@ -270,7 +270,7 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
             // Converted as a sentence that breaks there; the first phrase
             // the one the sentence model reads best (い: 胃, not 位).
             const std::size_t breaks[] = {split};
-            SyncEdgeContext();
+            SyncConverter();
             const auto parts = converter_->Convert(reading, {}, context_, WordsWithEnglish(), userDictionary_, breaks);
             if (parts.empty() || parts.front().length != split || parts.front().candidates.empty()) continue;
             std::wstring rest;
@@ -340,7 +340,7 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
                 continue;
             }
             const std::size_t whole[] = {found[i].second.size()};
-            SyncEdgeContext();
+            SyncConverter();
             const auto phrases = converter_->Convert(found[i].second, whole, 0, {}, userDictionary_);
             std::size_t spellings = 0;
             for (std::size_t c = 0; phrases.size() == 1 && c < phrases.front().candidates.size() &&
@@ -424,7 +424,7 @@ bool JapaneseComposer::SamePhrasing(const std::wstring& reading, const std::vect
         ++suffix;
     }
     std::vector<std::size_t> correctedStarts;
-    SyncEdgeContext();
+    SyncConverter();
     for (const auto& phrase : converter_->Convert(corrected, {}, 0, {}, userDictionary_)) correctedStarts.push_back(phrase.begin);
     // Phrase starts outside the difference, in the reading's positions; one
     // inside it is phrased differently.

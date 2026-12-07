@@ -5,7 +5,8 @@
 //
 // tekito_ja_eval --pack <data/ja/japanese-core> --corpus <japanese_eval.tsv> [--show-misses N]
 // tekito_ja_eval --pack <data/ja/japanese-core> --keys-corpus <japanese_eval_keys.tsv>
-//                --romaji <data/ja/japanese-romaji> [--typo-per-nat N] [--slip-cost kind=nats] [--dump-phrases <path>]
+//                --romaji <data/ja/japanese-romaji> [--typo-per-nat N] [--slip-cost kind=nats]
+//                [--no-reading-alternations] [--alternation-cost kind=cost] [--dump-phrases <path>]
 //                [--write-sentences <path>]
 // tekito_ja_eval --pack <data/ja/japanese-core> --guess-readings <sentences.txt> <out.tsv>
 //                [--by-phrase [--no-context]]
@@ -531,6 +532,10 @@ std::vector<std::filesystem::path> gAddedPacks;
 // Words read as their kanji are hardly read (天 read あめ), from the
 // japanese-jmdict pack among the installed ones (TEKITO_DATA_PACK_DIR), as
 // the input method reads them.
+// Kana typed as said read as the dictionary reads them, as JapaneseData sets
+// them up; --no-reading-alternations: off, --alternation-cost kind=cost.
+std::optional<tekito::japanese::ReadingAlternationCosts> gAlternations{tekito::japanese::ReadingAlternationCosts{}};
+
 const tekito::japanese::UnusualReadings* InstalledUnusualReadings() {
     static const auto readings = [] {
         auto loaded = std::make_unique<tekito::japanese::UnusualReadings>();
@@ -1725,6 +1730,13 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
+        else if (arg == "--no-reading-alternations") gAlternations.reset();
+        else if (arg == "--alternation-cost" && i + 1 < argc) {
+            if (!gAlternations || !gAlternations->Set(argv[++i])) {
+                std::cerr << "--alternation-cost: not a kind=cost: " << argv[i] << '\n';
+                return 2;
+            }
+        }
         else if (arg == "--typo-lattice") costs.contextDecides = false;
         else if (arg == "--typo-vowels-only") costs.slips.consonantsDropped = false;
         else if (arg == "--typo-no-vowel-swaps") costs.slips.vowelsReplaced = false;
@@ -1863,6 +1875,7 @@ int main(int argc, char** argv) {
         for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
         JapaneseConverter converter(dictionary, matrix);
         converter.SetUnusualReadings(InstalledUnusualReadings());
+        converter.SetReadingAlternations(gAlternations);
         if (model.IsOpen()) converter.SetLanguageModel(&model, weights);
         SetNumberWord(converter, pack);
         return RunDumpLattices(matrix, converter, dumpLattices, dumpOut, dumpShard, dumpShards, dumpMargin);
@@ -1882,6 +1895,7 @@ int main(int argc, char** argv) {
         for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
         JapaneseConverter converter(dictionary, matrix);
         converter.SetUnusualReadings(InstalledUnusualReadings());
+        converter.SetReadingAlternations(gAlternations);
         if (model.IsOpen()) converter.SetLanguageModel(&model, weights);
         if (topicVectors.IsOpen()) converter.SetTopicVectors(&topicVectors);
         if (englishTies.IsOpen()) converter.SetEnglishTies(&englishTies);
@@ -1911,6 +1925,7 @@ int main(int argc, char** argv) {
         for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
         JapaneseConverter converter(dictionary, matrix);
         converter.SetUnusualReadings(InstalledUnusualReadings());
+        converter.SetReadingAlternations(gAlternations);
         std::ifstream in(guessReadings, std::ios::binary);
         std::ofstream out(guessReadingsOut, std::ios::binary);
         std::string line;
@@ -1940,6 +1955,7 @@ int main(int argc, char** argv) {
         for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
         JapaneseConverter converter(dictionary, matrix);
         converter.SetUnusualReadings(InstalledUnusualReadings());
+        converter.SetReadingAlternations(gAlternations);
         if (model.IsOpen()) converter.SetLanguageModel(&model, weights);
         if (topicVectors.IsOpen()) converter.SetTopicVectors(&topicVectors);
         if (englishTies.IsOpen()) converter.SetEnglishTies(&englishTies);
@@ -1989,6 +2005,7 @@ int main(int argc, char** argv) {
     for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
     JapaneseConverter converter(dictionary, matrix);
     converter.SetUnusualReadings(InstalledUnusualReadings());
+    converter.SetReadingAlternations(gAlternations);
         if (model.IsOpen()) converter.SetLanguageModel(&model, weights);
         if (topicVectors.IsOpen()) converter.SetTopicVectors(&topicVectors);
         if (englishTies.IsOpen()) converter.SetEnglishTies(&englishTies);

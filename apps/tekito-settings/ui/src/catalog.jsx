@@ -129,6 +129,7 @@ export function catalog(ctx) {
 
       // 入力ミス
       both("slipAutoApply", "slips", "spellcheck", j.slipAutoApply, "SlipAutoApply"),
+      both("soundReadings", "slips", "record_voice_over", j.soundReadings, "SoundReadings", { detail: true }),
       both("spaceless", page === "mixed" ? "english" : "slips", "space_bar", m.spaceless, "SpacelessEnglish",
         { detail: page !== "mixed" }),
       ...(page === "mixed" ? [

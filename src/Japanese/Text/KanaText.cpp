@@ -108,4 +108,16 @@ std::wstring ToHalfWidthAscii(std::wstring_view text) {
     return out;
 }
 
+wchar_t KanaVowel(wchar_t kana) noexcept {
+    constexpr std::wstring_view kRows[] = {
+        L"あぁかがさざただなはばぱまやゃらわゎ", L"いぃきぎしじちぢにひびぴみり",
+        L"うぅくぐすずつづぬふぶぷむゆゅるゔ", L"えぇけげせぜてでねへべぺめれ",
+        L"おぉこごそぞとどのほぼぽもよょろを"};
+    constexpr wchar_t kVowels[] = {L'あ', L'い', L'う', L'え', L'お'};
+    for (std::size_t r = 0; r < std::size(kRows); ++r) {
+        if (kRows[r].find(kana) != std::wstring_view::npos) return kVowels[r];
+    }
+    return 0;
+}
+
 }  // namespace tekito::japanese

@@ -5,6 +5,7 @@ tekito_module(tekito_japanese_text
         KanjiSets.cpp
         Notation.cpp
         Particles.cpp
+        ReadingAlternations.cpp
         WrittenForms.cpp
     DEPENDS tekito_foundation
 )

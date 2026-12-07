@@ -457,9 +457,10 @@ void JapaneseComposer::SetPrecedingText(std::wstring_view text) {
     }
 }
 
-void JapaneseComposer::SyncEdgeContext() const {
-    // The text before the caret the converter's edge scorer reads.
-    if (converter_) converter_->SetEdgeContext(precedingText_.empty() ? recentText_ : precedingText_);
+void JapaneseComposer::SyncConverter() const {
+    if (!converter_) return;
+    converter_->SetEdgeContext(precedingText_.empty() ? recentText_ : precedingText_);
+    converter_->UseReadingAlternations(soundReadings_);
 }
 
 void JapaneseComposer::RememberWords(std::wstring_view text) {

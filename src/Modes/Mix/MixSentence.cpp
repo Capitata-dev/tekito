@@ -85,7 +85,7 @@ void MixComposer::ConvertJapaneseRuns() {
             first = end;
             continue;
         }
-        SyncEdgeContext();
+        SyncConverter();
         const auto phrases =
             converter_->Convert(reading, {}, settled_[first].context, WordsWithEnglish(first), userDictionary_, breaks);
         // Each chunk's phrases, as the breaks keep them.

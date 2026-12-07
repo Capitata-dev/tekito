@@ -368,7 +368,7 @@ MixComposer::SettledChunk MixComposer::ChunkAsSettled() {
             // for 何|児ですか), read apart as Japanese mode's check reads
             // them; not those with a number, which the number style writes.
             if (converter_ && wholeSentences_ > 0) {
-                SyncEdgeContext();
+                SyncConverter();
                 for (const auto& guess : converter_->BestSentences(chunk.reading, wholeSentences_, context_, userDictionary_)) {
                     const bool number = std::any_of(guess.text.begin(), guess.text.end(), [](wchar_t c) {
                         return IsDigit(c) || std::wstring_view(L"〇一二三四五六七八九十百千万億兆").find(c) != std::wstring_view::npos;

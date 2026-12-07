@@ -480,17 +480,6 @@ inline std::wstring KanjiNumber(std::uint64_t value) {
 
 
 
-// The vowel a kana ends in (か: あ, しゅ's ゅ: う), or 0.
-inline wchar_t VowelOf(wchar_t kana) {
-    constexpr std::wstring_view kRows[] = {
-        L"あぁかがさざただなはばぱまやゃらわ", L"いぃきぎしじちぢにひびぴみり", L"うぅくぐすずつづぬふぶぷむゆゅる",
-        L"えぇけげせぜてでねへべぺめれ", L"おぉこごそぞとどのほぼぽもよょろを"};
-    constexpr wchar_t kVowels[] = {L'あ', L'い', L'う', L'え', L'お'};
-    for (std::size_t r = 0; r < std::size(kRows); ++r) {
-        if (kRows[r].find(kana) != std::wstring_view::npos) return kVowels[r];
-    }
-    return 0;
-}
 
 // `reading` with each vowel that only draws out the one before written ー,
 // as katakana words are read in the dictionary (にゅうす: にゅーす, ばあじょん:
@@ -499,7 +488,7 @@ inline wchar_t VowelOf(wchar_t kana) {
 inline std::wstring LongVowelReading(std::wstring_view reading) {
     std::wstring out(reading);
     for (std::size_t i = 1; i < out.size(); ++i) {
-        const wchar_t vowel = VowelOf(out[i - 1]);
+        const wchar_t vowel = KanaVowel(out[i - 1]);
         const wchar_t c = out[i];
         if (vowel != 0 && (c == vowel || (vowel == L'お' && c == L'う') || (vowel == L'え' && c == L'い'))) {
             out[i] = L'ー';

@@ -120,6 +120,7 @@ public:
     void SetConverter(const JapaneseConverter* converter) noexcept {
         converter_ = converter;
         if (converter_) converter_->SetNotationLevel(notationLevel_);
+        SyncConverter();
         UpdateJoinedStart();
     }
     // Converts the keys as typed, correcting slips in them (tried first on
@@ -220,6 +221,13 @@ public:
     // the reading as meant. Off: convert as typed; slip candidates stay in
     // the list. On by default, as JapaneseOptions::slipAutoApply.
     void SetSlipAutoApply(bool on) noexcept { slipAutoApply_ = on; }
+    // Kana typed as said convert as the dictionary reads them (とうり: 通り,
+    // せんせえ: 先生, わ: the particle は). On by default, as
+    // JapaneseOptions::soundReadings.
+    void SetSoundReadings(bool on) noexcept {
+        soundReadings_ = on;
+        SyncConverter();
+    }
     // Esc steps back one stage at a time (JapaneseOptions::escStepsBack): the
     // conversion, then the kana, then the keys typed, then nothing. Off:
     // Esc goes back to the kana, then drops everything.
@@ -906,8 +914,10 @@ protected:
     // What the sentence check read of this sentence so far: read again at
     // each pause, its start is not read again.
     mutable SentenceReranker::Memory rerankerMemory_;
-    // Gives the converter the text before the caret, for its edge scorer.
-    void SyncEdgeContext() const;
+    // Gives the shared converter what it reads for this composer: the text
+    // before the caret, for its edge scorer, and whether kana typed as said
+    // are read (SetSoundReadings).
+    void SyncConverter() const;
     // Digits in a phrase with other words: the width the number style asks
     // for, in the candidate shown.
     void WidenDigits(PhraseState& phrase, std::wstring_view reading) const;
@@ -946,6 +956,7 @@ protected:
     std::size_t beamWidth_{0};
     double beamCostPerNat_{1000.0}, beamMargin_{0.0}, beamWholeCost_{0.0};
     bool slipAutoApply_{true};
+    bool soundReadings_{true};
     bool emojiOnFirstPage_{true};
     bool typedForms_{true};
     bool kanjiVariants_{true};
