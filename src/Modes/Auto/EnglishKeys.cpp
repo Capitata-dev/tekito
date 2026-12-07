@@ -42,7 +42,8 @@ keys::KeyStates EnglishKeyStates(const InputStateMachine& state) {
 EnglishKeyAction EnglishKeyActionFor(const InputStateMachine& state, keys::KeyChord chord, const keys::Keymap& keymap) {
     const bool word = state.IsActive();
     const bool cycling = Cycling(state);
-    for (const auto keyState : EnglishKeyStates(state).Span()) {
+    const auto keyStates = EnglishKeyStates(state);
+    for (const auto keyState : keyStates.Span()) {
         const auto* row = keymap.Find(keyState, chord);
         if (!row) continue;
         switch (row->operation) {

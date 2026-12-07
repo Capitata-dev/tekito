@@ -107,7 +107,10 @@ struct KeyStates {
     void Add(KeyState state) noexcept {
         if (count < list.size()) list[count++] = state;
     }
-    [[nodiscard]] std::span<const KeyState> Span() const noexcept { return {list.data(), count}; }
+    [[nodiscard]] std::span<const KeyState> Span() const& noexcept { return {list.data(), count}; }
+    // Not of a temporary: `for (state : KeyStatesNow(...).Span())` would go
+    // through its list after it is gone.
+    std::span<const KeyState> Span() const&& = delete;
 };
 
 [[nodiscard]] std::wstring_view StateName(KeyState state) noexcept;

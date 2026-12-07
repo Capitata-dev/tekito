@@ -230,7 +230,8 @@ std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& com
 std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const KeyPress& key,
                                        const KeyOptions& options) {
     const auto& keymap = options.keymap ? *options.keymap : keys::DefaultKeymap();
-    for (const auto state : KeyStatesNow(composer).Span()) {
+    const auto states = KeyStatesNow(composer);
+    for (const auto state : states.Span()) {
         const auto* row = keymap.Find(state, key.chord);
         if (!row) continue;
         // A mode key is the text service's.
