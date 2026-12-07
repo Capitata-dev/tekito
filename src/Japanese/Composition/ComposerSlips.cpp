@@ -6,15 +6,16 @@
 namespace tekito::japanese {
 
 bool JapaneseComposer::FixSlips() {
-    // Readings with slips undone must beat the keys as typed by this much
-    // (nats, kana LSTM less what the slips cost, KeySlips.h) to be converted
-    // at all; then the conversions are weighed with the sentence model, the
-    // kana score counting half. Chosen on dev sets only, one slip and two a
-    // sentence: 3 with the slips' costs as they are (dearer slips and a
-    // lower gate keep the second, needless edit out of one-slip sentences;
-    // 0 lost sentences with two slips). A Mix chunk is shorter than a
-    // sentence and has less to go on: 8 (3 changed chunks typed right).
-    const double kSlipGate = SlipGate();
+    // Readings with slips undone must beat the keys as typed by a gate
+    // (SlipGate: nats, kana LSTM less what the slips cost, KeySlips.h) to
+    // be converted at all; then the conversions are weighed with the
+    // sentence model, the kana score counting half. Chosen on dev sets
+    // only, one slip and two a sentence, with the slips' costs as they are:
+    // two slips undone 3 (higher lost sentences with two slips); one slip
+    // undone 8, as the key lattice undoes one slip with the words in view
+    // (5 already changed sentences typed right: 借りた傘 to から高さ, 索引 to
+    // 作品). A Mix chunk is shorter than a sentence and has less to go on:
+    // 8 for both (3 changed chunks typed right).
     // ...and the corrected conversion must then win by this much. More
     // than one corrected reading tried loses: the sentence model likes the
     // shorter ones.
@@ -23,7 +24,10 @@ bool JapaneseComposer::FixSlips() {
     constexpr double kKanaWeight = 0.5;
     const std::wstring keys = Keys(false);
     const auto found = slips_->Find(keys, *table_, kSlipTries, keyConverter_ ? keyConverter_->SlipCosts() : KeySlipCosts{});
-    if (found.size() < 2 || found[1].score - found[0].score <= kSlipGate) return false;
+    const auto passes = [&](const KanaSlips::Reading& reading) {
+        return reading.score - found[0].score > SlipGate(reading.edits.size());
+    };
+    if (found.size() < 2 || !passes(found[1])) return false;
 
     struct Converted {
         std::vector<PhraseState> phrases;
@@ -81,7 +85,7 @@ bool JapaneseComposer::FixSlips() {
     };
     std::vector<Converted> tried;
     for (std::size_t i = 1; i < found.size() && i <= kSlipTries; ++i) {
-        if (found[i].score - found[0].score <= kSlipGate) break;
+        if (!passes(found[i])) break;
         auto converted = convert(found[i]);
         if (!converted.phrases.empty()) tried.push_back(std::move(converted));
     }

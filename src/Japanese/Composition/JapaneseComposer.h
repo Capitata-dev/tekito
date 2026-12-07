@@ -893,8 +893,9 @@ protected:
     // Whether the AI model reads conversions as Space makes them (Mix's
     // reads the whole sentence on Enter).
     [[nodiscard]] virtual bool AiReadsConversions() const noexcept { return true; }
-    // How much likelier keys with a slip undone must read (ComposerSlips).
-    [[nodiscard]] virtual double SlipGate() const noexcept { return 3.0; }
+    // How much likelier keys with `edits` slips undone must read
+    // (ComposerSlips::FixSlips).
+    [[nodiscard]] virtual double SlipGate(std::size_t edits) const noexcept { return edits <= 1 ? 8.0 : 3.0; }
     // Whether the segments mark English (Mix underlines it).
     [[nodiscard]] virtual bool MarksEnglish() const noexcept { return false; }
     // Whether a chunk of English is chosen (Mix): no kanji variants or
