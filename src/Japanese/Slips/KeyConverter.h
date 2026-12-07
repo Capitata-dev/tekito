@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Slips/KeySlips.h"
 
 #include <cstdint>
 #include <optional>
@@ -27,40 +28,30 @@ struct KeyConversion {
 
 // Converts the keys as typed, not the kana they made while typing: Japanese
 // words (the keys read as romaji from any position) and Japanese words one
-// slip away from the keys (a neighboring key, a key dropped or added, two
-// keys swapped) go into one lattice over the key positions, and the
-// likeliest reading of the whole wins ("arigayou" -> ありがとう).
+// slip away from the keys (KeySlipsAt: a neighboring key, a key dropped or
+// added, two keys swapped) go into one lattice over the key positions, and
+// the likeliest reading of the whole wins ("arigayou" -> ありがとう).
 class KeyConverter final {
 public:
-    // In the connection matrix's units: a word read through a slip costs
-    // `typo` more than the word. Tuned with tekito_ja_eval; 0 turns the
-    // correction off.
     struct Costs {
-        std::int64_t typo{6000};
-        // The slip's cost at the first key and at the last, in percent of
-        // `typo`, in between in proportion: a slip late in what is typed is
-        // likelier, after more keys went by (tekito_ja_eval: 70% at the end
-        // corrects more slips and no sentence typed right).
+        // What a slip of each kind costs (KeySlips.h), and the connection
+        // matrix's units per nat of it: a word read through a slip costs
+        // that much more than the word (a neighboring key 6000). Tuned with
+        // tekito_ja_eval; 0 turns the correction off.
+        KeySlipCosts slips{};
+        std::int64_t perNat{870};
+        // The slip's cost at the first key and at the last, in percent, in
+        // between in proportion: a slip late in what is typed is likelier,
+        // after more keys went by (tekito_ja_eval: 70% at the end corrects
+        // more slips and no sentence typed right).
         std::int64_t earlyPercent{100};
         std::int64_t latePercent{70};
-        // The first key typed twice (kkouenni: っ公園に), in percent of
-        // `typo`, when at least `doubledFirstKeys` keys are typed: a phrase
-        // hardly starts with っ, but a short one may be meant so (kka: っか,
-        // put into text being edited).
-        std::int64_t doubledFirstPercent{20};
+        // The first key typed twice (kkouenni: っ公園に), in nats, when at
+        // least `doubledFirstKeys` keys are typed: a phrase hardly starts
+        // with っ, but a short one may be meant so (kka: っか, put into text
+        // being edited).
+        double doubledFirstNats{1.4};
         std::size_t doubledFirstKeys{6};
-        // Each kind of slip, in percent of the cost above: a neighboring
-        // key, a key left out, a key typed twice or extra, two keys swapped
-        // (eval/typo-study.py: keys left out or swapped cheaper put more
-        // right and change no text typed right; a neighboring key cheaper
-        // converts text typed right worse).
-        std::int64_t replacedPercent{100};
-        std::int64_t droppedPercent{80};
-        std::int64_t addedPercent{100};
-        std::int64_t swappedPercent{60};
-        // A key typed again right after itself (ookuru: okuru), in percent
-        // of the cost above.
-        std::int64_t repeatedPercent{100};
         // The keys as typed and the likeliest reading with a slip undone
         // are both converted with the language model and the text before
         // them, and the slip is undone when that costs, with the slips,
@@ -68,11 +59,6 @@ public:
         // Off: the key lattice alone decides.
         bool contextDecides{true};
         std::int64_t keepTypedBy{0};
-        // A consonant left out (nomiai: nomitai), as well as a vowel or n.
-        bool consonantsDropped{true};
-        // A vowel typed for another, neighbor or not (miro: miru), as well
-        // as a neighboring key.
-        bool vowelsReplaced{true};
     };
 
     KeyConverter(const JapaneseDictionary& dictionary, const ConnectionMatrix& matrix,
@@ -93,6 +79,12 @@ public:
                                                        std::span<const std::wstring> contextWords = {},
                                                        const JapaneseUserDictionary* user = nullptr,
                                                        bool phrases = true) const;
+
+    [[nodiscard]] const KeySlipCosts& SlipCosts() const noexcept { return costs_.slips; }
+    // What a slip of `kind` costs in the connection matrix's units.
+    [[nodiscard]] std::int64_t SlipCost(KeySlipKind kind) const noexcept {
+        return static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * costs_.slips.Cost(kind));
+    }
 
 private:
     const JapaneseDictionary& dictionary_;

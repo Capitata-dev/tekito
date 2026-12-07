@@ -7,13 +7,13 @@ namespace tekito::japanese {
 
 bool JapaneseComposer::FixSlips() {
     // Readings with slips undone must beat the keys as typed by this much
-    // (nats, kana LSTM less the edits) to be converted at all; then the
-    // conversions are weighed with the sentence model, the kana score
-    // counting half. Chosen on dev sets only: lower gates fix more slips
-    // that still read as kana but change sentences typed right.
-    // A Mix chunk is shorter than a sentence and has less to go on: 8.
-    // (Chosen on eval/ja/mix_long_keys.tsv with two slips a sentence: more
-    // slips put right, no more text typed right changed.)
+    // (nats, kana LSTM less what the slips cost, KeySlips.h) to be converted
+    // at all; then the conversions are weighed with the sentence model, the
+    // kana score counting half. Chosen on dev sets only, one slip and two a
+    // sentence: 3 with the slips' costs as they are (dearer slips and a
+    // lower gate keep the second, needless edit out of one-slip sentences;
+    // 0 lost sentences with two slips). A Mix chunk is shorter than a
+    // sentence and has less to go on: 8 (3 changed chunks typed right).
     const double kSlipGate = SlipGate();
     // ...and the corrected conversion must then win by this much. More
     // than one corrected reading tried loses: the sentence model likes the
@@ -22,7 +22,7 @@ bool JapaneseComposer::FixSlips() {
     constexpr std::size_t kSlipTries = 1;
     constexpr double kKanaWeight = 0.5;
     const std::wstring keys = Keys(false);
-    const auto found = slips_->Find(keys, *table_, kSlipTries);
+    const auto found = slips_->Find(keys, *table_, kSlipTries, keyConverter_ ? keyConverter_->SlipCosts() : KeySlipCosts{});
     if (found.size() < 2 || found[1].score - found[0].score <= kSlipGate) return false;
 
     struct Converted {
@@ -117,33 +117,28 @@ bool JapaneseComposer::FixSlips() {
 
 std::vector<std::pair<PhraseCandidate, std::wstring>> JapaneseComposer::SlipReadings(
     const std::wstring& keys, std::set<std::wstring> skip, std::int64_t typedCost) const {
-    // Every slip: a neighboring key, a key dropped (any letter), an extra
-    // key, two keys swapped.
-    std::vector<std::wstring> variants;
+    // Every slip the first choice may undo, and what it costs (the
+    // connection matrix's units).
+    const KeySlipCosts defaults{};
+    const KeySlipCosts& costs = keyConverter_ ? keyConverter_->SlipCosts() : defaults;
+    const auto slipCost = [&](KeySlipKind kind) {
+        return keyConverter_ ? keyConverter_->SlipCost(kind)
+                             : static_cast<std::int64_t>(static_cast<double>(KeyConverter::Costs{}.perNat) * costs.Cost(kind));
+    };
+    std::vector<std::pair<std::wstring, std::int64_t>> variants;
+    std::vector<KeySlipEdit> edits;
     for (std::size_t at = 0; at <= keys.size(); ++at) {
-        for (const wchar_t missing : kSlipDroppedKeys) {
-            std::wstring variant = keys;
-            variant.insert(at, 1, missing);
-            variants.push_back(std::move(variant));
-        }
-        if (at == keys.size()) break;
-        for (wchar_t other = L'a'; other <= L'z'; ++other) {
-            if (!AreQwertyNeighbors(keys[at], other)) continue;
-            std::wstring variant = keys;
-            variant[at] = other;
-            variants.push_back(std::move(variant));
-        }
-        std::wstring removed = keys;
-        removed.erase(at, 1);
-        variants.push_back(std::move(removed));
-        if (at + 1 < keys.size() && keys[at] != keys[at + 1]) {
-            std::wstring swapped = keys;
-            std::swap(swapped[at], swapped[at + 1]);
-            variants.push_back(std::move(swapped));
+        edits.clear();
+        KeySlipsAt(keys, at, costs, false, edits);
+        for (const auto& edit : edits) {
+            variants.emplace_back(keys.substr(0, edit.begin) + edit.with + keys.substr(edit.end), slipCost(edit.kind));
         }
     }
+    // Each reading at its likeliest slip.
+    std::stable_sort(variants.begin(), variants.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
     std::vector<std::pair<PhraseCandidate, std::wstring>> found;  // with its kana
-    for (const auto& variant : variants) {
+    std::vector<std::int64_t> slipCosts;
+    for (const auto& [variant, cost] : variants) {
         std::wstring kana;
         bool readable = !variant.empty();
         for (const auto& token : ReadRomaji(*table_, variant)) {
@@ -156,10 +151,19 @@ std::vector<std::pair<PhraseCandidate, std::wstring>> JapaneseComposer::SlipRead
         auto candidate = converter_->Best(kana, 0, userDictionary_);
         if (candidate && !candidate->spellingCorrection && candidate->cost <= typedCost + kSlipMargin) {
             found.emplace_back(std::move(*candidate), std::move(kana));
+            slipCosts.push_back(cost);
         }
     }
-    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first.cost < b.first.cost; });
-    return found;
+    // The words' cost and the slip's: how likely it was meant and slipped.
+    std::vector<std::size_t> order(found.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return found[a].first.cost + slipCosts[a] < found[b].first.cost + slipCosts[b];
+    });
+    std::vector<std::pair<PhraseCandidate, std::wstring>> ranked;
+    ranked.reserve(found.size());
+    for (const std::size_t i : order) ranked.push_back(std::move(found[i]));
+    return ranked;
 }
 
 void JapaneseComposer::AddSlipCandidates(PhraseState& phrase) const {

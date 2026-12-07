@@ -4,7 +4,6 @@
 #include "Japanese/Romaji/RomajiReader.h"
 #include "Japanese/Romaji/RomajiTable.h"
 #include "Foundation/SortedTsv.h"
-#include "Foundation/KeyboardGeometry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,8 +19,6 @@ constexpr std::uint32_t kVersion = 1;
 constexpr std::uint8_t kStart = 1, kEnd = 2, kUnknownId = 3;
 // Longer input is left alone: the edits grow with its length.
 constexpr std::size_t kLongestKeys = 160;
-// What an edit costs, in nats against the kana model's ln p.
-constexpr double kNearCost = 3.0, kOtherCost = 6.0, kInsertCost = 4.0, kDropCost = 3.5, kSwapCost = 3.0;
 // Single edits whose pairs are tried, and readings the LSTM scores.
 constexpr std::size_t kPairedSingles = 40;
 constexpr std::size_t kRescored = 12;
@@ -64,20 +61,16 @@ struct Span {
     double cost;
 };
 
-// Every single edit of `keys` (as the composer would take them back).
-std::vector<Span> Edits(std::wstring_view keys) {
+// Every single slip of `keys` undone, any key for another too (the n-gram
+// model is cheap enough to try them), with what it costs in nats against
+// the kana model's ln p.
+std::vector<Span> Edits(std::wstring_view keys, const KeySlipCosts& costs) {
     std::vector<Span> out;
+    std::vector<KeySlipEdit> edits;
     for (std::size_t i = 0; i <= keys.size(); ++i) {
-        for (wchar_t c = L'a'; c <= L'z'; ++c) out.push_back({i, i, std::wstring(1, c), kInsertCost});
-        if (i == keys.size()) break;
-        if (!IsLetter(keys[i])) continue;
-        out.push_back({i, i + 1, L"", kDropCost});
-        for (wchar_t c = L'a'; c <= L'z'; ++c) {
-            if (c != keys[i]) out.push_back({i, i + 1, std::wstring(1, c), AreQwertyNeighbors(keys[i], c) ? kNearCost : kOtherCost});
-        }
-        if (i + 1 < keys.size() && IsLetter(keys[i + 1]) && keys[i] != keys[i + 1]) {
-            out.push_back({i, i + 2, std::wstring{keys[i + 1], keys[i]}, kSwapCost});
-        }
+        edits.clear();
+        KeySlipsAt(keys, i, costs, true, edits);
+        for (auto& edit : edits) out.push_back({edit.begin, edit.end, std::move(edit.with), costs.Cost(edit.kind)});
     }
     return out;
 }
@@ -299,8 +292,8 @@ std::vector<double> KanaSlips::NeuralLogProbabilities(std::span<const std::wstri
 }
 
 
-std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const RomajiTable& table,
-                                                std::size_t count) const {
+std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const RomajiTable& table, std::size_t count,
+                                                const KeySlipCosts& costs) const {
     std::vector<Reading> out;
     if (!IsOpen() || keys.empty() || keys.size() > kLongestKeys) return out;
     // The typed keys as romaji units: where reading again can start and stop.
@@ -381,7 +374,7 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
         return true;
     };
 
-    const auto spans = Edits(keys);
+    const auto spans = Edits(keys, costs);
     std::vector<Change> changes;
     changes.reserve(spans.size() + kPairedSingles * kPairedSingles / 2);
     for (const Span& span : spans) {

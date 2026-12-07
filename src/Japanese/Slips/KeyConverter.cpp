@@ -23,10 +23,6 @@ constexpr std::size_t kShortestKeys = 3;
 // Slips are looked for this many keys into a word, and a corrected word is
 // at most this long; longer words are rare enough to leave as typed.
 constexpr std::size_t kTypoWindow = 12;
-// Keys a slip may have left out: a vowel, the n of ん.
-constexpr std::wstring_view kDroppedKeys = L"aiueon";
-// With Costs::consonantsDropped, the consonants too.
-constexpr std::wstring_view kDroppedConsonants = L"kgsztdhbpmyrwjfc";
 // Of the words a corrected reading can be, the cheapest this many.
 constexpr std::size_t kCorrectedForms = 2;
 // Corrected words allowed per this many keys (at least one): more slips than
@@ -56,61 +52,47 @@ struct Node {
 // One slip in a run of keys, undone: `keys` is the run as meant, and a
 // position in it maps back to one in the run as typed.
 struct Slip {
-    enum class Kind : std::uint8_t { Replaced, Dropped, Added, Swapped } kind;
+    KeySlipKind kind;
     std::size_t at;
     std::wstring keys;
-    // Added: the key typed again right after itself (ookuru: okuru).
-    bool repeated{false};
 
+    [[nodiscard]] static bool IsDroppedKind(KeySlipKind kind) noexcept {
+        switch (kind) {
+            case KeySlipKind::DroppedVowel:
+            case KeySlipKind::DroppedN:
+            case KeySlipKind::DroppedNn:
+            case KeySlipKind::DroppedConsonant:
+            case KeySlipKind::DroppedDouble:
+            case KeySlipKind::DroppedLong: return true;
+            default: return false;
+        }
+    }
+    [[nodiscard]] static bool IsExtraKind(KeySlipKind kind) noexcept {
+        return kind == KeySlipKind::Repeated || kind == KeySlipKind::ExtraNear || kind == KeySlipKind::ExtraOther;
+    }
     // Keys as typed consumed by the first `meant` keys as meant.
     [[nodiscard]] std::size_t Typed(std::size_t meant) const noexcept {
-        switch (kind) {
-            case Kind::Dropped: return meant <= at ? meant : meant - 1;
-            case Kind::Added: return meant <= at ? meant : meant + 1;
-            default: return meant;
-        }
+        if (IsDroppedKind(kind)) return meant <= at ? meant : meant - 1;
+        if (IsExtraKind(kind)) return meant <= at ? meant : meant + 1;
+        return meant;
     }
     // Whether a word over the first `meant` keys needs the slip undone.
     [[nodiscard]] bool Covered(std::size_t meant) const noexcept {
-        return kind == Kind::Swapped ? meant > at + 1 : meant > at;
+        return kind == KeySlipKind::Swapped ? meant > at + 1 : meant > at;
     }
 };
 
 // The runs one slip away from `typed`, with the slip at `at` (at the end:
 // a key left out last).
-void SlipsAt(std::wstring_view typed, std::size_t at, bool consonants, bool vowels, std::vector<Slip>& slips) {
-    const wchar_t key = at < typed.size() ? typed[at] : L'\0';
-    const bool letter = key >= L'a' && key <= L'z';
-    constexpr std::wstring_view kVowels = L"aiueo";
-    const bool vowel = vowels && kVowels.find(key) != std::wstring_view::npos;
-    if (letter) {
-        for (wchar_t other = L'a'; other <= L'z'; ++other) {
-            const bool vowelFor = vowel && other != key && kVowels.find(other) != std::wstring_view::npos;
-            if (!AreQwertyNeighbors(key, other) && !vowelFor) continue;
-            std::wstring keys(typed);
-            keys[at] = other;
-            slips.push_back({Slip::Kind::Replaced, at, std::move(keys)});
-        }
-        // An extra key typed, maybe the one before typed again.
-        std::wstring keys(typed);
-        keys.erase(at, 1);
-        const bool again = at > 0 && typed[at - 1] == key;
-        slips.push_back({Slip::Kind::Added, at, std::move(keys), again});
-    }
-    // A key left out before this one: a vowel, n, or the doubled consonant
-    // of small tsu.
-    std::wstring dropped(kDroppedKeys);
-    if (consonants) dropped += kDroppedConsonants;
-    if (letter && dropped.find(key) == std::wstring::npos) dropped += key;
-    for (const wchar_t missing : dropped) {
-        std::wstring keys(typed);
-        keys.insert(at, 1, missing);
-        slips.push_back({Slip::Kind::Dropped, at, std::move(keys)});
-    }
-    if (letter && at + 1 < typed.size() && typed[at + 1] != key && typed[at + 1] >= L'a' && typed[at + 1] <= L'z') {
-        std::wstring keys(typed);
-        std::swap(keys[at], keys[at + 1]);
-        slips.push_back({Slip::Kind::Swapped, at, std::move(keys)});
+void SlipsAt(std::wstring_view typed, std::size_t at, const KeySlipCosts& costs, std::vector<KeySlipEdit>& edits,
+             std::vector<Slip>& slips) {
+    edits.clear();
+    KeySlipsAt(typed, at, costs, false, edits);
+    for (auto& edit : edits) {
+        std::wstring keys(typed.substr(0, edit.begin));
+        keys += edit.with;
+        keys += typed.substr(edit.end);
+        slips.push_back({edit.kind, at, std::move(keys)});
     }
 }
 
@@ -120,24 +102,15 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
                                                    std::span<const std::wstring> contextWords,
                                                    const JapaneseUserDictionary* user, bool phrases) const {
     const std::size_t n = keys.size();
-    if (n < kShortestKeys || costs_.typo <= 0) return std::nullopt;
+    if (n < kShortestKeys || costs_.perNat <= 0) return std::nullopt;
     // A slip in a word starting at key `at`: dearer early, cheaper late.
-    const auto SlipCost = [&](std::size_t at) {
+    const auto SlipCost = [&](std::size_t at, KeySlipKind kind) {
         const std::int64_t percent =
             costs_.earlyPercent +
             (costs_.latePercent - costs_.earlyPercent) * static_cast<std::int64_t>(at) / static_cast<std::int64_t>(n);
-        return costs_.typo * percent / 100;
+        return static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * costs_.slips.Cost(kind)) * percent / 100;
     };
     const std::uint16_t unknown = dictionary_.UnknownId();
-    const auto KindPercent = [&](Slip::Kind kind) {
-        switch (kind) {
-            case Slip::Kind::Replaced: return costs_.replacedPercent;
-            case Slip::Kind::Dropped: return costs_.droppedPercent;
-            case Slip::Kind::Added: return costs_.addedPercent;
-            case Slip::Kind::Swapped: return costs_.swappedPercent;
-        }
-        return std::int64_t{100};
-    };
     // The first key typed twice, in keys long enough to be a phrase.
     const bool doubledFirst = n >= costs_.doubledFirstKeys && keys[0] == keys[1] &&
                               std::wstring_view(L"aiueon").find(keys[0]) == std::wstring_view::npos;
@@ -285,6 +258,7 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
         for (const auto& unit : units) bounds.push_back(bounds.back() + unit.keys);
 
         std::vector<Slip> slips;
+        std::vector<KeySlipEdit> edits;
         const std::size_t before = nodes.size();
         for (std::size_t g = 0; g <= n && !units.empty(); ++g) {
             // The unit the slip is in, and the one before it.
@@ -295,7 +269,7 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
             const std::size_t fromKey = bounds[from];
             const std::size_t toKey = std::min(n, g + kTypoWindow);
             slips.clear();
-            SlipsAt(keys.substr(fromKey, toKey - fromKey), g - fromKey, costs_.consonantsDropped, costs_.vowelsReplaced, slips);
+            SlipsAt(keys.substr(fromKey, toKey - fromKey), g - fromKey, costs_.slips, edits, slips);
             for (const auto& slip : slips) {
                 // The keys as meant from `fromKey` (and from the slip's own
                 // unit, when that starts a word), then earlier units in front.
@@ -315,15 +289,10 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
                         if (shortest == kNoKey && slip.Covered(meant)) shortest = kana.size();
                     }
                     if (shortest == kNoKey) continue;
-                    const bool firstTwice = doubledFirst && slip.kind == Slip::Kind::Added && fromKey + slip.at <= 1;
-                    // An n left out stays dear: nn before a vowel reads two
-                    // ways (kakuninnonegai: 確認お願い, not 確認の願い).
-                    const bool droppedN = slip.kind == Slip::Kind::Dropped && slip.keys[slip.at] == L'n';
-                    const std::int64_t kindPercent = droppedN       ? 100
-                                                     : slip.repeated ? costs_.repeatedPercent
-                                                                     : KindPercent(slip.kind);
-                    const std::int64_t slipCost = firstTwice ? costs_.typo * costs_.doubledFirstPercent / 100
-                                                             : SlipCost(bounds[start]) * kindPercent / 100;
+                    const bool firstTwice = doubledFirst && Slip::IsExtraKind(slip.kind) && fromKey + slip.at <= 1;
+                    const std::int64_t slipCost =
+                        firstTwice ? static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * costs_.doubledFirstNats)
+                                   : SlipCost(bounds[start], slip.kind);
                     addWords(bounds[start], kana, keyAfter, true, shortest, slipCost);
                     if (start != from) continue;
                     // Earlier starts: the units before, as typed.
@@ -335,8 +304,7 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
                         for (std::size_t c = 1; c < unitKana.size(); ++c) front.push_back(kNoKey);
                         keyAfter.insert(keyAfter.begin(), front.begin(), front.end());
                         shortest += unitKana.size();
-                        addWords(bounds[earlier], kana, keyAfter, true, shortest,
-                                 SlipCost(bounds[earlier]) * kindPercent / 100);
+                        addWords(bounds[earlier], kana, keyAfter, true, shortest, SlipCost(bounds[earlier], slip.kind));
                     }
                 }
             }

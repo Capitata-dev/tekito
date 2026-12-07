@@ -150,7 +150,7 @@ protected:
     void AddEnglishTypedIn(bool slipUndone) override;
     bool AfterKanaChunk(const std::wstring& reading, const std::optional<std::wstring>& shownLetters) override;
     [[nodiscard]] bool AiReadsConversions() const noexcept override { return !chunkJudge_; }
-    [[nodiscard]] double SlipGate() const noexcept override { return chunkJudge_ ? 8.0 : 12.0; }
+    [[nodiscard]] double SlipGate() const noexcept override { return chunkJudge_ ? 8.0 : JapaneseComposer::SlipGate(); }
     [[nodiscard]] bool MarksEnglish() const noexcept override { return chunkJudge_ != nullptr; }
     [[nodiscard]] bool EnglishChosen() const noexcept override { return chunkJudge_ && ChoseEnglish(); }
     void AfterConversion() override;

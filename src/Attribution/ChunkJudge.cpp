@@ -632,12 +632,13 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
     constexpr std::int64_t kBetterByKana = 1;
     if (!best || (whole && *best + thresholds_.costPerKana * kBetterByKana >= *whole)) return std::nullopt;
     // Nor than the keys read as Japanese with a slip undone, at a slip's
-    // cost (KeyConverter::Costs::typo): Japanese typed with a slip is not
-    // English (jinkennypuraibashi-wo is 人権のプライバシーを, not JinKenny).
-    constexpr std::int64_t kSlip = 6000;
+    // cost (a neighboring key, KeyConverter::SlipCost): Japanese typed with a
+    // slip is not English (jinkennypuraibashi-wo is 人権のプライバシーを, not
+    // JinKenny).
+    const std::int64_t slipCost = slips_ ? slips_->SlipCost(KeySlipKind::NearKey) : 0;
     if (slips_) {
         if (const auto corrected = slips_->Convert(keys, 0, {}, nullptr, false)) {
-            if (const auto cost = converter_.Cost(corrected->reading); cost && *best >= *cost + kSlip) {
+            if (const auto cost = converter_.Cost(corrected->reading); cost && *best >= *cost + slipCost) {
                 return std::nullopt;
             }
         }

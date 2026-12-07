@@ -5,7 +5,7 @@
 //
 // tekito_ja_eval --pack <data/ja/japanese-core> --corpus <japanese_eval.tsv> [--show-misses N]
 // tekito_ja_eval --pack <data/ja/japanese-core> --keys-corpus <japanese_eval_keys.tsv>
-//                --romaji <data/ja/japanese-romaji> [--typo N] [--dump-phrases <path>]
+//                --romaji <data/ja/japanese-romaji> [--typo-per-nat N] [--slip-cost kind=nats] [--dump-phrases <path>]
 //                [--write-sentences <path>]
 // tekito_ja_eval --pack <data/ja/japanese-core> --guess-readings <sentences.txt> <out.tsv>
 //                [--by-phrase [--no-context]]
@@ -1716,17 +1716,18 @@ int main(int argc, char** argv) {
         else if (arg == "--corpus" && i + 1 < argc) corpus = argv[++i];
         else if (arg == "--keys-corpus" && i + 1 < argc) keysCorpus = argv[++i];
         else if (arg == "--romaji" && i + 1 < argc) romaji = argv[++i];
-        else if (arg == "--typo" && i + 1 < argc) costs.typo = std::stoll(argv[++i]);
+        else if (arg == "--typo-per-nat" && i + 1 < argc) costs.perNat = std::stoll(argv[++i]);
         else if (arg == "--typo-early" && i + 1 < argc) costs.earlyPercent = std::stoll(argv[++i]);
         else if (arg == "--typo-late" && i + 1 < argc) costs.latePercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-replaced" && i + 1 < argc) costs.replacedPercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-dropped" && i + 1 < argc) costs.droppedPercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-added" && i + 1 < argc) costs.addedPercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-swapped" && i + 1 < argc) costs.swappedPercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-repeated" && i + 1 < argc) costs.repeatedPercent = std::stoll(argv[++i]);
+        else if (arg == "--slip-cost" && i + 1 < argc) {
+            if (!costs.slips.Set(argv[++i])) {
+                std::cerr << "--slip-cost: not a slip kind=nats: " << argv[i] << "\n";
+                return 2;
+            }
+        }
         else if (arg == "--typo-lattice") costs.contextDecides = false;
-        else if (arg == "--typo-vowels-only") costs.consonantsDropped = false;
-        else if (arg == "--typo-no-vowel-swaps") costs.vowelsReplaced = false;
+        else if (arg == "--typo-vowels-only") costs.slips.consonantsDropped = false;
+        else if (arg == "--typo-no-vowel-swaps") costs.slips.vowelsReplaced = false;
         else if (arg == "--typo-keep" && i + 1 < argc) costs.keepTypedBy = std::stoll(argv[++i]);
         else if (arg == "--dump-phrases" && i + 1 < argc) dumpPhrases = argv[++i];
         else if (arg == "--write-sentences" && i + 1 < argc) writeSentences = argv[++i];

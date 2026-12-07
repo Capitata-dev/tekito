@@ -752,9 +752,10 @@ protected:
     // は|秘めまして, and はじめまして).
     void AddSlipCandidates(PhraseState& phrase) const;
     void AddSlipCandidatesFor(PhraseState& phrase) const;
-    // The readings of `keys` with one slip undone that read as known words
-    // at most kSlipMargin less likely than `typedCost`, likeliest first,
-    // each with its likeliest text; readings in `skip` are left out.
+    // The readings of `keys` with one slip undone (KeySlipsAt) that read as
+    // known words at most kSlipMargin less likely than `typedCost`, each with
+    // its likeliest text, likeliest first with what the slip costs;
+    // readings in `skip` are left out.
     [[nodiscard]] std::vector<std::pair<PhraseCandidate, std::wstring>> SlipReadings(
         const std::wstring& keys, std::set<std::wstring> skip, std::int64_t typedCost) const;
     // Whether `corrected` splits into phrases where `reading` did (phrases
@@ -893,7 +894,7 @@ protected:
     // reads the whole sentence on Enter).
     [[nodiscard]] virtual bool AiReadsConversions() const noexcept { return true; }
     // How much likelier keys with a slip undone must read (ComposerSlips).
-    [[nodiscard]] virtual double SlipGate() const noexcept { return 12.0; }
+    [[nodiscard]] virtual double SlipGate() const noexcept { return 3.0; }
     // Whether the segments mark English (Mix underlines it).
     [[nodiscard]] virtual bool MarksEnglish() const noexcept { return false; }
     // Whether a chunk of English is chosen (Mix): no kanji variants or

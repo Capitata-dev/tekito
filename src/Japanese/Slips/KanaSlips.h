@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Foundation/MappedFile.h"
+#include "Japanese/Slips/KeySlips.h"
 
 #include <array>
 #include <cstddef>
@@ -18,9 +19,9 @@ class RomajiTable;
 // The japanese-slips pack (ja-slips-v1,
 // scripts/ja/build-japanese-slips-pack.py): what reads as Japanese kana,
 // to find slips in typed keys before conversion. Keys are read with one
-// or two edits (a key dropped, an extra key, a neighbor or another key,
-// two keys swapped); a kana n-gram model ranks thousands of the readings
-// that makes and a small kana LSTM scores the best few. Mapped and read
+// or two slips undone (KeySlipsAt, with any key for another too); a kana
+// n-gram model ranks thousands of the readings that makes, less what the
+// slips cost, and a small kana LSTM scores the best few. Mapped and read
 // in place.
 class KanaSlips final {
 public:
@@ -41,9 +42,10 @@ public:
         std::vector<Edit> edits;
     };
     // The keys as typed first, then the likeliest corrected readings, best
-    // first (at most `count` of them). Empty when the keys are too long or
-    // the pack is missing.
-    [[nodiscard]] std::vector<Reading> Find(std::wstring_view keys, const RomajiTable& table, std::size_t count) const;
+    // first (at most `count` of them), the slips costing `costs`. Empty
+    // when the keys are too long or the pack is missing.
+    [[nodiscard]] std::vector<Reading> Find(std::wstring_view keys, const RomajiTable& table, std::size_t count,
+                                            const KeySlipCosts& costs = {}) const;
 
     // ln p of `kana` by the n-gram model and by the LSTM (for tests).
     [[nodiscard]] double NgramLogProbability(std::wstring_view kana) const;

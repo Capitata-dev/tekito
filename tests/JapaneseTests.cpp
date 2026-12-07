@@ -2925,6 +2925,56 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
     Require(!converter.Align(L"きかいがとまる", L"機械が止まった").has_value(), "a text that is not the reading lines up with nothing");
 }
 
+// The one list of romaji slips the three slip finders share: each slip
+// undone and its kind, the Japanese kinds (ん, っ, long vowels) apart.
+void TestKeySlips() {
+    using tekito::japanese::ClassifyKeySlip;
+    using tekito::japanese::KeySlipKind;
+    const auto kind = [](std::wstring_view typed, std::size_t begin, std::size_t end, std::wstring_view with) {
+        return ClassifyKeySlip(typed, begin, end, with);
+    };
+    Require(kind(L"jaze", 0, 1, L"k") == KeySlipKind::NearKey, "a neighboring key");
+    Require(kind(L"miro", 3, 4, L"u") == KeySlipKind::OtherVowel, "a vowel for another");
+    Require(kind(L"kaze", 0, 1, L"w") == KeySlipKind::OtherKey, "a key far away");
+    Require(kind(L"kta", 1, 1, L"i") == KeySlipKind::DroppedVowel, "a vowel left out");
+    Require(kind(L"katan", 2, 2, L"n") == KeySlipKind::DroppedN, "the n of ん left out before a consonant");
+    Require(kind(L"kakunino", 7, 7, L"n") == KeySlipKind::DroppedNn, "the second n of nn left out before a vowel");
+    Require(kind(L"nomiai", 4, 4, L"t") == KeySlipKind::DroppedConsonant, "a consonant left out");
+    Require(kind(L"mota", 2, 2, L"t") == KeySlipKind::DroppedDouble && kind(L"mota", 3, 3, L"t") == KeySlipKind::DroppedDouble,
+            "the doubled consonant of っ left out, either side of the key");
+    Require(kind(L"kyo", 3, 3, L"u") == KeySlipKind::DroppedLong, "the u of a long vowel left out");
+    Require(kind(L"ookuru", 1, 2, L"") == KeySlipKind::Repeated && kind(L"ookuru", 0, 1, L"") == KeySlipKind::Repeated,
+            "a key typed twice, either of the two");
+    Require(kind(L"kaiser", 4, 5, L"") == KeySlipKind::ExtraNear, "an extra key beside its neighbor");
+    Require(kind(L"kaper", 2, 3, L"") == KeySlipKind::ExtraOther, "any other extra key");
+    Require(kind(L"kaer", 2, 4, L"re") == KeySlipKind::Swapped, "two keys swapped");
+    Require(!kind(L"kare", 0, 2, L"xy").has_value(), "two keys changed is no one slip");
+
+    // Every slip at a key, undone: what the lattice and the list look for,
+    // and the far keys only when asked for.
+    tekito::japanese::KeySlipCosts costs;
+    std::vector<tekito::japanese::KeySlipEdit> edits;
+    tekito::japanese::KeySlipsAt(L"miro", 3, costs, false, edits);
+    const auto has = [&](std::wstring_view with, KeySlipKind k) {
+        return std::any_of(edits.begin(), edits.end(), [&](const auto& e) { return e.with == with && e.kind == k; });
+    };
+    Require(has(L"u", KeySlipKind::OtherVowel) && has(L"p", KeySlipKind::NearKey) && !has(L"z", KeySlipKind::OtherKey),
+            "a vowel or a neighbor for the key, no far key");
+    Require(has(L"", KeySlipKind::ExtraOther) && has(L"n", KeySlipKind::DroppedConsonant), "the key extra, a key left out");
+    edits.clear();
+    tekito::japanese::KeySlipsAt(L"miro", 3, costs, true, edits);
+    Require(has(L"z", KeySlipKind::OtherKey), "far keys when asked for");
+    costs.vowelsReplaced = false;
+    costs.consonantsDropped = false;
+    edits.clear();
+    tekito::japanese::KeySlipsAt(L"miro", 3, costs, false, edits);
+    Require(!has(L"a", KeySlipKind::OtherVowel) && has(L"i", KeySlipKind::NearKey) && !has(L"k", KeySlipKind::DroppedConsonant),
+            "vowels and consonants left alone when turned off");
+
+    Require(costs.Set("near-key=4.5") && costs.Cost(KeySlipKind::NearKey) == 4.5, "a kind's cost set by name");
+    Require(!costs.Set("near=4.5") && !costs.Set("near-key=x"), "an unknown kind or a bad number is refused");
+}
+
 // The slip finder (japanese-slips): ln p of kana by the n-grams and the
 // LSTM as tests/data/ja/make-japanese-slips-mini.py worked them out, the
 // readings it offers, and the composer going back to what was typed.
@@ -3398,6 +3448,7 @@ int main(int argc, char** argv) {
     TestUserWords(*table, *pack);
     TestSpecialConversions(*table, *pack);
     TestSentenceReranker(*table, *pack);
+    TestKeySlips();
     TestKanaSlips(*table, *pack);
     TestCandidateOrder(*table, *pack);
     TestMixEnglishSlips(*table, *pack);

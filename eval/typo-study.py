@@ -123,7 +123,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--no-english-engine", action="store_true", help="Mix as before English Auto spelled it")
-    parser.add_argument("--ja-args", default="", help="more arguments for tekito_ja_eval (--typo-dropped 60)")
+    parser.add_argument("--ja-args", default="", help="more arguments for tekito_ja_eval (--slip-cost dropped-vowel=2.0)")
     parser.add_argument("--next-word", action="store_true", help="English: look at each word again at the next")
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)

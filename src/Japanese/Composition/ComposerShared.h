@@ -149,9 +149,7 @@ inline std::wstring ChangeCase(std::wstring text, int letterCase) {
     return text;
 }
 
-// Slip candidates for the list (AddSlipCandidates). Any letter may have been
-// left out here: the first choice only undoes the likelier slips.
-constexpr std::wstring_view kSlipDroppedKeys = L"aiueonkgsztdhbpmyrwjfc";
+// Slip candidates for the list (AddSlipCandidates).
 constexpr std::size_t kSlipPhraseKeys = 16;
 // A whole input up to this many keys gets this many whole-input readings.
 constexpr std::size_t kWholeSlipKeys = 20;
