@@ -40,6 +40,8 @@ public:
             std::wstring with;
         };
         std::vector<Edit> edits;
+        // What the edits cost, in nats (already taken from score).
+        double cost{0};
     };
     // The keys as typed first, then the likeliest corrected readings, best
     // first (at most `count` of them), the slips costing `costs`. Empty

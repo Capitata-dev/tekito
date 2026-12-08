@@ -424,7 +424,7 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
     });
     for (std::size_t k = 0; k < order.size() && out.size() <= count; ++k) {
         const std::size_t i = order[k];
-        Reading reading{Applied(keys, founds[i]->spans), pool[i], neural[i] - founds[i]->cost, {}};
+        Reading reading{Applied(keys, founds[i]->spans), pool[i], neural[i] - founds[i]->cost, {}, founds[i]->cost};
         for (const Span* span : founds[i]->spans) reading.edits.push_back({span->begin, span->end, span->with});
         std::sort(reading.edits.begin(), reading.edits.end(), [](const auto& a, const auto& b) { return a.begin < b.begin; });
         out.push_back(std::move(reading));

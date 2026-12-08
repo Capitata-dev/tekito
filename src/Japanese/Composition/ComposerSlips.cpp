@@ -6,40 +6,46 @@
 namespace tekito::japanese {
 
 bool JapaneseComposer::FixSlips() {
-    // Readings with slips undone must beat the keys as typed by a gate
+    // Each reading with slips undone must beat the keys as typed by a gate
     // (SlipGate: nats, kana LSTM less what the slips cost, KeySlips.h) to
-    // be converted at all; then the conversions are weighed with the
-    // sentence model, the kana score counting half. Chosen on dev sets
-    // only, one slip and two a sentence, with the slips' costs as they are:
-    // two slips undone 3 (higher lost sentences with two slips); one slip
+    // be converted at all; one that fails does not stop a later one with
+    // more slips and a lower gate. Gates chosen on dev sets only, one slip
+    // and two a sentence, with the slips' costs as they are: two slips
+    // undone 3 (higher lost sentences with two slips); one slip
     // undone 8, as the key lattice undoes one slip with the words in view
     // (5 already changed sentences typed right: 借りた傘 to から高さ, 索引 to
     // 作品). A Mix chunk is shorter than a sentence and has less to go on:
     // 8 for both (3 changed chunks typed right).
-    // ...and the corrected conversion must then win by this much. More
-    // than one corrected reading tried loses: the sentence model likes the
-    // shorter ones.
+    // The conversions are then weighed as a noisy channel: ln p of the kana
+    // (kana LSTM) + ln p of the sentence (sentence model) - what the slips
+    // cost, the keys as typed winning by kSlipMargin nats. Two models weigh
+    // the words against one cost, so the cost counts kSlipCostWeight times.
+    // Chosen on dev sets only, none typed right changed: at 1 readings with
+    // a kana dropped won (あるよ to ある), at 2 slips were left in; the three
+    // best readings tried, five no better and slower.
     constexpr double kSlipMargin = 3.0;
-    constexpr std::size_t kSlipTries = 1;
-    constexpr double kKanaWeight = 0.5;
+    constexpr std::size_t kSlipTries = 3;
+    constexpr double kSlipCostWeight = 1.5;
     const std::wstring keys = Keys(false);
     const auto found = slips_->Find(keys, *table_, kSlipTries, keyConverter_ ? keyConverter_->SlipCosts() : KeySlipCosts{});
     const auto passes = [&](const KanaSlips::Reading& reading) {
         return reading.score - found[0].score > SlipGate(reading.edits.size());
     };
-    if (found.size() < 2 || !passes(found[1])) return false;
+    if (found.size() < 2) return false;
 
     struct Converted {
         std::vector<PhraseState> phrases;
         std::wstring reading;
         std::vector<std::size_t> keyAt;
-        double score{0};
+        double kana{0};  // ln p by the kana LSTM
+        double cost{0};  // what the slips cost, nats
     };
     // Corrected keys converted as typed keys are, their key positions taken
     // back to the typed keys (none inside what was put in).
     const auto convert = [&](const KanaSlips::Reading& fixed) {
         Converted out;
-        out.score = fixed.score;
+        out.kana = fixed.score + fixed.cost;
+        out.cost = fixed.cost;
         std::vector<Phrase> converted;
         if (auto conversion = keyConverter_ ? keyConverter_->Convert(fixed.keys, context_, WordsWithEnglish(), userDictionary_)
                                             : std::nullopt) {
@@ -85,7 +91,7 @@ bool JapaneseComposer::FixSlips() {
     };
     std::vector<Converted> tried;
     for (std::size_t i = 1; i < found.size() && i <= kSlipTries; ++i) {
-        if (!passes(found[i])) break;
+        if (!passes(found[i])) continue;
         auto converted = convert(found[i]);
         if (!converted.phrases.empty()) tried.push_back(std::move(converted));
     }
@@ -102,10 +108,10 @@ bool JapaneseComposer::FixSlips() {
         std::vector<std::wstring> sentences{sentenceOf(phrases_)};
         for (const auto& t : tried) sentences.push_back(sentenceOf(t.phrases));
         const auto logProbabilities = reranker_->LogProbabilities(sentences, precedingText_, &rerankerMemory_);
-        double best = kKanaWeight * found[0].score + logProbabilities[0] + kSlipMargin;
+        double best = found[0].score + logProbabilities[0] + kSlipMargin;
         chosen = tried.size();
         for (std::size_t i = 0; i < tried.size(); ++i) {
-            const double score = kKanaWeight * tried[i].score + logProbabilities[i + 1];
+            const double score = tried[i].kana + logProbabilities[i + 1] - kSlipCostWeight * tried[i].cost;
             if (score > best) {
                 best = score;
                 chosen = i;

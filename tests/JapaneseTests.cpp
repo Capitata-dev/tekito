@@ -3039,7 +3039,7 @@ void TestKanaSlips(const RomajiTable& table, const MiniPack& pack) {
     // its edits made.
     const std::wstring typed = L"kyouhaiitenkideune.";
     const auto found = slips.Find(typed, table, 5);
-    Require(!found.empty() && found.front().keys == typed && found.front().edits.empty(), "the typed keys come first");
+    Require(!found.empty() && found.front().keys == typed && found.front().edits.empty() && found.front().cost == 0, "the typed keys come first");
     for (std::size_t i = 1; i < found.size(); ++i) {
         std::wstring keys;
         std::size_t at = 0;
@@ -3050,6 +3050,7 @@ void TestKanaSlips(const RomajiTable& table, const MiniPack& pack) {
         keys += typed.substr(at);
         Require(keys == found[i].keys && keys != typed, "a reading is the typed keys with its edits");
         Require(found[i].edits.size() <= 2, "at most two slips are undone");
+        Require(found[i].cost > 0, "a reading says what its slips cost");
         Require(i == 1 || found[i].score <= found[i - 1].score, "readings come best first");
     }
     Require(slips.Find(std::wstring(400, L'a'), table, 5).empty(), "very long input is left alone");
