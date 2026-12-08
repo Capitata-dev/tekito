@@ -22,7 +22,8 @@ bool JapaneseComposer::FixSlips() {
     // the words against one cost, so the cost counts kSlipCostWeight times.
     // Chosen on dev sets only, none typed right changed: at 1 readings with
     // a kana dropped won (あるよ to ある), at 2 slips were left in; the three
-    // best readings tried, five no better and slower.
+    // best readings tried (Space p95 on sentences with slips ~175 -> ~195 ms),
+    // five no better and slower.
     constexpr double kSlipMargin = 3.0;
     constexpr std::size_t kSlipTries = 3;
     constexpr double kSlipCostWeight = 1.5;
@@ -40,15 +41,19 @@ bool JapaneseComposer::FixSlips() {
         double kana{0};  // ln p by the kana LSTM
         double cost{0};  // what the slips cost, nats
     };
-    // Corrected keys converted as typed keys are, their key positions taken
-    // back to the typed keys (none inside what was put in).
-    const auto convert = [&](const KanaSlips::Reading& fixed) {
+    // Corrected keys converted, their key positions taken back to the typed
+    // keys (none inside what was put in). The likeliest as typed keys are,
+    // so the key lattice may undo one more slip; the others as their kana
+    // only: the key lattice is most of the time (17 of 20 ms a reading), and
+    // on dev sets it changed 7 of 1800 sentences with slips for them.
+    const auto convert = [&](const KanaSlips::Reading& fixed, bool searchKeys) {
         Converted out;
         out.kana = fixed.score + fixed.cost;
         out.cost = fixed.cost;
         std::vector<Phrase> converted;
-        if (auto conversion = keyConverter_ ? keyConverter_->Convert(fixed.keys, context_, WordsWithEnglish(), userDictionary_)
-                                            : std::nullopt) {
+        if (auto conversion = keyConverter_ && searchKeys
+                                  ? keyConverter_->Convert(fixed.keys, context_, WordsWithEnglish(), userDictionary_)
+                                  : std::nullopt) {
             out.reading = ApplyTypingStyle(std::move(conversion->reading));
             out.keyAt = std::move(conversion->keyAt);
             converted = std::move(conversion->phrases);
@@ -92,7 +97,7 @@ bool JapaneseComposer::FixSlips() {
     std::vector<Converted> tried;
     for (std::size_t i = 1; i < found.size() && i <= kSlipTries; ++i) {
         if (!passes(found[i])) continue;
-        auto converted = convert(found[i]);
+        auto converted = convert(found[i], tried.empty());
         if (!converted.phrases.empty()) tried.push_back(std::move(converted));
     }
     if (tried.empty()) return false;
