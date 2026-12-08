@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Attribution/AttributionWeights.h"
 #include "Japanese/Text/WrittenForms.h"
 #include <cstddef>
 #include <cstdint>
@@ -45,14 +46,6 @@ public:
         // A name of the japanese-english pack this well known (log2 of
         // Wikipedia editions) is English even when it reads as romaji.
         double knownName{6.5};
-        // A word written in Latin letters in Japanese text this often (log10
-        // per million sentences) is English in Japanese too (API, Amazon);
-        // one seen less (take, same) is Japanese there.
-        double inJapaneseText{1.6};
-        // Romaji that reads as Japanese this cheaply per kana (して, まで,
-        // でも) stays Japanese beside other English; dearer (data: だた,
-        // game: げめ) is the English.
-        std::int64_t everydayPerKana{2000};
     };
 
     ChunkJudge(const RomajiTable& table, const JapaneseConverter& converter, const KeyConverter* slips,
@@ -81,19 +74,22 @@ public:
     // How `keys` are written as English in Japanese text, whatever language
     // they were taken as (jira: Jira, csv: CSV, data: data).
     [[nodiscard]] std::wstring EnglishWritten(std::wstring_view keys) const { return WordAsWritten(keys, true); }
+    // Keys taken as English after these chunks (as Judge's arguments), as
+    // Judge writes English: by their name, or put right as English Auto
+    // does (safati: Safari); for a chunk the sentence takes as English
+    // after all.
+    [[nodiscard]] std::wstring SpelledEnglish(std::wstring_view keys, std::size_t englishBefore, bool japaneseInSentence,
+                                              const EnglishSpelling* spelling, std::wstring_view before) const;
     // How English the letters are against romaji (cappuccino against
     // kyouha), for English no list has; nullptr: off.
     void SetLetterOdds(const LetterOdds* odds) noexcept { letterOdds_ = odds; }
-    // A chunk that reads both ways is English when the sentence has other
-    // English in it (`before` in Judge) and its romaji is no everyday
-    // Japanese (Thresholds::everydayPerKana); and a sentence of three
-    // chunks or more that are all English words is English (take the same
-    // road). On by default.
-    void SetEnglishAround(bool on) noexcept { englishAround_ = on; }
-    // A chunk that reads both ways is English when the next chunk starts
-    // with a particle (note | ninikki). On by default.
-    void SetParticleAfter(bool on) noexcept { particleAfter_ = on; }
-
+    // The weights a chunk is weighed by, as Space judges it and in a whole
+    // sentence (AttributionWeights.h's fitted ones by default; tests set
+    // weights of known values).
+    void SetWeights(const AttributionWeights& space, const AttributionWeights& sentence) noexcept {
+        spaceWeights_ = space;
+        sentenceWeights_ = sentence;
+    }
     // `keys` may be the start of a common English word (meetin: meeting), so
     // Mix's live conversion leaves them as typed.
     [[nodiscard]] bool MayStartEnglishWord(std::wstring_view keys) const noexcept;
@@ -103,13 +99,13 @@ public:
         std::wstring written;
         // It reads as either language: the other one is as likely.
         bool either{false};
-        // English only for the other English in the sentence (SetEnglishAround).
-        bool byEnglishAround{false};
         // A known English word or name (not just keys that make no kana).
         bool word{false};
         // Japanese: the keys as meant, when they are a slip of a particle
         // (dr: de), too short for slip correction.
         std::wstring meant;
+        // Decided by the weights (AttributionWeights), not by a rule.
+        bool weighed{false};
     };
     // `keys`: lower-case letters. `englishBefore`: English chunks right
     // before this one. `japaneseInSentence`: the sentence so far has
@@ -155,6 +151,65 @@ public:
     // English, not kana.
     [[nodiscard]] static bool ForeignLetters(std::wstring_view word, bool lastConsonant = true) noexcept;
 
+    // What a chunk's keys tell of each language, nothing decided: the same
+    // keys give the same evidence wherever they are (Article 5's evidence
+    // layer; the context is the sequence's).
+    struct Evidence {
+        std::size_t length{0};
+        bool letters{false};   // a to z only
+        bool readable{false};  // romaji reads all of it
+        std::wstring kana;
+        // Letters romaji uses only for small kana and ヴ (l, q, x, v, c
+        // without h).
+        bool rareLetters{false};
+        // log10 score of the frequency pack (0: not listed).
+        double englishScore{0};
+        // A well-known name, or one written with capitals inside (GitHub).
+        bool name{false};
+        // A written form of its own (RAM), and one all in capitals.
+        bool ownForm{false};
+        bool acronym{false};
+        // How often Japanese text writes it in Latin letters (log10 per
+        // million sentences); none when it does not or the counts are
+        // missing.
+        std::optional<double> inJapaneseText;
+        // ln odds of English letters against romaji (LetterOdds; 0: none).
+        double letterOdds{0};
+        // The best Japanese conversion's cost per kana (connection matrix
+        // units), of the reading a slip correction makes when romaji cannot
+        // read the keys; none when the keys make no kana or nothing
+        // converts.
+        std::optional<double> japaneseCostPerKana;
+        bool japaneseWord{false};  // one dictionary word
+        bool katakana{false};      // the best conversion is all katakana
+        // A loanword written in katakana as the romaji spells it (anime).
+        bool ownKatakana{false};
+        // English run into Japanese after it (pcwotukau), and Japanese with
+        // English typed into it that splits (meetingde).
+        bool englishThenJapanese{false};
+        bool splits{false};
+        // Keys romaji cannot read that a slip correction makes Japanese of.
+        bool slipMakesJapanese{false};
+        // English Auto puts the keys right to another word (rveiew: review).
+        bool spelledAsWord{false};
+        // ... and how well known the word is (log10 score; 0: none).
+        double spelledScore{0};
+        // Known English words that make up all of it (seeyouonmonday).
+        std::size_t runTogetherWords{0};
+        // A particle (ni, de, ga, to), and keys that start with one as the
+        // conversion reads them, as a chunk after English does (ninikki
+        // after note: に日記; not yakitsukete: 焼き付けて).
+        bool particle{false};
+        bool startsWithParticle{false};
+        bool startsWithWo{false};  // を, which starts no word
+    };
+    [[nodiscard]] Evidence Gather(std::wstring_view keys, const EnglishSpelling* spelling = nullptr) const;
+    // What the start of a chunk tells to the chunks before it: the letters
+    // up to the first mark, how romaji reads them, their English score,
+    // their conversion and the particle it starts with (the rest of the
+    // evidence left out).
+    [[nodiscard]] Evidence Glance(std::wstring_view keys) const;
+
     // A whole sentence typed in chunks (keys without the punctuation after
     // them), judged as a whole: first left to right as typed, then each
     // chunk again with the English and Japanese on both sides of it (my
@@ -164,9 +219,14 @@ public:
                                                        bool englishSentences = true) const;
 
 private:
+    // Judge, keeping the evidence of a chunk weighed in `gathered` (for
+    // JudgeSentence).
+    [[nodiscard]] Judgement JudgeKeeping(std::wstring_view keys, std::size_t englishBefore, bool japaneseInSentence,
+                                         const EnglishSpelling* spelling, std::wstring_view before,
+                                         bool englishSentences, bool englishFirst, Evidence* gathered) const;
     [[nodiscard]] Judgement JudgeLanguage(std::wstring_view keys, std::size_t englishBefore, bool japaneseInSentence,
                                           const EnglishSpelling* spelling, std::wstring_view before,
-                                          bool englishSentences, bool englishFirst) const;
+                                          bool englishSentences, bool englishFirst, Evidence* gathered) const;
     // `written` in small letters as a name writes it (CSV), or as it is.
     // `inJapanese`: among Japanese, where a name that is a word too is
     // written as the name (safari: Safari).
@@ -178,6 +238,36 @@ private:
     // word not as a name list's acronym (is, not IS).
     [[nodiscard]] std::wstring WordAsWritten(std::wstring_view word, bool inJapanese) const;
     [[nodiscard]] std::wstring WrittenAs(std::wstring_view word, bool inJapanese = true) const;
+    // How English writes keys (github: GitHub, ram: RAM): a name, a word,
+    // and a written form of its own all in capitals; `englishSoFar`: in an
+    // English sentence, where a word that is plain English too (line) is
+    // not written by its own name.
+    struct EnglishForm {
+        std::wstring written;
+        bool name{false};
+        bool word{false};
+        bool acronym{false};
+    };
+    [[nodiscard]] EnglishForm FormOf(std::wstring_view keys, double score, bool englishSoFar) const;
+    // What the chunks after a chunk tell of it, for a whole sentence: the
+    // next starts with a particle (meeting dehanasu; wo apart), the next is
+    // plainly Japanese, one after it is.
+    struct Ahead {
+        bool nextParticle{false};  // other than wo
+        bool nextWo{false};
+        bool nextJapanese{false};
+        bool japaneseAfter{false};
+        // The chunk after the next starts with a particle (rest api to
+        // graphql wohikaku: と).
+        bool particleAfterNext{false};
+    };
+    // ln odds of English for a chunk with this evidence among these chunks
+    // (AttributionWeights).
+    [[nodiscard]] double EnglishLogit(const AttributionWeights& weights, const Evidence& evidence,
+                                      std::size_t englishBefore, bool japaneseInSentence, bool grammarBefore,
+                                      const Ahead& ahead = {}) const;
+    // English text with a grammar word in it (is, the, a).
+    [[nodiscard]] bool GrammarIn(std::wstring_view text) const;
     // An English word run into Japanese after it, starting with a particle
     // (pcwotukau: pcを使う); not when the keys are an English word.
     [[nodiscard]] bool EnglishThenJapanese(std::wstring_view keys) const;
@@ -195,9 +285,9 @@ private:
     const WrittenForms* englishNames_{nullptr};
     const WrittenForms* productNames_{nullptr};
     const LetterOdds* letterOdds_{nullptr};
-    bool englishAround_{true};
-    bool particleAfter_{true};
     Thresholds thresholds_;
+    AttributionWeights spaceWeights_{kSpaceWeights};
+    AttributionWeights sentenceWeights_{kSentenceWeights};
 };
 
 }  // namespace tekito::japanese

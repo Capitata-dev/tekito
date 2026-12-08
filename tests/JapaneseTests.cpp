@@ -75,6 +75,38 @@ void Require(bool condition, const char* message) {
     }
 }
 
+// Weights of known values for Mix's judge (ChunkJudge::SetWeights): the
+// fitted ones weigh evidence these tests' small packs do not have, so what
+// the tests expect follows from these instead.
+tekito::japanese::AttributionWeights TestWeights(bool sentence) {
+    tekito::japanese::AttributionWeights w;
+    w.bias = -1;
+    w.readable = -4;
+    w.englishScore = 1;
+    w.noJapanese = 4;
+    w.ownForm = 3;
+    w.englishThenJapanese = -6;
+    w.slipMakesJapanese = -1;
+    w.spelledScore = 1;
+    w.englishBeforeSpelled = 1;
+    w.particle = -6;
+    w.englishRun = 4.5;
+    w.japaneseInSentence = -1;
+    w.grammarBefore = 3;
+    w.englishBeforeScore = 1;
+    if (sentence) {
+        w.nextParticle = 3;
+        w.nextWo = 3;
+        w.japaneseAfter = -1;
+        w.particleBeforeParticle = -6;
+    }
+    return w;
+}
+
+void UseTestWeights(tekito::japanese::ChunkJudge& judge) {
+    judge.SetWeights(TestWeights(false), TestWeights(true));
+}
+
 void RequireText(std::wstring_view actual, std::wstring_view expected, const char* message) {
     if (actual != expected) {
         std::cerr << "FAILED: " << message << "\n  expected: " << Utf8(expected)
@@ -1404,7 +1436,8 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         }
     } scores;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
-    const tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
+    tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
+    UseTestWeights(judge);
     Require(judge.Judge(L"github", 0).english, "keys that make no kana and are a word are English");
     Require(judge.Judge(L"push", 0).english, "push is English");
     Require(judge.Judge(L"chatgpt", 0).english, "keys that make no kana and no Japanese are English");
@@ -3105,7 +3138,8 @@ void TestMixEnglishSlips(const RomajiTable& table, const MiniPack& pack) {
     const tekito::ExternalFrequencyProvider scores(tekito::ExternalFrequencyProvider::DefaultPath());
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);
-    const tekito::japanese::ChunkJudge judge(table, converter, &keys, scores, nullptr);
+    tekito::japanese::ChunkJudge judge(table, converter, &keys, scores, nullptr);
+    UseTestWeights(judge);
     const auto channel = judge.Judge(L"chaannel", 0, true, &spelling);
     Require(channel.english && channel.written == L"channel", "chaannel in Japanese is channel with a key typed twice");
     const auto review = judge.Judge(L"reviw", 1, true, &spelling, L"code ");
@@ -3132,8 +3166,8 @@ void TestWrittenForms(const RomajiTable& table, const MiniPack& pack) {
     Require(asrock.english && asrock.written == L"ASRock", "asrock is ASRock");
     const auto uefi = judge.Judge(L"uefi", 0, true);
     Require(uefi.english && uefi.written == L"UEFI", "an acronym that reads as romaji is English (uefi: UEFI, not 上フィ)");
-    RequireText(judge.Judge(L"line", 0, true).written, L"LINE", "line in Japanese is LINE");
-    RequireText(judge.Judge(L"line", 2, false).written, L"line", "and line in an English sentence stays line");
+    RequireText(judge.SpelledEnglish(L"line", 0, true, nullptr, {}), L"LINE", "line in Japanese is LINE");
+    RequireText(judge.SpelledEnglish(L"line", 2, false, nullptr, {}), L"line", "and line in an English sentence stays line");
 
     // A word English writes with a hyphen, typed without it, stays as typed
     // (either is right) and is offered with it, as written (usbc: USB-C).
@@ -3190,10 +3224,11 @@ void TestWrittenForms(const RomajiTable& table, const MiniPack& pack) {
     std::filesystem::remove(unusualFile, ignored);
 }
 
-// A loanword written in katakana as its romaji spells it (anime: アニメ)
-// is Japanese in Mix, unless Japanese text writes it in Latin letters
-// (amazon: Amazon). The counts come from a japanese-english pack written
-// here; the words from the mini dictionary (あにめをみた, あまぞんでかった).
+// How often Japanese text writes a word in Latin letters tells a loanword
+// (anime: アニメ) from a name Mix writes as English (amazon: Amazon), by
+// weights of known values. The counts come from a japanese-english pack
+// written here; the words from the mini dictionary (あにめをみた,
+// あまぞんでかった).
 void TestOwnKatakana(const RomajiTable& table, const MiniPack& pack) {
     const auto dir = std::filesystem::temp_directory_path() / L"tekito-test-japanese-english";
     std::filesystem::create_directories(dir);
@@ -3213,13 +3248,19 @@ void TestOwnKatakana(const RomajiTable& table, const MiniPack& pack) {
         }
     } scores;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
-    const tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, &names);
+    auto weights = TestWeights(false);
+    weights.writtenInJapanese = -3;
+    weights.inJapaneseText = 3;
+    tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, &names);
+    judge.SetWeights(weights, weights);
     const auto anime = judge.Judge(L"anime", 0, true);
     Require(!anime.english, "anime, which Japanese writes アニメ, is Japanese in a Japanese sentence");
     const auto amazon = judge.Judge(L"amazon", 0, true);
     Require(amazon.english, "amazon, which Japanese text writes in Latin letters, is English");
-    const tekito::japanese::ChunkJudge noCounts(table, converter, nullptr, scores, nullptr);
-    Require(noCounts.Judge(L"anime", 0, true).english, "without the counts a katakana loanword is English, as before");
+    tekito::japanese::ChunkJudge noCounts(table, converter, nullptr, scores, nullptr);
+    noCounts.SetWeights(weights, weights);
+    Require(noCounts.Judge(L"anime", 0, true).english == noCounts.Judge(L"amazon", 0, true).english,
+            "without the counts nothing tells them apart");
     std::error_code ignored;
     std::filesystem::remove_all(dir, ignored);
 }
@@ -3322,7 +3363,8 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
             return 0.0;
         }
     } scores;
-    const tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
+    tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
+    UseTestWeights(judge);
     const auto sake = judge.Judge(L"sake", 0);
     Require(!sake.english && sake.either, "sake reads both ways and is taken as Japanese");
     const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);

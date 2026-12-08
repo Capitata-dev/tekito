@@ -331,9 +331,12 @@ MixComposer::SettledChunk MixComposer::ChunkAsSettled() {
     if (word > 0) {
         const auto judged = JudgeChunk(chunk.keys);
         // Taken as Japanese, as English writes it all the same, for when the
-        // sentence takes it as English after all (jira: Jira).
+        // sentence takes it as English after all (jira: Jira, safati: Safari).
         const std::wstring written = TypedWithCapitals(chunk.keys).value_or(
-            judged.english || !chunkJudge_ ? judged.written : chunkJudge_->EnglishWritten(chunk.keys));
+            judged.english || !chunkJudge_
+                ? judged.written
+                : chunkJudge_->SpelledEnglish(chunk.keys, englishRun_, japaneseInSentence_,
+                                              englishCorrection_ ? englishSpelling_ : nullptr, englishText_));
         chunk.named = HasCapital(written);
         const std::wstring asWritten = EnglishAsWritten(written);
         chunk.capitalized = asWritten != written;

@@ -1018,6 +1018,10 @@ struct ChunkOptions {
     // Space, the next typed on, the whole committed with Enter at the end.
     bool hold{false};
     std::filesystem::path writeChunks;
+    // --chunk-evidence <path>: each chunk's evidence (ChunkJudge::Gather),
+    // one line each (source, id, chunk index, keys, the fields), to fit the
+    // attribution weights against the sets' answers.
+    std::filesystem::path chunkEvidence;
     // --reranker, --slips: the sentence check and the slip finder.
     std::filesystem::path rerankerPack;
     std::filesystem::path slipsPack;
@@ -1144,8 +1148,6 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     if (!std::getenv("TEKITO_EVAL_NO_LETTER_ODDS") && letterOdds.Open(options.pack.parent_path() / "japanese-letter-odds")) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetLetterOdds(&letterOdds);
     }
-    // TEKITO_EVAL_ENGLISH_AROUND=0: chunks that read both ways not judged
-    // by the English around them (ChunkJudge::SetEnglishAround).
     // TEKITO_EVAL_MIX_LIVE=1: Mix live conversion on, each key's display timed.
     const bool mixLive = [] {
         const char* value = std::getenv("TEKITO_EVAL_MIX_LIVE");
@@ -1153,13 +1155,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     }();
     if (mixLive) composer.SetMixLiveConversion(true);
     std::vector<double> keyMicroseconds;
-    if (const char* around = std::getenv("TEKITO_EVAL_ENGLISH_AROUND"); around && *around == '0') {
-        const_cast<tekito::japanese::ChunkJudge&>(judge).SetEnglishAround(false);
-    }
-    // TEKITO_EVAL_PARTICLE_AFTER=0: ChunkJudge::SetParticleAfter(false).
-    if (const char* after = std::getenv("TEKITO_EVAL_PARTICLE_AFTER"); after && *after == '0') {
-        const_cast<tekito::japanese::ChunkJudge&>(judge).SetParticleAfter(false);
-    }
+    std::vector<double> spaceMicroseconds;  // each chunk's Space (Convert)
     const auto parts = tekito::japanese::UserPartsOfSpeech::Load(options.pack / "pos.tsv");
     const auto noun = parts.For(tekito::japanese::UserWordKind::ProperNoun);
     if (!options.japaneseMode) composer.SetChunkJudge(&judge, noun ? noun->right : 0);
@@ -1185,6 +1181,8 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     }
     std::ofstream written;
     if (!options.writeChunks.empty()) written.open(options.writeChunks, std::ios::binary);
+    std::ofstream evidenceOut;
+    if (!options.chunkEvidence.empty()) evidenceOut.open(options.chunkEvidence, std::ios::binary);
 
     struct ChunkTotals {
         std::size_t rows{0}, exact{0}, errors{0}, characters{0};
@@ -1233,6 +1231,17 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
                                                 : judge.Judge(word, englishBefore, japaneseInSentence,
                                                               spelling.get(), englishText);
             const bool said = judgement.english;
+            if (evidenceOut && !word.empty()) {
+                const auto e = judge.Gather(word, spelling.get());
+                const auto optional = [](const std::optional<double>& v) { return v ? std::to_string(*v) : std::string("NA"); };
+                evidenceOut << row.source << '\t' << row.id << '\t' << chunkIndex << '\t' << Narrow(chunk) << '\t' << Narrow(word)
+                            << '\t' << e.letters << '\t' << e.readable << '\t' << e.rareLetters << '\t' << e.englishScore << '\t'
+                            << e.name << '\t' << e.ownForm << '\t' << e.acronym << '\t' << optional(e.inJapaneseText) << '\t'
+                            << e.letterOdds << '\t' << optional(e.japaneseCostPerKana) << '\t' << e.japaneseWord << '\t'
+                            << e.katakana << '\t' << e.ownKatakana << '\t' << e.englishThenJapanese << '\t' << e.splits << '\t'
+                            << e.slipMakesJapanese << '\t' << e.spelledAsWord << '\t' << e.runTogetherWords << '\t'
+                            << Narrow(e.kana) << '\t' << said << '\t' << judgement.either << '\t' << e.particle << '\t' << e.startsWithParticle << '\t' << e.spelledScore << '\n';
+            }
             englishBefore = said ? englishBefore + 1 : 0;
             if (!said) japaneseInSentence = true;
             if (std::wstring_view(L".!?").find(chunk.back()) != std::wstring_view::npos) japaneseInSentence = false;
@@ -1252,7 +1261,10 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
                     keyMicroseconds.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - keyStart).count());
                 }
             }
+            const auto spaceStart = std::chrono::steady_clock::now();
             composer.Convert();
+            spaceMicroseconds.push_back(
+                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - spaceStart).count());
             if (options.hold) continue;
             const auto choices = OnePickAway(composer);
             // TEKITO_EVAL_DUMP_LISTS=1: each chunk's list as shown.
@@ -1458,6 +1470,11 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     }
     for (const auto& [source, rows] : sentenceRows) {
         std::cout << source << ": sentence_judged_rows=" << 100.0 * sentenceRight[source] / rows << "%\n";
+    }
+    if (!spaceMicroseconds.empty()) {
+        std::cout << "mix space chunks=" << spaceMicroseconds.size() << " p50_ms=" << Percentile(spaceMicroseconds, 0.5) / 1000
+                  << " p95_ms=" << Percentile(spaceMicroseconds, 0.95) / 1000
+                  << " max_ms=" << Percentile(spaceMicroseconds, 1.0) / 1000 << "\n";
     }
     if (!keyMicroseconds.empty()) {
         std::cout << "mix live keys=" << keyMicroseconds.size() << " p50_ms=" << Percentile(keyMicroseconds, 0.5) / 1000
@@ -1826,6 +1843,7 @@ int main(int argc, char** argv) {
         else if (arg == "--sentence-judge") chunks.sentenceJudge = true;
         else if (arg == "--hold") chunks.hold = true;
         else if (arg == "--write-chunks" && i + 1 < argc) chunks.writeChunks = argv[++i];
+        else if (arg == "--chunk-evidence" && i + 1 < argc) chunks.chunkEvidence = argv[++i];
         else if (arg == "--dump-lattices" && i + 1 < argc) dumpLattices = argv[++i];
         else if (arg == "--edge-check" && i + 1 < argc) edgeCheck = argv[++i];
         else if (arg == "--dump-out" && i + 1 < argc) dumpOut = argv[++i];
