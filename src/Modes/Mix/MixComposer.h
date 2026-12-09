@@ -254,6 +254,10 @@ private:
     // The settled chunks and `current` (the chunk being typed, judged)
     // judged again as a whole sentence.
     void JudgeWholeSentence(std::optional<japanese::ChunkJudge::Judgement>& current, std::wstring_view currentKeys);
+    // Settled chunk `index`, shown as English and taken as Japanese by the
+    // sentence: keys romaji cannot read (gennihna) read again with the slip
+    // put right, as Japanese mode reads them (原因は).
+    void RereadWithSlip(std::size_t index);
     // The settled chunks' texts with other choices of theirs (a Japanese
     // chunk's other conversions, a chunk that reads both ways in the other
     // language), by the sum of their ranks, each text once; the first as

@@ -13,6 +13,7 @@
 #include "Japanese/Dictionary/Loanwords.h"
 #include "Ai/AiJudge.h"
 #include "Attribution/ChunkJudge.h"
+#include "Japanese/Conversion/EnglishTies.h"
 #include "English/RankingData.h"
 #include "Japanese/Text/KanaText.h"
 #include "Japanese/Text/KanjiSets.h"
@@ -1463,6 +1464,26 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         Require(japaneseFirst.Either() && !japaneseFirst.english, "sake reads either way and is Japanese first");
         const auto englishFirst = judge.Judge(L"sake", 0, true, nullptr, {}, true, true);
         Require(englishFirst.Either() && englishFirst.english && englishFirst.written == L"sake", "and English with English first");
+    }
+    {
+        // A word English took from Japanese (its meanings have the keys): the
+        // Japanese word, also with English first; English only after English.
+        const auto root = std::filesystem::temp_directory_path() / L"tekito-taken-test";
+        std::filesystem::create_directories(root / L"pairs");
+        std::filesystem::create_directories(root / L"senses");
+        std::ofstream(root / L"pairs" / L"pairs.tsv", std::ios::binary) << "drink\tsake\t1\n";
+        std::ofstream(root / L"senses" / L"senses.tsv", std::ios::binary) << "\xE9\x85\x92\talcohol,sake,drink\n";  // 酒
+        tekito::japanese::EnglishTies ties;
+        Require(ties.Open(root / L"pairs", root / L"senses"), "the test English ties open");
+        tekito::japanese::JapaneseConverter withTies(pack.dictionary, pack.matrix);
+        withTies.SetEnglishTies(&ties);
+        tekito::japanese::ChunkJudge takenJudge(table, withTies, nullptr, scores, nullptr);
+        UseTestWeights(takenJudge);
+        const auto taken = takenJudge.Judge(L"sake", 0, true, nullptr, {}, true, true);
+        Require(!taken.english && taken.taken == L"酒" && taken.verdict == tekito::japanese::ChunkJudge::Verdict::Japanese,
+                "a word English took from Japanese is that Japanese word");
+        Require(takenJudge.Judge(L"sake", 1).taken.empty(), "but not right after English");
+        Require(takenJudge.Judge(L"push", 0).taken.empty(), "an English word no Japanese word means stays English");
     }
     {
         const auto english = judge.JudgeSentence({L"i", L"push", L"to", L"home"});

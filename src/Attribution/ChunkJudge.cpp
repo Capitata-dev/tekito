@@ -3,6 +3,7 @@
 #include "English/EnglishSpelling.h"
 #include "Japanese/Romaji/RomajiReader.h"
 #include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Conversion/EnglishTies.h"
 #include "Japanese/Text/KanaText.h"
 #include "Japanese/Text/Particles.h"
 #include "Japanese/Slips/KeyConverter.h"
@@ -374,6 +375,23 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
             return judgement;
         }
     }
+    // A word English took from Japanese is Japanese among Japanese; English
+    // only right after English (I like sake). An English word of three
+    // letters or more: a dictionary's meanings also spell readings out (呉:
+    // go, as in 呉音), and one English uses (score 2 and more; not yamato,
+    // kanban). Not a name English writes with a capital (Tokyo): those stay
+    // as the weights take them.
+    constexpr std::size_t kTakenLetters = 3;
+    constexpr double kTakenScore = 2.0;
+    const bool capital = std::any_of(judgement.written.begin(), judgement.written.end(),
+                                     [](wchar_t c) { return std::iswupper(c) != 0; });
+    if (readable && englishBefore == 0 && keys.size() >= kTakenLetters && score >= kTakenScore && !name &&
+        !capital) {
+        if (auto taken = TakenFromJapanese(keys, kana)) {
+            judgement.taken = std::move(*taken);
+            return judgement;
+        }
+    }
     // The rest is weighed (AttributionWeights): English when the evidence
     // and the chunks before make it likelier; either way when it is close.
     // Not keys romaji cannot read as English outright: slip correction
@@ -400,6 +418,49 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
         }
     }
     return judgement;
+}
+
+std::optional<std::wstring> ChunkJudge::TakenFromJapanese(std::wstring_view keys, std::wstring_view kana) const {
+    const auto* ties = converter_.Ties();
+    if (!ties || kana.empty()) return std::nullopt;
+    const std::string english(keys.begin(), keys.end());
+    // Common words only (cost up to kCommonWord): not a rare one read the
+    // same (go: 碁, which would take Go the language). Not first among them:
+    // forms of verbs come before (さけ: 咲け, 裂け, then 酒).
+    constexpr std::int64_t kCommonWord = 5500;
+    // English writes the words without their long vowels (tofu: とうふ,
+    // judo: じゅうどう): the reading also with う after an o or u sound, at
+    // up to three places.
+    constexpr std::wstring_view kLongVowel = L"おこそとのほもよろごぞどぼぽょうくすつぬふむゆるぐずづぶぷゅ";
+    std::vector<std::size_t> places;
+    for (std::size_t i = 0; i < kana.size(); ++i) {
+        const bool doubled = i + 1 < kana.size() && kana[i + 1] == L'う';
+        if (kLongVowel.find(kana[i]) != std::wstring_view::npos && !doubled) places.push_back(i + 1);
+    }
+    constexpr std::size_t kPlaces = 3;
+    if (places.size() > kPlaces) places.resize(kPlaces);
+    for (std::size_t mask = 0; mask < (std::size_t{1} << places.size()); ++mask) {
+        std::wstring reading;
+        std::size_t from = 0;
+        for (std::size_t p = 0; p < places.size(); ++p) {
+            if (!(mask & (std::size_t{1} << p))) continue;
+            reading += kana.substr(from, places[p] - from);
+            reading += L'う';
+            from = places[p];
+        }
+        reading += kana.substr(from);
+        for (const auto& word : converter_.Words(reading)) {
+            const auto& text = word.text;
+            if (word.cost > kCommonWord) continue;
+            const bool katakana = std::all_of(text.begin(), text.end(), [](wchar_t c) {
+                return (c >= L'\x30A1' && c <= L'\x30FA') || c == L'\x30FC' || c == L'\x30FB';
+            });
+            if (katakana) continue;
+            const auto meanings = ties->Meanings(text);
+            if (std::find(meanings.begin(), meanings.end(), english) != meanings.end()) return text;
+        }
+    }
+    return std::nullopt;
 }
 
 bool ChunkJudge::GrammarIn(std::wstring_view text) const {

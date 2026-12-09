@@ -332,6 +332,21 @@ void MixComposer::CheckMixedByAi() {
 
 void MixComposer::AfterConversion() {
     sentenceChunks_.clear();
+    // A word English took from Japanese (sake): the word it is first (酒,
+    // not 避け read alone), also when English leaves its long vowel out.
+    if (judged_ && !judged_->english && !judged_->taken.empty() && phrases_.size() == 1) {
+        auto& candidates = phrases_.front().candidates;
+        const auto at = std::find_if(candidates.begin(), candidates.end(),
+                                     [&](const PhraseCandidate& c) { return c.text == judged_->taken; });
+        if (at != candidates.end()) {
+            std::rotate(candidates.begin(), at, at + 1);
+        } else {
+            // Read with a long vowel English leaves out (tofu: 豆腐).
+            PhraseCandidate taken{judged_->taken, candidates.empty() ? 0 : candidates.front().cost,
+                                  PhraseCandidate::Kind::Dictionary, false};
+            candidates.insert(candidates.begin(), std::move(taken));
+        }
+    }
     if (!chunkJudge_ || !sentenceCandidate_ || committing_ || settled_.empty() || !IsConverted() ||
         conversionReading_.empty() || phrases_.empty() || phrases_.front().candidates.empty()) {
         return;
@@ -461,6 +476,46 @@ void MixComposer::RecountSentence() {
     LowerSentenceStarts();
 }
 
+void MixComposer::RereadWithSlip(std::size_t index) {
+    auto& chunk = settled_[index];
+    if (!slipAutoApply_ || !keyConverter_ || !converter_ || chunk.keys.empty() ||
+        LeftoverLetters(ToFullWidthAscii(chunk.reading)) == 0) {
+        return;
+    }
+    // The marks typed after it go with it, as the chunk's own reading has them.
+    std::wstring keys = chunk.keys;
+    if (chunk.typed.size() > chunk.keys.size()) keys += chunk.typed.substr(chunk.keys.size());
+    SyncConverter();
+    const auto words = WordsWithEnglish(index);
+    auto conversion = keyConverter_->Convert(keys, chunk.context, words, userDictionary_);
+    if (!conversion || conversion->phrases.empty()) return;
+    // As the chunk being typed is converted (ComposerConversion): the key
+    // lattice's reading, then the likeliest slips weighed against it.
+    std::wstring reading = ApplyTypingStyle(std::move(conversion->reading));
+    std::vector<PhraseState> phrases;
+    std::swap(phrases_, phrases);
+    AddPhrases(std::move(conversion->phrases), reading);
+    std::swap(phrases_, phrases);
+    if (slips_ && table_) {
+        const std::wstring preceding =
+            precedingText_ + JoinChunks({settled_.begin(), settled_.begin() + static_cast<std::ptrdiff_t>(index)});
+        if (auto fix = BestSlipFix(keys, phrases, chunk.context, words, preceding, nullptr)) {
+            phrases = std::move(fix->phrases);
+            reading = std::move(fix->reading);
+        }
+    }
+    std::wstring text;
+    for (const auto& phrase : phrases) {
+        if (phrase.candidates.empty()) return;
+        text += PhraseText(phrase);
+    }
+    // As the keys read before stays a choice.
+    std::erase(chunk.japaneseChoices, text);
+    chunk.japaneseChoices.insert(chunk.japaneseChoices.begin(), text);
+    chunk.japanese = std::move(text);
+    chunk.reading = std::move(reading);
+}
+
 void MixComposer::JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& current, std::wstring_view currentKeys) {
     if (!chunkJudge_ || settled_.empty()) return;
     std::vector<std::wstring> keys;
@@ -544,9 +599,11 @@ void MixComposer::JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& curre
             }
             chunk.english = written + typedMarks(chunk.typed);
         }
+        const bool flippedToJapanese = chunk.isEnglish && !english;
         chunk.isEnglish = english;
         // As sure as the whole sentence makes it.
         chunk.verdict = whole[k].verdict;
+        if (flippedToJapanese) RereadWithSlip(at[k]);
     }
     if (englishSentence) {
         for (auto& chunk : settled_) {

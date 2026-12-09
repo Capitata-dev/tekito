@@ -706,6 +706,18 @@ protected:
     // The keys with their likeliest slips undone (SetKanaSlips), converted
     // in place of the phrases when that reads better; whether it did.
     bool FixSlips();
+    // `keys`, converted now to `current`, with their likeliest slips undone
+    // when that reads better (FixSlips), converted with `context` and
+    // `words`, after `preceding` text (`memory`: the sentence check's for
+    // it; nullptr: none); nothing when none does.
+    struct SlipFix {
+        std::vector<PhraseState> phrases;
+        std::wstring reading;
+        std::vector<std::size_t> keyAt;
+    };
+    [[nodiscard]] std::optional<SlipFix> BestSlipFix(const std::wstring& keys, const std::vector<PhraseState>& current,
+                                                     std::uint16_t context, const std::vector<std::wstring>& words,
+                                                     const std::wstring& preceding, SentenceReranker::Memory* memory);
     // `written`, with a capital when it starts a sentence (hello: Hello;
     // GitHub stays).
     [[nodiscard]] std::wstring EnglishAsWritten(std::wstring written) const;

@@ -6,6 +6,20 @@
 namespace tekito::japanese {
 
 bool JapaneseComposer::FixSlips() {
+    auto fix = BestSlipFix(Keys(false), phrases_, context_, WordsWithEnglish(), precedingText_, &rerankerMemory_);
+    if (!fix) return false;
+    phrases_ = std::move(fix->phrases);
+    conversionReading_ = std::move(fix->reading);
+    readingKeys_ = std::move(fix->keyAt);
+    return true;
+}
+
+std::optional<JapaneseComposer::SlipFix> JapaneseComposer::BestSlipFix(const std::wstring& keys,
+                                                                       const std::vector<PhraseState>& current,
+                                                                       std::uint16_t context,
+                                                                       const std::vector<std::wstring>& words,
+                                                                       const std::wstring& preceding,
+                                                                       SentenceReranker::Memory* memory) {
     // Each reading with slips undone must beat the keys as typed by a gate
     // (SlipGate: nats, kana LSTM less what the slips cost, KeySlips.h) to
     // be converted at all; one that fails does not stop a later one with
@@ -27,12 +41,11 @@ bool JapaneseComposer::FixSlips() {
     constexpr double kSlipMargin = 3.0;
     constexpr std::size_t kSlipTries = 3;
     constexpr double kSlipCostWeight = 1.5;
-    const std::wstring keys = Keys(false);
     const auto found = slips_->Find(keys, *table_, kSlipTries, keyConverter_ ? keyConverter_->SlipCosts() : KeySlipCosts{});
     const auto passes = [&](const KanaSlips::Reading& reading) {
         return reading.score - found[0].score > SlipGate(reading.edits.size());
     };
-    if (found.size() < 2) return false;
+    if (found.size() < 2) return std::nullopt;
 
     struct Converted {
         std::vector<PhraseState> phrases;
@@ -52,7 +65,7 @@ bool JapaneseComposer::FixSlips() {
         out.cost = fixed.cost;
         std::vector<Phrase> converted;
         if (auto conversion = keyConverter_ && searchKeys
-                                  ? keyConverter_->Convert(fixed.keys, context_, WordsWithEnglish(), userDictionary_)
+                                  ? keyConverter_->Convert(fixed.keys, context, words, userDictionary_)
                                   : std::nullopt) {
             out.reading = ApplyTypingStyle(std::move(conversion->reading));
             out.keyAt = std::move(conversion->keyAt);
@@ -71,7 +84,7 @@ bool JapaneseComposer::FixSlips() {
             out.keyAt.assign(out.reading.size() + 1, std::wstring::npos);
             for (const auto& [offset, at] : units) out.keyAt[offset] = at;
             out.keyAt[out.reading.size()] = key;
-            converted = ConvertReading(out.reading, 0, context_, WordsWithEnglish());
+            converted = ConvertReading(out.reading, 0, context, words);
         }
         for (auto& at : out.keyAt) {
             if (at == std::wstring::npos) continue;
@@ -100,7 +113,7 @@ bool JapaneseComposer::FixSlips() {
         auto converted = convert(found[i], tried.empty());
         if (!converted.phrases.empty()) tried.push_back(std::move(converted));
     }
-    if (tried.empty()) return false;
+    if (tried.empty()) return std::nullopt;
     std::size_t chosen = 0;
     if (reranker_) {
         const auto sentenceOf = [](const std::vector<PhraseState>& phrases) {
@@ -110,9 +123,9 @@ bool JapaneseComposer::FixSlips() {
             }
             return text;
         };
-        std::vector<std::wstring> sentences{sentenceOf(phrases_)};
+        std::vector<std::wstring> sentences{sentenceOf(current)};
         for (const auto& t : tried) sentences.push_back(sentenceOf(t.phrases));
-        const auto logProbabilities = reranker_->LogProbabilities(sentences, precedingText_, &rerankerMemory_);
+        const auto logProbabilities = reranker_->LogProbabilities(sentences, preceding, memory);
         double best = found[0].score + logProbabilities[0] + kSlipMargin;
         chosen = tried.size();
         for (std::size_t i = 0; i < tried.size(); ++i) {
@@ -122,12 +135,9 @@ bool JapaneseComposer::FixSlips() {
                 chosen = i;
             }
         }
-        if (chosen == tried.size()) return false;
+        if (chosen == tried.size()) return std::nullopt;
     }
-    phrases_ = std::move(tried[chosen].phrases);
-    conversionReading_ = std::move(tried[chosen].reading);
-    readingKeys_ = std::move(tried[chosen].keyAt);
-    return true;
+    return SlipFix{std::move(tried[chosen].phrases), std::move(tried[chosen].reading), std::move(tried[chosen].keyAt)};
 }
 
 std::vector<std::pair<PhraseCandidate, std::wstring>> JapaneseComposer::SlipReadings(

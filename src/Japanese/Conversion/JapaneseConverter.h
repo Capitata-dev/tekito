@@ -378,6 +378,7 @@ public:
     void SetTopicVectors(const TopicVectors* vectors) noexcept { vectors_ = vectors; }
     // The English ties (ModelWeights::costPerEnglish); nullptr: off.
     void SetEnglishTies(const EnglishTies* ties) noexcept { englishTies_ = ties; }
+    [[nodiscard]] const EnglishTies* Ties() const noexcept { return englishTies_; }
     // The particle pairs (ModelWeights::costPerCollocation); nullptr: off.
     void SetCollocations(const Collocations* collocations) noexcept { collocations_ = collocations; }
     // The homophone contexts (ModelWeights::costPerHomophone); nullptr: off.

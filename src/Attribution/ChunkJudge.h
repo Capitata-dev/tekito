@@ -120,6 +120,9 @@ public:
         // Japanese: the keys as meant, when they are a slip of a particle
         // (dr: de), too short for slip correction.
         std::wstring meant;
+        // Japanese: the word English took from Japanese the keys are (sake:
+        // 酒), to come first.
+        std::wstring taken;
         // Decided by the weights (AttributionWeights), not by a rule.
         bool weighed{false};
     };
@@ -143,6 +146,11 @@ public:
     // hyphen) are typed without one, as it is written (usbc: USB-C), to
     // offer; nothing when there is none.
     [[nodiscard]] std::optional<std::wstring> Hyphenated(std::wstring_view keys) const;
+    // Keys that are a word English took from Japanese (sake: 酒, sushi:
+    // 寿司, tsunami: 津波): a common word `kana` reads as, not
+    // in katakana (English's own words Japanese took, デモ, メモ, are), has
+    // the keys among its English meanings (the converter's EnglishTies).
+    [[nodiscard]] std::optional<std::wstring> TakenFromJapanese(std::wstring_view keys, std::wstring_view kana) const;
     // A little-known name the keys are written as (meetin: MEETin), only
     // offered as a candidate after the keys as typed.
     [[nodiscard]] std::optional<std::wstring> OfferedName(std::wstring_view keys) const;
