@@ -21,6 +21,15 @@ struct JapaneseLearningEntry {
     std::uint64_t lastUsed{0};
 };
 
+// Mix: the user put a chunk's language right (picked the other language
+// from the list), for the keys typed.
+struct LanguageCorrection {
+    std::wstring keys;
+    double toEnglish{0};
+    double toJapanese{0};
+    std::uint64_t lastUsed{0};
+};
+
 // Which way the user writes each reading, learned from the phrases they
 // commit. A surface chosen once moves to the top; one chosen many times is
 // not displaced by a single different choice, since each time it is passed
@@ -50,10 +59,19 @@ public:
     [[nodiscard]] std::vector<JapaneseLearningEntry> StartingWith(std::wstring_view prefix,
                                                                   std::size_t limit) const;
 
+    // Mix: the user took the chunk typed as `keys` as the other language
+    // than the one offered first; how often, since the last time the other
+    // way.
+    void RecordLanguage(std::wstring_view keys, bool english);
+    [[nodiscard]] const LanguageCorrection* Language(std::wstring_view keys) const;
+    bool ForgetLanguage(std::wstring_view keys);
+    bool AddLanguage(LanguageCorrection correction);  // for loading
+    [[nodiscard]] std::vector<LanguageCorrection> Languages() const;
+
     // For loading; false if the entry is malformed.
     bool Add(JapaneseLearningEntry entry);
     [[nodiscard]] std::vector<JapaneseLearningEntry> Entries() const;
-    [[nodiscard]] bool Empty() const noexcept { return entries_.empty(); }
+    [[nodiscard]] bool Empty() const noexcept { return entries_.empty() && languages_.empty(); }
     void Clear() noexcept;
 
 private:
@@ -62,6 +80,7 @@ private:
     void EvictOldest();
 
     std::map<std::wstring, JapaneseLearningEntry, std::less<>> entries_;
+    std::map<std::wstring, LanguageCorrection, std::less<>> languages_;
     std::uint64_t clock_{0};
 };
 

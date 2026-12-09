@@ -199,9 +199,10 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
         const auto key = message.String(L"key");
         const auto value = message.String(L"value");
         bool saved = false;
-        if (kind == L"ja") {
+        if (kind == L"ja" || kind == L"mix") {
             tekito::japanese::JapaneseLearningStore japanese;
-            saved = repository_->LoadJapaneseLearning(japanese) && japanese.Forget(key, value) &&
+            saved = repository_->LoadJapaneseLearning(japanese) &&
+                    (kind == L"mix" ? japanese.ForgetLanguage(key) : japanese.Forget(key, value)) &&
                     repository_->SaveJapaneseLearning(japanese);
         } else {
             tekito::UserLearningStore english;

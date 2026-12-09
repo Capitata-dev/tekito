@@ -59,7 +59,7 @@ std::optional<std::wstring> MixComposer::TypedLetters() const {
         }
         if (chunkJudge_->MayStartEnglishWord(lower)) return false;
         const auto judged = JudgeChunk(lower);
-        japaneseAfterEnglish_ = !judged.english && !judged.either;
+        japaneseAfterEnglish_ = !judged.english && !judged.Either();
         return japaneseAfterEnglish_;
     };
     if (!capital && !(englishSoFar && !clearlyJapanese()) && !leftover && !foreignWord()) return std::nullopt;
@@ -327,7 +327,7 @@ std::optional<std::wstring> MixComposer::MixLiveText() const {
     std::wstring_view judgedKeys = keys;
     if (keys.size() >= kLongKeys && pending_.size() < keys.size()) judgedKeys.remove_suffix(pending_.size());
     const auto judged = JudgeChunk(judgedKeys);
-    if (judged.english || judged.either || TypedWithCapitals(keys)) return std::nullopt;
+    if (judged.english || judged.Either() || TypedWithCapitals(keys)) return std::nullopt;
     // Keys an English word may still be typed from (meetin) stay as typed,
     // so the display does not turn Japanese, then English.
     if (chunkJudge_->MayStartEnglishWord(keys)) return std::nullopt;

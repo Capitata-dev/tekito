@@ -41,11 +41,14 @@ private:
 // AutoInput: English Auto's word in its colour (UserSettings::modeUnderlineColors).
 // MixEnglish, MixEnglishFocused, SettledEnglish: what Mix took as English, in
 // English Auto's colour (UserSettings::mixEnglishUnderline).
+// MixUndecided, MixUndecidedFocused, SettledUndecided: what Mix is not sure
+// of (either language offered), dashed in that colour.
 enum class JapaneseUnderline {
     Input, Converted, Focused, Settled, MixInput, MixConverted, MixFocused, AutoInput,
-    MixEnglish, MixEnglishFocused, SettledEnglish, Held, Pending
+    MixEnglish, MixEnglishFocused, SettledEnglish, Held, Pending,
+    MixUndecided, MixUndecidedFocused, SettledUndecided
 };
-inline constexpr int kJapaneseUnderlineCount = 13;
+inline constexpr int kJapaneseUnderlineCount = 16;
 [[nodiscard]] const GUID& JapaneseUnderlineGuid(JapaneseUnderline underline) noexcept;
 [[nodiscard]] ITfDisplayAttributeInfo* CreateJapaneseUnderline(JapaneseUnderline underline);
 

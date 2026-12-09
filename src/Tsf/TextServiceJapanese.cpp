@@ -405,6 +405,13 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
                             : segment.focused ? JapaneseUnderline::MixEnglishFocused
                                               : JapaneseUnderline::MixEnglish;
             }
+            // What it is not sure of (both languages offered), dashed.
+            if (segment.undecided && segment.converted && mode_ == InputMode::Mixed &&
+                userSettings_.mix.englishUnderline) {
+                underline = marked            ? JapaneseUnderline::SettledUndecided
+                            : segment.focused ? JapaneseUnderline::MixUndecidedFocused
+                                              : JapaneseUnderline::MixUndecided;
+            }
             (void)ApplyDisplayAttribute(context, editCookie, part.Get(), JapaneseUnderlineGuid(underline));
         }
         offset += length;

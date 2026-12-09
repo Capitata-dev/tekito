@@ -146,7 +146,13 @@ std::vector<PreeditSegment> MixComposer::Segments() const {
     // chunks before.
     if (SentenceChosen()) return JapaneseComposer::Segments();
     auto segments = HeldSegments();
-    for (auto& segment : JapaneseComposer::Segments()) segments.push_back(std::move(segment));
+    // The chunk converted, not sure of its language (both offered).
+    const bool undecided = chunkJudge_ && IsConverted() && judged_ && judged_->Either() &&
+                           std::none_of(phrases_.begin(), phrases_.end(), [](const PhraseState& p) { return p.selected != 0; });
+    for (auto& segment : JapaneseComposer::Segments()) {
+        segment.undecided = undecided;
+        segments.push_back(std::move(segment));
+    }
     // English converted with Space shows the space it will be followed by,
     // so what is typed next is seen as a word of its own.
     if (chunkJudge_ && ChoseEnglish()) {
@@ -193,10 +199,12 @@ std::vector<PreeditSegment> MixComposer::HeldSegments() const {
             written.front() = static_cast<wchar_t>(written.front() - L'A' + L'a');
         }
         text += written;
-        if (!segments.empty() && segments.back().english == english) {
+        // Chunks not sure of their language apart, to be marked.
+        const bool undecided = !chunk.marksOnly && !chunk.locked && chunk.Either();
+        if (!segments.empty() && segments.back().english == english && segments.back().undecided == undecided) {
             segments.back().text += text;
         } else {
-            segments.push_back({std::move(text), true, false, true, english});
+            segments.push_back({std::move(text), true, false, true, english, false, undecided});
         }
         englishBefore = english;
     }
@@ -262,6 +270,7 @@ std::optional<std::wstring> MixComposer::CommitAsEnglish() {
     }
     if (!chunkJudge_) return std::nullopt;
     const bool english = ChoseEnglish();
+    LearnLanguage(english);
     lastChunkEnglish_ = english;
     englishRun_ = english ? englishRun_ + 1 : 0;
     if (!english) englishText_.clear();

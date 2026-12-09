@@ -1460,9 +1460,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         // Keys that read as either language: Japanese first by default,
         // English with englishFirst (MixSettings::englishFirst).
         const auto japaneseFirst = judge.Judge(L"sake", 0);
-        Require(japaneseFirst.either && !japaneseFirst.english, "sake reads either way and is Japanese first");
+        Require(japaneseFirst.Either() && !japaneseFirst.english, "sake reads either way and is Japanese first");
         const auto englishFirst = judge.Judge(L"sake", 0, true, nullptr, {}, true, true);
-        Require(englishFirst.either && englishFirst.english && englishFirst.written == L"sake", "and English with English first");
+        Require(englishFirst.Either() && englishFirst.english && englishFirst.written == L"sake", "and English with English first");
     }
     {
         const auto english = judge.JudgeSentence({L"i", L"push", L"to", L"home"});
@@ -1747,8 +1747,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     RequireText(JapaneseComposer::SpacedEnglish(L"", L"I want to go"), L"I want to go", "English stays");
     {
         // A chunk that reads both ways, Japanese in a Japanese sentence
-        // (kikai, here an English word too): the English picked once is
-        // first the next time, and Japanese again once that is picked.
+        // (kikai, here an English word too): the English picked is first the
+        // next time (picked twice for an everyday Japanese word), and
+        // Japanese again once that is picked.
         struct BothWays final : tekito::IFrequencyProvider {
             double Score(std::wstring_view word) const noexcept override { return word == L"kikai" ? 3.0 : 0.0; }
         } both;
@@ -1769,18 +1770,26 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
             for (const auto& s : learner.Segments()) text += s.text;
             return text;
         };
+        const auto pickEnglish = [&] {
+            bool picked = false;
+            for (int i = 0; i < 12 && !picked; ++i) {
+                learner.NextCandidate();
+                std::wstring text;
+                for (const auto& s : learner.Segments()) text += s.text;
+                picked = text.find(L"kikai") != std::wstring::npos;
+            }
+            learner.Commit();
+            return picked;
+        };
         const auto first = typed();
         Require(first.find(L"kikai") == std::wstring::npos, "the second kikai is Japanese at first");
-        bool picked = false;
-        for (int i = 0; i < 12 && !picked; ++i) {
-            learner.NextCandidate();
-            std::wstring text;
-            for (const auto& s : learner.Segments()) text += s.text;
-            picked = text.find(L"kikai") != std::wstring::npos;
+        Require(pickEnglish(), "and its English is among the choices");
+        Require(learning.Language(L"kikai") && learning.Language(L"kikai")->toEnglish == 1, "the pick is learned");
+        if (bothJudge.EverydayJapanese(L"kikai")) {
+            Require(typed().find(L"kikai") == std::wstring::npos, "everyday Japanese stays first after one pick");
+            Require(pickEnglish(), "and is picked again");
         }
-        Require(picked, "and its English is among the choices");
-        learner.Commit();
-        Require(typed().find(L"kikai") != std::wstring::npos, "once picked, the English comes first");
+        Require(typed().find(L"kikai") != std::wstring::npos, "then the English comes first");
         learner.Clear();
         for (int round = 0; round < 2; ++round) {
             const bool english = typed().find(L"kikai") != std::wstring::npos;
@@ -3366,7 +3375,22 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
     tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
     UseTestWeights(judge);
     const auto sake = judge.Judge(L"sake", 0);
-    Require(!sake.english && sake.either, "sake reads both ways and is taken as Japanese");
+    Require(!sake.english && sake.Either(), "sake reads both ways and is taken as Japanese");
+    {
+        using Verdict = tekito::japanese::ChunkJudge::Verdict;
+        Require(sake.verdict == Verdict::Undecided && std::abs(sake.margin) < 4.0,
+                "a chunk close to both languages is undecided, by its margin");
+        const auto unknown = judge.Judge(L"qzxv", 0);
+        Require(unknown.verdict == Verdict::Unknown && unknown.Either(),
+                "keys neither language reads, with no English word, are unknown: both offered");
+        const auto push = judge.Judge(L"push", 0);
+        Require(push.english && push.verdict == Verdict::English && push.margin >= 4.0,
+                "a common English word that makes no Japanese is sure English");
+        const auto start = judge.Judge(L"sake", 0, false);
+        const auto alone = judge.JudgeSentence({L"sake"});
+        Require(alone.size() == 1 && alone[0].verdict == start.verdict && std::abs(alone[0].margin - start.margin) < 1e-9,
+                "a sentence of one chunk is as sure as Space makes it");
+    }
     const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);
     {
         MixComposer composer(&table);
@@ -3375,6 +3399,8 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
         composer.SetChunkJudge(&judge);
         Type(composer, L"sake");
         composer.Convert();
+        Require(!composer.Segments().empty() && composer.Segments().front().undecided,
+                "a converted chunk not sure of its language is marked so");
         composer.ShowCandidates();
         const auto* list = composer.FocusedCandidates();
         Require(list && list->size() >= 2 && (*list)[1].otherLanguage &&

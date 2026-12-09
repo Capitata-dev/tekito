@@ -185,7 +185,11 @@ private:
         bool locked{false};     // picked from the list or typed with capitals
         bool picked{false};     // picked from the list, or Japanese taken as typed
         bool sentenceStart{false};  // it began a sentence (English capitalized)
-        bool either{false};     // it reads as either language (data, sake)
+        // How sure its language is (Undecided: data, sake).
+        japanese::ChunkJudge::Verdict verdict{japanese::ChunkJudge::Verdict::Japanese};
+        [[nodiscard]] bool Either() const noexcept {
+            return verdict == japanese::ChunkJudge::Verdict::Undecided || verdict == japanese::ChunkJudge::Verdict::Unknown;
+        }
         bool named{false};      // as English it is written with capitals (Zoom, GitHub, API)
         bool capitalized{false};  // a capital only for the start of a sentence (Ticket)
         std::wstring reading;   // Japanese: the kana converted
@@ -218,10 +222,14 @@ private:
     [[nodiscard]] SettledChunk ChunkAsSettled();
     // The chunk judge's judgement of `keys`, with SetSingleVowelKana.
     [[nodiscard]] japanese::ChunkJudge::Judgement JudgeChunk(std::wstring_view keys) const;
-    // A chunk that reads both ways takes the language the user chose for it
-    // before (learning: game picked as English over げめ, or 褒め over home),
-    // when that was learned.
+    // The language the user put the chunk right to before comes before the
+    // judge's (game picked as English over げめ, 褒め over home): once is
+    // enough, twice for everyday Japanese (sake) and two letters or fewer.
+    // Not a chunk a rule decided (typed with capitals).
     void ApplyLearnedLanguage(japanese::ChunkJudge::Judgement& judged, std::wstring_view keys) const;
+    // The chunk committed in `english` when the other language was offered
+    // first and the user picked it: learned.
+    void LearnLanguage(bool english);
     [[nodiscard]] bool SingleVowelKana(std::wstring_view keys) const noexcept;
 
     // The sentence (MixSentence.cpp).

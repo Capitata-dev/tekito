@@ -62,6 +62,9 @@ const GUID& JapaneseUnderlineGuid(JapaneseUnderline underline) noexcept {
     case JapaneseUnderline::SettledEnglish: return GUID_TekitoDisplayAttributeSettledEnglish;
     case JapaneseUnderline::Held: return GUID_TekitoDisplayAttributeHeld;
     case JapaneseUnderline::Pending: return GUID_TekitoDisplayAttributePending;
+    case JapaneseUnderline::MixUndecided: return GUID_TekitoDisplayAttributeMixUndecided;
+    case JapaneseUnderline::MixUndecidedFocused: return GUID_TekitoDisplayAttributeMixUndecidedFocused;
+    case JapaneseUnderline::SettledUndecided: return GUID_TekitoDisplayAttributeSettledUndecided;
     case JapaneseUnderline::Input: break;
     }
     return GUID_TekitoDisplayAttributeInput;
@@ -84,25 +87,30 @@ ITfDisplayAttributeInfo* CreateJapaneseUnderline(JapaneseUnderline underline) {
     case JapaneseUnderline::Converted:
     case JapaneseUnderline::MixConverted:
     case JapaneseUnderline::MixEnglish:
-        attribute.lsStyle = TF_LS_SOLID;
+    case JapaneseUnderline::MixUndecided:
+        attribute.lsStyle = underline == JapaneseUnderline::MixUndecided ? TF_LS_DASH : TF_LS_SOLID;
         attribute.bAttr = TF_ATTR_CONVERTED;
         description = L"TEKITO Japanese converted phrase";
         break;
     case JapaneseUnderline::Focused:
     case JapaneseUnderline::MixFocused:
     case JapaneseUnderline::MixEnglishFocused:
-        attribute.lsStyle = TF_LS_SOLID;
+    case JapaneseUnderline::MixUndecidedFocused:
+        attribute.lsStyle = underline == JapaneseUnderline::MixUndecidedFocused ? TF_LS_DASH : TF_LS_SOLID;
         attribute.fBoldLine = TRUE;
         attribute.bAttr = TF_ATTR_TARGET_CONVERTED;
         description = L"TEKITO Japanese phrase being converted";
         break;
     case JapaneseUnderline::Settled:
     case JapaneseUnderline::SettledEnglish:
+    case JapaneseUnderline::SettledUndecided:
         // A marker in a light tint of Mix's orange (the colour of its
         // underline), so it does not stand out more than the text, with dark
         // text, readable on light and dark pages; English in it underlined
         // too.
-        attribute.lsStyle = underline == JapaneseUnderline::SettledEnglish ? TF_LS_SOLID : TF_LS_NONE;
+        attribute.lsStyle = underline == JapaneseUnderline::SettledEnglish     ? TF_LS_SOLID
+                            : underline == JapaneseUnderline::SettledUndecided ? TF_LS_DASH
+                                                                               : TF_LS_NONE;
         attribute.crText.type = TF_CT_COLORREF;
         attribute.crText.cr = RGB(32, 32, 32);
         attribute.crBk.type = TF_CT_COLORREF;
@@ -153,6 +161,13 @@ ITfDisplayAttributeInfo* CreateJapaneseUnderline(JapaneseUnderline underline) {
         attribute.crLine.type = TF_CT_COLORREF;
         attribute.crLine.cr = RGB(0, 103, 248);
         description = L"TEKITO Mix English";
+        break;
+    case JapaneseUnderline::MixUndecided:
+    case JapaneseUnderline::MixUndecidedFocused:
+    case JapaneseUnderline::SettledUndecided:
+        attribute.crLine.type = TF_CT_COLORREF;
+        attribute.crLine.cr = RGB(0, 103, 248);
+        description = L"TEKITO Mix text in either language";
         break;
     default:
         break;

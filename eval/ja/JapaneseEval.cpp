@@ -1227,7 +1227,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
             // As the composer does: punctuation after the word is not judged.
             std::wstring word = chunk;
             while (!word.empty() && std::wstring_view(L".,!?").find(word.back()) != std::wstring_view::npos) word.pop_back();
-            const auto judgement = word.empty() ? tekito::japanese::ChunkJudge::Judgement{englishBefore > 0, chunk, false}
+            const auto judgement = word.empty() ? tekito::japanese::ChunkJudge::Judgement{englishBefore > 0, chunk}
                                                 : judge.Judge(word, englishBefore, japaneseInSentence,
                                                               spelling.get(), englishText);
             const bool said = judgement.english;
@@ -1240,7 +1240,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
                             << e.letterOdds << '\t' << optional(e.japaneseCostPerKana) << '\t' << e.japaneseWord << '\t'
                             << e.katakana << '\t' << e.ownKatakana << '\t' << e.englishThenJapanese << '\t' << e.splits << '\t'
                             << e.slipMakesJapanese << '\t' << e.spelledAsWord << '\t' << e.runTogetherWords << '\t'
-                            << Narrow(e.kana) << '\t' << said << '\t' << judgement.either << '\t' << e.particle << '\t' << e.startsWithParticle << '\t' << e.spelledScore << '\n';
+                            << Narrow(e.kana) << '\t' << said << '\t' << judgement.Either() << '\t' << e.particle << '\t' << e.startsWithParticle << '\t' << e.spelledScore << '\n';
             }
             englishBefore = said ? englishBefore + 1 : 0;
             if (!said) japaneseInSentence = true;
@@ -1249,7 +1249,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
             if (shownChunks < options.showChunks) {
                 ++shownChunks;
                 std::cout << "chunk " << Narrow(chunk) << (meant ? " E" : " J") << " said=" << (said ? "E" : "J")
-                          << " written=" << Narrow(judgement.written) << (judgement.either ? " either" : "")
+                          << " written=" << Narrow(judgement.written) << (judgement.Either() ? " either" : "")
                           << " in_japanese=" << (names && names->InJapaneseText(chunk) ? *names->InJapaneseText(chunk) : -9.0)
                           << (meant != said ? "  WRONG" : "") << "\n";
             }
@@ -1403,7 +1403,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
             if (const char* each = std::getenv("TEKITO_EVAL_WHOLE_CHUNKS"); each && *each == '1') {
                 for (std::size_t i = 0; i < whole.size(); ++i) {
                     std::cout << "whole " << Narrow(keys[i]) << (meant[i] ? " E" : " J")
-                              << " said=" << (whole[i].english ? "E" : "J") << (whole[i].either ? " either" : "") << "\n";
+                              << " said=" << (whole[i].english ? "E" : "J") << (whole[i].Either() ? " either" : "") << "\n";
                 }
             }
             for (const auto* name : {row.source.c_str(), "all"}) {

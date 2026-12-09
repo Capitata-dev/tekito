@@ -223,6 +223,7 @@ function initialState() {
       { kind: "en", key: "teh", value: "the", how: "chosen", count: 5 },
       { kind: "en", key: "github", value: "GitHub", how: "undone", count: 1 },
       { kind: "word", key: "tekito", value: "", how: "kept", count: 2 },
+      { kind: "mix", key: "sake", value: "", how: "english", count: 2 },
     ],
     keys: { rows: devPresetKeys.map((row) => ({ ...row, own: false })), removed: [] },
     romaji: [

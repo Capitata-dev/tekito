@@ -84,10 +84,12 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
 }
 
 bool MixComposer::UndoesKanaSlips() const {
-    // A chunk taken as Japanese that reads as no English (not either, no
-    // word) is Japanese with a slip as in Japanese mode (ktouno: 今日の);
-    // English-looking keys are left to the English.
-    return !chunkJudge_ || (judged_ && !judged_->english && !judged_->either && !judged_->word && mixSlips_);
+    // A chunk taken as Japanese that reads as no English (not undecided, no
+    // word) is Japanese with a slip as in Japanese mode (ktouno: 今日の), as
+    // are keys nothing reads (Unknown: apuriwotsjkuru); English-looking keys
+    // are left to the English.
+    return !chunkJudge_ || (judged_ && !judged_->english && judged_->verdict != ChunkJudge::Verdict::Undecided &&
+                            !judged_->word && mixSlips_);
 }
 
 void MixComposer::AddEnglishTypedIn(bool slipUndone) {
@@ -118,7 +120,7 @@ bool MixComposer::AfterKanaChunk(const std::wstring& reading, const std::optiona
     const auto& chunk = judged_;
     // Japanese, but it reads as English too: the English for the whole
     // chunk is the next choice.
-    if (chunk && chunk->either && !phrases_.front().candidates.empty()) {
+    if (chunk && chunk->Either() && !phrases_.front().candidates.empty()) {
         auto& candidates = phrases_.front().candidates;
         PhraseCandidate english{EnglishAsWritten(chunk->written), candidates.front().cost,
                                 PhraseCandidate::Kind::English, false};
@@ -341,7 +343,7 @@ MixComposer::SettledChunk MixComposer::ChunkAsSettled() {
         const std::wstring asWritten = EnglishAsWritten(written);
         chunk.capitalized = asWritten != written;
         chunk.english = asWritten + marks;
-        chunk.either = judged.either;
+        chunk.verdict = judged.verdict;
     } else {
         chunk.english = marks;
     }
@@ -419,7 +421,7 @@ ChunkJudge::Judgement MixComposer::JudgeChunk(std::wstring_view keys) const {
     if (judged.english && SingleVowelKana(keys)) {
         // The letter is the next choice (either).
         judged.english = false;
-        judged.either = true;
+        judged.verdict = ChunkJudge::Verdict::Undecided;
         judged.word = false;
         judged.written = std::wstring(keys);
         judged.written[0] = static_cast<wchar_t>(std::towupper(judged.written[0]));
@@ -429,31 +431,34 @@ ChunkJudge::Judgement MixComposer::JudgeChunk(std::wstring_view keys) const {
 }
 
 void MixComposer::ApplyLearnedLanguage(ChunkJudge::Judgement& judged, std::wstring_view keys) const {
-    if (!learning_ || !judged.either || !table_ || keys.empty()) return;
-    std::wstring kana;
-    for (const auto& token : ReadRomaji(*table_, keys)) {
-        if (token.leftover) return;
-        kana += token.kana;
+    if (!learning_ || !chunkJudge_ || keys.empty() || (!judged.weighed && !judged.Either())) return;
+    const auto* learned = learning_->Language(keys);
+    if (!learned) return;
+    const double net = learned->toEnglish - learned->toJapanese;
+    constexpr std::size_t kShort = 2;
+    const bool shortKeys = keys.size() <= kShort;
+    const double needed = net > 0 && (shortKeys || chunkJudge_->EverydayJapanese(keys)) ? 2.0
+                          : net < 0 && shortKeys                                          ? 2.0
+                                                                                          : 1.0;
+    if (std::abs(net) < needed) return;
+    const bool english = net > 0;
+    if (english != judged.english) {
+        judged.written = english ? chunkJudge_->EnglishWritten(keys) : std::wstring(keys);
+        judged.english = english;
+        judged.word = english;
+        judged.meant.clear();
     }
-    const std::wstring reading = ApplyTypingStyle(std::move(kana));
-    // The English as it was committed: as written, as typed, or with a
-    // capital at the start of a sentence.
-    std::wstring lower(keys);
-    for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
-    std::wstring capital = lower;
-    capital[0] = static_cast<wchar_t>(std::towupper(capital[0]));
-    double preference = 0.0;
-    for (const auto& text : {judged.written, lower, capital}) {
-        const double p = learning_->Preference(reading, text);
-        if (std::abs(p) > std::abs(preference)) preference = p;
-    }
-    if (preference > 0.0 && !judged.english) {
-        judged.english = true;
-        judged.written = lower;
-    } else if (preference < 0.0 && judged.english) {
-        judged.english = false;
-        judged.written = std::wstring(keys);
-    }
+    judged.verdict = english ? ChunkJudge::Verdict::English : ChunkJudge::Verdict::Japanese;
+}
+
+void MixComposer::LearnLanguage(bool english) {
+    if (!learning_ || !judged_ || english == judged_->english || !IsConverted()) return;
+    const bool picked = std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& p) { return p.selected != 0; });
+    if (!picked) return;
+    std::wstring keys = Keys(false);
+    while (!keys.empty() && std::wstring_view(L".,!?").find(keys.back()) != std::wstring_view::npos) keys.pop_back();
+    if (keys.empty() || TypedWithCapitals(keys)) return;
+    learning_->RecordLanguage(keys, english);
 }
 
 }  // namespace tekito::mix

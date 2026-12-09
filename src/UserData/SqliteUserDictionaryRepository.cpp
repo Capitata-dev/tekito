@@ -80,6 +80,13 @@ constexpr const char* kCreateSchema =
     "changed_at INTEGER NOT NULL DEFAULT 0,"
     "PRIMARY KEY (reading, surface)"
     ");"
+    "CREATE TABLE IF NOT EXISTS mix_language ("
+    "typed TEXT PRIMARY KEY NOT NULL,"
+    "to_english REAL NOT NULL DEFAULT 0,"
+    "to_japanese REAL NOT NULL DEFAULT 0,"
+    "last_used INTEGER NOT NULL DEFAULT 0,"
+    "changed_at INTEGER NOT NULL DEFAULT 0"
+    ");"
     "CREATE TABLE IF NOT EXISTS japanese_user_words ("
     "reading TEXT NOT NULL,"
     "surface TEXT NOT NULL,"
@@ -111,6 +118,7 @@ constexpr ChangeColumns kLearningTables[] = {
     {"user_learning_preferences", {"raw_text", "candidate"}, {"alpha", "beta", "direct_event_mass", nullptr}},
     {"social_learning", {"trigger", "candidate"}, {"alpha", "beta", "direct_event_mass", nullptr}},
     {"japanese_learning", {"reading", "surface"}, {"selections", "rejections", nullptr, nullptr}},
+    {"mix_language", {"typed", nullptr}, {"to_english", "to_japanese", nullptr, nullptr}},
 };
 
 const ChangeColumns* LearningTable(std::string_view table) noexcept {
@@ -670,6 +678,23 @@ bool SqliteUserDictionaryRepository::LoadJapaneseLearning(
     }
     success = success && stepResult == SQLITE_DONE;
     sqlite3_finalize(statement);
+    // Mix: the chunks whose language the user put right.
+    constexpr const char* languages = "SELECT typed, to_english, to_japanese, last_used FROM mix_language;";
+    statement = nullptr;
+    if (success && sqlite3_prepare_v2(database_, languages, -1, &statement, nullptr) != SQLITE_OK) success = false;
+    try {
+        while (success && (stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+            const auto* typed = static_cast<const wchar_t*>(sqlite3_column_text16(statement, 0));
+            if (!typed || !loaded.AddLanguage({typed, sqlite3_column_double(statement, 1), sqlite3_column_double(statement, 2),
+                                               static_cast<std::uint64_t>(sqlite3_column_int64(statement, 3))})) {
+                success = false;
+            }
+        }
+    } catch (...) {
+        success = false;
+    }
+    success = success && stepResult == SQLITE_DONE;
+    if (statement) sqlite3_finalize(statement);
     if (success) learning = std::move(loaded);
     return success;
 }
@@ -705,6 +730,31 @@ bool SqliteUserDictionaryRepository::SaveJapaneseLearning(
     }
     if (statement) sqlite3_finalize(statement);
     success = success && StampChangeTimes(database_, "japanese_learning");
+    // Mix: the chunks whose language the user put right.
+    success = success && KeepChangeTimes(database_, "mix_language") &&
+              sqlite3_exec(database_, "DELETE FROM mix_language;", nullptr, nullptr, nullptr) == SQLITE_OK;
+    statement = nullptr;
+    constexpr const char* language =
+        "INSERT INTO mix_language (typed, to_english, to_japanese, last_used) VALUES (?, ?, ?, ?);";
+    if (success && sqlite3_prepare_v2(database_, language, -1, &statement, nullptr) != SQLITE_OK) success = false;
+    try {
+        if (success) {
+            for (const auto& correction : learning.Languages()) {
+                success = BindText16(statement, 1, correction.keys) &&
+                          sqlite3_bind_double(statement, 2, correction.toEnglish) == SQLITE_OK &&
+                          sqlite3_bind_double(statement, 3, correction.toJapanese) == SQLITE_OK &&
+                          sqlite3_bind_int64(statement, 4, static_cast<sqlite3_int64>(correction.lastUsed)) == SQLITE_OK &&
+                          sqlite3_step(statement) == SQLITE_DONE;
+                sqlite3_reset(statement);
+                sqlite3_clear_bindings(statement);
+                if (!success) break;
+            }
+        }
+    } catch (...) {
+        success = false;
+    }
+    if (statement) sqlite3_finalize(statement);
+    success = success && StampChangeTimes(database_, "mix_language");
     success = EndTransaction(database_, success);
     return success;
 }
@@ -877,8 +927,8 @@ bool SqliteUserDictionaryRepository::SaveJapaneseUserWords(const std::vector<jap
 }
 
 bool SqliteUserDictionaryRepository::ResetJapaneseLearning() noexcept {
-    return database_ &&
-           sqlite3_exec(database_, "DELETE FROM japanese_learning;", nullptr, nullptr, nullptr) == SQLITE_OK;
+    return database_ && sqlite3_exec(database_, "DELETE FROM japanese_learning; DELETE FROM mix_language;", nullptr,
+                                     nullptr, nullptr) == SQLITE_OK;
 }
 
 bool SqliteUserDictionaryRepository::DeleteLearningSince(std::int64_t since) noexcept {

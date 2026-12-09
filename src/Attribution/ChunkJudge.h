@@ -46,6 +46,10 @@ public:
         // A name of the japanese-english pack this well known (log2 of
         // Wikipedia editions) is English even when it reads as romaji.
         double knownName{6.5};
+        // Romaji that reads as one dictionary word this cheaply per kana
+        // (さけ, かみ, して) is everyday Japanese: the user puts it right
+        // to English twice before Mix learns it (EverydayJapanese).
+        std::int64_t everydayPerKana{2000};
     };
 
     ChunkJudge(const RomajiTable& table, const JapaneseConverter& converter, const KeyConverter* slips,
@@ -93,12 +97,24 @@ public:
     // `keys` may be the start of a common English word (meetin: meeting), so
     // Mix's live conversion leaves them as typed.
     [[nodiscard]] bool MayStartEnglishWord(std::wstring_view keys) const noexcept;
+    // `keys` read as one everyday Japanese word (Thresholds::everydayPerKana).
+    [[nodiscard]] bool EverydayJapanese(std::wstring_view keys) const;
+    // How sure the language of a chunk is (Article 5's four kinds): sure
+    // either way; close, so both are offered (Undecided); or nothing reads
+    // it as either language (Unknown), both offered too.
+    enum class Verdict : std::uint8_t { Japanese, English, Undecided, Unknown };
     struct Judgement {
         bool english{false};
         // The English as it is written (GitHub, API), or the keys.
         std::wstring written;
-        // It reads as either language: the other one is as likely.
-        bool either{false};
+        Verdict verdict{Verdict::Japanese};
+        // ln odds of the language taken against the other, the best reading
+        // with the other one against it (0: decided by a rule).
+        double margin{0};
+        // It reads as either language: the other one is offered too.
+        [[nodiscard]] bool Either() const noexcept {
+            return verdict == Verdict::Undecided || verdict == Verdict::Unknown;
+        }
         // A known English word or name (not just keys that make no kana).
         bool word{false};
         // Japanese: the keys as meant, when they are a slip of a particle

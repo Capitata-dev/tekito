@@ -3410,6 +3410,12 @@ void TestSqliteUserSettingsRepository() {
 
     tekito::japanese::JapaneseLearningStore sourceJapanese;
     sourceJapanese.RecordChoice(L"きかい", L"機械", L"機会");
+    sourceJapanese.RecordLanguage(L"sake", true);
+    sourceJapanese.RecordLanguage(L"sake", true);
+    sourceJapanese.RecordLanguage(L"home", true);
+    sourceJapanese.RecordLanguage(L"home", false);
+    Require(sourceJapanese.Language(L"home")->toJapanese == 1 && sourceJapanese.Language(L"home")->toEnglish == 0,
+            "a language correction the other way starts again");
     {
         tekito::userdata::SqliteUserDictionaryRepository repository(path);
         Require(repository.Open(), "Japanese learning repository opens its database");
@@ -3422,6 +3428,9 @@ void TestSqliteUserSettingsRepository() {
         Require(repository.LoadJapaneseLearning(loadedJapanese), "Japanese learning loads");
         Require(loadedJapanese.Preference(L"きかい", L"機械") == 1.0,
                 "Japanese learning keeps what was chosen");
+        Require(loadedJapanese.Language(L"sake") && loadedJapanese.Language(L"sake")->toEnglish == 2 &&
+                    loadedJapanese.Language(L"home") && loadedJapanese.Language(L"home")->toJapanese == 1,
+                "and the chunks put right to the other language (Mix)");
         Require(repository.ResetJapaneseLearning(), "Japanese learning resets");
         Require(repository.LoadJapaneseLearning(loadedJapanese) && loadedJapanese.Empty(),
                 "resetting Japanese learning empties it");

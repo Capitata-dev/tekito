@@ -232,7 +232,7 @@ const en = {
     correction: { title: "Fix typos in English words", description: "Fixes them with Space (e.g. teh → the)." },
     firstPageSymbol: { title: "Symbols and emoji on the first page", description: "e.g. はーと → ♡" },
     marker: { title: "Marker on the sentence before Enter", description: "Marks the sentence not yet entered in orange." },
-    englishUnderline: { title: "Underline English", description: "Underlines what is taken as English in blue." },
+    englishUnderline: { title: "Underline English", description: "Underlines what is taken as English in blue, and what could be either language with a blue dashed line." },
     spaceless: { title: "Spaces in English typed without them", description: "e.g. seeyouonmonday → See you on Monday" },
   },
 
@@ -399,7 +399,7 @@ const en = {
     range: "What to delete",
     ranges: { hour: "The last hour", today: "Today", all: "Everything" },
     cleared: "Deleted.",
-    how: { chosen: (n) => `chosen ${n}×`, kept: () => "kept as typed", undone: () => "undone" },
+    how: { chosen: (n) => `chosen ${n}×`, kept: () => "kept as typed", undone: () => "undone", english: (n) => `as English ${n}×`, japanese: (n) => `as Japanese ${n}×` },
   },
   words: {
     search: "Search",
@@ -683,7 +683,7 @@ const ja = {
     correction: { title: "英単語の入力ミスを修正", description: "Space で修正されます（例：teh → the）" },
     firstPageSymbol: { title: "記号・絵文字を1ページ目に表示", description: "例：はーと → ♡" },
     marker: { title: "確定前の文にマーカー", description: "Enter で確定するまでの文が、オレンジのマーカーで表示されます" },
-    englishUnderline: { title: "英語に下線", description: "英語として扱われた部分に、青い下線が表示されます" },
+    englishUnderline: { title: "英語に下線", description: "英語として扱われた部分に青い下線、どちらの言語とも読める部分に青い破線が表示されます" },
     spaceless: { title: "空白なしの英文に空白を入れる", description: "例：seeyouonmonday → See you on Monday" },
   },
 
@@ -850,7 +850,7 @@ const ja = {
     range: "削除する期間",
     ranges: { hour: "この 1 時間", today: "今日", all: "すべて" },
     cleared: "削除しました。",
-    how: { chosen: (n) => `${n} 回選択`, kept: () => "入力どおり", undone: () => "取り消し" },
+    how: { chosen: (n) => `${n} 回選択`, kept: () => "入力どおり", undone: () => "取り消し", english: (n) => `英語として ${n} 回`, japanese: (n) => `日本語として ${n} 回` },
   },
   words: {
     search: "検索",

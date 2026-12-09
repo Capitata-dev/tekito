@@ -2,6 +2,8 @@
 
 #include "apps/tekito-settings/SettingsApp.h"
 
+#include <cmath>
+
 namespace tekito::settings {
 
 std::wstring SettingsApp::DataPacksJson() {
@@ -108,6 +110,11 @@ std::wstring SettingsApp::LearnedJson() const {
         auto entries = japanese.Entries();
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.lastUsed > b.lastUsed; });
         for (const auto& entry : entries) add(L"ja", entry.reading, entry.surface, L"chosen", entry.selections);
+        // Mix: chunks put right to the other language.
+        for (const auto& correction : japanese.Languages()) {
+            const double net = correction.toEnglish - correction.toJapanese;
+            if (net != 0) add(L"mix", correction.keys, {}, net > 0 ? L"english" : L"japanese", std::abs(net));
+        }
     }
     tekito::UserLearningStore english;
     if (repository_->LoadLearning(english)) {

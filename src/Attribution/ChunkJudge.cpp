@@ -27,11 +27,34 @@ bool ChunkJudge::MayStartEnglishWord(std::wstring_view keys) const noexcept {
     return english_.CommonWordStartsWith(keys, kCommon);
 }
 
+bool ChunkJudge::EverydayJapanese(std::wstring_view keys) const {
+    std::wstring kana;
+    for (const auto& token : ReadRomaji(table_, keys)) {
+        if (token.leftover) return false;
+        kana += token.kana;
+    }
+    if (kana.empty() || !converter_.IsWord(kana)) return false;
+    const auto best = converter_.Best(kana);
+    return best && best->cost < thresholds_.everydayPerKana * static_cast<std::int64_t>(kana.size());
+}
+
 namespace {
 
 // A chunk this close to either language (|ln odds| below) reads both ways:
 // both are offered, and what the user picks is learned.
 constexpr double kEitherMargin = 4.0;
+
+// How sure a weighed chunk is, from the ln odds of the language taken
+// against the other: Unknown when neither language reads it (romaji does
+// not, nor a slip correction; no English word, name, spelling or English
+// letters), Undecided when close.
+ChunkJudge::Verdict VerdictOf(const ChunkJudge::Evidence& e, bool english, double margin) {
+    const bool japanese = e.readable || e.slipMakesJapanese;
+    const bool englishSide = e.englishScore > 0 || e.name || e.ownForm || e.spelledAsWord || e.letterOdds > 0;
+    if (!japanese && !englishSide) return ChunkJudge::Verdict::Unknown;
+    if (std::abs(margin) < kEitherMargin) return ChunkJudge::Verdict::Undecided;
+    return english ? ChunkJudge::Verdict::English : ChunkJudge::Verdict::Japanese;
+}
 // English before with a word this common (log10: is, the, a) is English
 // grammar.
 constexpr double kGrammarWord = 5.9;
@@ -40,14 +63,12 @@ constexpr double kGrammarWord = 5.9;
 constexpr double kShownChunk = 1.5;
 
 // A step of the whole sentence's likeliest languages (JudgeSentence): the
-// cost so far (-ln p), the state before, and the chunk's language and ln
-// odds of English.
+// cost so far (-ln p), the state before, and the chunk's language.
 constexpr double kNoPath = std::numeric_limits<double>::infinity();
 struct SentenceStep {
     double cost{kNoPath};
     int from{-1};
     bool english{false};
-    double logit{0};
 };
 
 // The particle two keys are one slip from: a neighboring key, or the two
@@ -229,6 +250,8 @@ ChunkJudge::Judgement ChunkJudge::JudgeKeeping(std::wstring_view keys, std::size
                                                Evidence* gathered) const {
     auto judgement =
         JudgeLanguage(keys, englishBefore, japaneseInSentence, spelling, before, englishSentences, englishFirst, gathered);
+    // Decided by a rule: sure.
+    if (!judgement.weighed) judgement.verdict = judgement.english ? Verdict::English : Verdict::Japanese;
     // Among Japanese unless English so far makes an English sentence.
     const bool englishSoFar = englishBefore >= 2 || (englishBefore > 0 && !japaneseInSentence);
     if (judgement.english) judgement.written = AsName(std::move(judgement.written), !englishSoFar);
@@ -359,8 +382,10 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     Evidence evidence = Gather(keys, spelling);
     const double logit = EnglishLogit(spaceWeights_, evidence, englishBefore, japaneseInSentence, GrammarIn(before));
     judgement.weighed = true;
-    judgement.either = std::abs(logit) < kEitherMargin;
-    judgement.english = logit > 0 || (englishFirst && judgement.either);
+    const bool close = std::abs(logit) < kEitherMargin;
+    judgement.english = logit > 0 || (englishFirst && close);
+    judgement.margin = judgement.english ? logit : -logit;
+    judgement.verdict = VerdictOf(evidence, judgement.english, logit);
     if (gathered) *gathered = std::move(evidence);
     if (!judgement.english) {
         judgement.written = std::wstring(keys);
@@ -764,44 +789,83 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
     const auto stateOf = [](std::size_t run, bool japanese, bool grammar) {
         return static_cast<int>(std::min<std::size_t>(run, 2) * 4 + (japanese ? 2 : 0) + (grammar ? 1 : 0));
     };
-    std::vector<std::array<SentenceStep, kStates>> steps(n + 1);
-    steps[0][stateOf(0, false, false)].cost = 0;
+    // Each chunk's ln odds of English in each state.
+    std::vector<std::array<double, kStates>> logits(n);
     for (std::size_t i = 0; i < n; ++i) {
+        if (!evidence[i]) continue;
         // The last chunk, the one being typed, has nothing after it yet: as
         // Space weighs it.
         const AttributionWeights& weights = i + 1 < n ? sentenceWeights_ : spaceWeights_;
         for (int s = 0; s < kStates; ++s) {
+            logits[i][s] = EnglishLogit(weights, *evidence[i], static_cast<std::size_t>(s / 4), (s & 2) != 0, (s & 1) != 0,
+                                        ahead[i]);
+        }
+    }
+    // Chunk i in state s taken as `english`: what it costs (-ln p) and the
+    // state after it; none when a rule decided the other language.
+    struct Move {
+        double cost;
+        int next;
+    };
+    const auto move = [&](std::size_t i, int s, bool english) -> std::optional<Move> {
+        double cost = 0;
+        if (evidence[i]) {
+            const double logit = logits[i][s];
+            cost = std::log1p(std::exp(english ? -logit : logit));
+            // A chunk already shown changes only when the sentence says so
+            // plainly.
+            if (i + 1 < n && english != judged[i].english) cost += kShownChunk;
+        } else if (english != judged[i].english) {
+            return std::nullopt;
+        }
+        const double score = evidence[i] ? evidence[i]->englishScore : english_.Score(chunks[i]);
+        const std::size_t run = static_cast<std::size_t>(s / 4);
+        const bool japanese = (s & 2) != 0;
+        const bool grammar = (s & 1) != 0;
+        return Move{cost, english ? stateOf(run + 1, japanese, grammar || score >= kGrammarWord) : stateOf(0, true, false)};
+    };
+    std::vector<std::array<SentenceStep, kStates>> steps(n + 1);
+    steps[0][stateOf(0, false, false)].cost = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        for (int s = 0; s < kStates; ++s) {
             const SentenceStep& at = steps[i][s];
             if (at.cost == kNoPath) continue;
-            const std::size_t run = static_cast<std::size_t>(s / 4);
-            const bool japanese = (s & 2) != 0;
-            const bool grammar = (s & 1) != 0;
-            const double logit = evidence[i] ? EnglishLogit(weights, *evidence[i], run, japanese, grammar, ahead[i]) : 0.0;
             for (const bool english : {false, true}) {
-                double cost = 0;
-                if (evidence[i]) {
-                    cost = std::log1p(std::exp(english ? -logit : logit));
-                    // A chunk already shown changes only when the sentence
-                    // says so plainly.
-                    if (i + 1 < n && english != judged[i].english) cost += kShownChunk;
-                } else if (english != judged[i].english) {
-                    continue;
-                }
-                const double score = evidence[i] ? evidence[i]->englishScore : english_.Score(chunks[i]);
-                const int next = english ? stateOf(run + 1, japanese, grammar || score >= kGrammarWord) : stateOf(0, true, false);
-                SentenceStep& to = steps[i + 1][next];
-                if (at.cost + cost < to.cost) to = {at.cost + cost, s, english, logit};
+                const auto m = move(i, s, english);
+                if (!m) continue;
+                SentenceStep& to = steps[i + 1][m->next];
+                if (at.cost + m->cost < to.cost) to = {at.cost + m->cost, s, english};
             }
         }
     }
+    // The least cost from each state to the end, for each chunk's best
+    // reading with the other language (its margin).
+    std::vector<std::array<double, kStates>> rest(n + 1);
+    rest[n].fill(0);
+    for (std::size_t i = n; i-- > 0;) {
+        rest[i].fill(kNoPath);
+        for (int s = 0; s < kStates; ++s) {
+            for (const bool english : {false, true}) {
+                if (const auto m = move(i, s, english)) rest[i][s] = std::min(rest[i][s], m->cost + rest[i + 1][m->next]);
+            }
+        }
+    }
+    const auto bestWith = [&](std::size_t i, bool english) {
+        double best = kNoPath;
+        for (int s = 0; s < kStates; ++s) {
+            if (steps[i][s].cost == kNoPath) continue;
+            if (const auto m = move(i, s, english)) best = std::min(best, steps[i][s].cost + m->cost + rest[i + 1][m->next]);
+        }
+        return best;
+    };
     int state = 0;
     for (int s = 1; s < kStates; ++s) {
         if (steps[n][s].cost < steps[n][state].cost) state = s;
     }
-    std::vector<std::pair<bool, double>> path(n);
+    std::vector<bool> path(n);
     for (std::size_t i = n; i-- > 0;) {
         const SentenceStep& step = steps[i + 1][state];
-        path[i] = {step.english, step.logit};
+        path[i] = step.english;
         state = step.from;
     }
     std::wstring run;
@@ -810,8 +874,9 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
     for (std::size_t i = 0; i < n; ++i) {
         auto& j = judged[i];
         if (evidence[i]) {
-            const auto [english, logit] = path[i];
-            j.either = std::abs(logit) < kEitherMargin;
+            const bool english = path[i];
+            j.margin = bestWith(i, !english) - bestWith(i, english);
+            j.verdict = VerdictOf(*evidence[i], english, j.margin);
             if (english && !j.english) {
                 j.written = SpelledEnglish(chunks[i], englishBefore, japaneseBefore, spelling, run);
             } else if (!english) {

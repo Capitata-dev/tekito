@@ -123,7 +123,55 @@ std::vector<JapaneseLearningEntry> JapaneseLearningStore::Entries() const {
 
 void JapaneseLearningStore::Clear() noexcept {
     entries_.clear();
+    languages_.clear();
     clock_ = 0;
+}
+
+void JapaneseLearningStore::RecordLanguage(std::wstring_view keys, bool english) {
+    if (keys.empty()) return;
+    auto& correction = languages_[std::wstring(keys)];
+    correction.keys = keys;
+    // A correction the other way starts again from it.
+    (english ? correction.toEnglish : correction.toJapanese) += 1;
+    (english ? correction.toJapanese : correction.toEnglish) = 0;
+    correction.lastUsed = ++clock_;
+    if (languages_.size() > kMaxEntries) {
+        auto oldest = languages_.begin();
+        for (auto it = languages_.begin(); it != languages_.end(); ++it) {
+            if (it->second.lastUsed < oldest->second.lastUsed) oldest = it;
+        }
+        languages_.erase(oldest);
+    }
+}
+
+const LanguageCorrection* JapaneseLearningStore::Language(std::wstring_view keys) const {
+    const auto it = languages_.find(keys);
+    return it == languages_.end() ? nullptr : &it->second;
+}
+
+bool JapaneseLearningStore::ForgetLanguage(std::wstring_view keys) {
+    const auto it = languages_.find(keys);
+    if (it == languages_.end()) return false;
+    languages_.erase(it);
+    return true;
+}
+
+bool JapaneseLearningStore::AddLanguage(LanguageCorrection correction) {
+    if (correction.keys.empty() || !std::isfinite(correction.toEnglish) || !std::isfinite(correction.toJapanese) ||
+        correction.toEnglish < 0 || correction.toJapanese < 0) {
+        return false;
+    }
+    clock_ = std::max(clock_, correction.lastUsed);
+    auto keys = correction.keys;
+    languages_[std::move(keys)] = std::move(correction);
+    return true;
+}
+
+std::vector<LanguageCorrection> JapaneseLearningStore::Languages() const {
+    std::vector<LanguageCorrection> corrections;
+    corrections.reserve(languages_.size());
+    for (const auto& [keys, correction] : languages_) corrections.push_back(correction);
+    return corrections;
 }
 
 void JapaneseLearningStore::EvictOldest() {

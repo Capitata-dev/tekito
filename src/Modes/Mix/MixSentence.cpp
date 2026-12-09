@@ -201,7 +201,7 @@ void MixComposer::CheckMixedSentence() {
     };
     for (std::size_t i = 0; i < settled_.size(); ++i) {
         auto& chunk = settled_[i];
-        if (chunk.isEnglish || !chunk.either || chunk.locked || chunk.marksOnly) continue;
+        if (chunk.isEnglish || !chunk.Either() || chunk.locked || chunk.marksOnly) continue;
         const auto katakana = loanwords_->ForEnglish(chunk.keys, 1);
         if (katakana.empty() || katakana.front().katakana.empty()) continue;
         // With the word in, the other chunks may read better another way
@@ -259,9 +259,9 @@ std::vector<std::vector<MixComposer::MixedOption>> MixComposer::MixedOptions() c
             if (!listed) own.push_back({english, text});
         };
         if (!chunk.marksOnly && !chunk.locked) {
-            if (chunk.either && !chunk.isEnglish) add(true, chunk.english);
+            if (chunk.Either() && !chunk.isEnglish) add(true, chunk.english);
             for (const auto& choice : chunk.japaneseChoices) add(false, choice);
-            if (chunk.either && chunk.isEnglish) add(false, chunk.japanese);
+            if (chunk.Either() && chunk.isEnglish) add(false, chunk.japanese);
         }
         options.push_back(std::move(own));
     }
@@ -545,6 +545,8 @@ void MixComposer::JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& curre
             chunk.english = written + typedMarks(chunk.typed);
         }
         chunk.isEnglish = english;
+        // As sure as the whole sentence makes it.
+        chunk.verdict = whole[k].verdict;
     }
     if (englishSentence) {
         for (auto& chunk : settled_) {

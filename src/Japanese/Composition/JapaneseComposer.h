@@ -62,6 +62,9 @@ struct PreeditSegment {
     // Shown as kana while the conversion waits (SetDisplayDelays), and to
     // become kanji (or katakana) once it is shown.
     bool pending{false};
+    // Mixed typing: it reads as either language, or as neither, so both are
+    // offered (ChunkJudge::Verdict Undecided, Unknown).
+    bool undecided{false};
 };
 
 // The text being typed in Japanese mode, before it is committed.
