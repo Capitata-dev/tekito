@@ -2,6 +2,8 @@
 
 #include "apps/tekito-settings/SettingsApp.h"
 
+#include "Settings/LookPresets.h"
+
 #include <cmath>
 
 namespace tekito::settings {
@@ -290,6 +292,7 @@ std::wstring SettingsApp::SettingsStateJson() {
     json += L",\"postalCodes\":" + PostalCodesJson();
     json += L",\"aiModels\":" + AiModelsJson();
     json += L",\"encryption\":" + EncryptionJson();
+    json += L",\"lookPresets\":" + tekito::userdata::LookPresetsJson();
     json += L",\"appearance\":{\"accent\":\"" + AccentColorHex() + L"\",\"systemLanguage\":\"" +
             std::wstring(tekito::userdata::UseJapaneseUi(0) ? L"ja" : L"en") + L"\"}}";
     return json;

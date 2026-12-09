@@ -38,6 +38,7 @@ export const settingTags = {
   // 一般: display
   indicator: [...ALL, "look", "switching"],
   underline: [...ALL, "look"],
+  lookPreset: [...ALL, "look"],
   mixMarker: [M, "look"],
   mixEnglishUnderline: [M, "look"],
   // 一般: apps and the rest

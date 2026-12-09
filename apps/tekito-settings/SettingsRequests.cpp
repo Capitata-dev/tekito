@@ -3,6 +3,7 @@
 
 #include "apps/tekito-settings/SettingsApp.h"
 
+#include "Settings/LookPresets.h"
 #include "UserData/LiveWords.h"
 
 #include <fstream>
@@ -71,6 +72,21 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
                 (void)SetCurrentJapaneseMode(tekito::InputMode::Japanese, ignored);
             }
             Reply(requestId, true);
+        }
+    } else if (type == L"settings.lookPreset") {
+        // A look preset: its look settings at once (LookPresets).
+        const int preset = static_cast<int>(message.Number(L"value"));
+        const auto previous = settings_;
+        if (preset < 0 || preset >= tekito::userdata::kLookPresetCount) {
+            Reply(requestId, false, Text(L"Unknown setting or startup entry could not be updated.", L"この設定は変更できません。"));
+        } else {
+            tekito::userdata::ApplyLookPreset(settings_, static_cast<tekito::userdata::LookPreset>(preset));
+            if (SaveSettings()) {
+                Reply(requestId, true);
+            } else {
+                settings_ = previous;
+                Reply(requestId, false, Text(L"Settings could not be saved.", L"設定を保存できませんでした。"));
+            }
         }
     } else if (type == L"mode.set") {
         std::wstring error;

@@ -298,6 +298,23 @@ export function catalog(ctx) {
       ),
     },
     toggle("modePerApp", "general", "switching", "apps", g.modePerApp, "modePerApp", { detail: true }),
+    {
+      // A look preset puts several look settings at once; the one they match
+      // is shown, Custom when none.
+      id: "lookPreset", page: "general", group: "display", keys: [], title: g.lookPreset.title, about: g.lookPreset.description,
+      render: () => {
+        const presets = ctx.lookPresets || [];
+        const current = presets.findIndex((preset) => Object.entries(preset).every(([key, value]) => s[key] === value));
+        const options = g.lookPreset.names.slice(0, presets.length).map((name, i) => [i, name]);
+        if (current < 0) options.push([-1, g.lookPreset.custom]);
+        return (
+          <Row icon="palette" title={g.lookPreset.title} description={g.lookPreset.description}>
+            <Select label={g.lookPreset.title} value={current} options={options}
+              onChange={(value) => value >= 0 && ctx.applyLookPreset(value)} />
+          </Row>
+        );
+      },
+    },
     toggle("indicator", "general", "display", "tooltip", g.indicator, "modeIndicatorEnabled", {
       keys: ["modeBadgeOnFocus"],
       sub: () => s.modeIndicatorEnabled && (

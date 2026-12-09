@@ -54,6 +54,7 @@ function App() {
   const [packs, setPacks] = useState([]);
   const [postalCodes, setPostalCodes] = useState({ installed: false });
   const [encryption, setEncryption] = useState({ wanted: false, encrypted: false });
+  const [lookPresets, setLookPresets] = useState([]);
   const [aiModels, setAiModels] = useState({ light: { installed: false }, strong: { installed: false }, runtime: { installed: false },
     downloading: 0, error: "" });
   const [version, setVersion] = useState("");
@@ -114,6 +115,7 @@ function App() {
     if (state.postalCodes) setPostalCodes(state.postalCodes);
     if (state.aiModels) setAiModels(state.aiModels);
     if (state.encryption) setEncryption(state.encryption);
+    if (state.lookPresets) setLookPresets(state.lookPresets);
     if (state.version) setVersion(state.version);
     if (state.appearance) setAppearance((value) => ({ ...value, ...state.appearance }));
   }, []);
@@ -187,6 +189,22 @@ function App() {
     } else {
       setSettings((current) => ({ ...current, [key]: previous }));
       if (key === "learningEnabled") setLearning((current) => ({ ...current, enabled: previous }));
+      showNotice(response.error || t.settingNotSaved, "negative");
+    }
+    return response.ok;
+  };
+
+  // A look preset: its settings at once, shown before the host answers.
+  const applyLookPreset = async (index) => {
+    const preset = lookPresets[index];
+    if (!preset) return false;
+    const previous = settings;
+    setSettings((current) => ({ ...current, ...preset }));
+    const response = await hostRequest("settings.lookPreset", { value: index });
+    if (response.ok) {
+      applyState(response.state);
+    } else {
+      setSettings((current) => ({ ...current, ...Object.fromEntries(Object.keys(preset).map((key) => [key, previous[key]])) }));
       showNotice(response.error || t.settingNotSaved, "negative");
     }
     return response.ok;
@@ -302,7 +320,7 @@ function App() {
     japaneseKeyboard, aiModels, postalCodes, openRomaji: () => open("romaji"), openKeymap: () => open("keymap"),
     japaneseInstalling: Boolean(runtime.japaneseInstalling), japaneseDataBytes: runtime.japaneseDataBytes || 0,
     japaneseAddable: runtime.japaneseAddable !== false, japaneseDataError: runtime.japaneseDataError || "",
-    encryption,
+    encryption, lookPresets, applyLookPreset,
     settingsCodeRow: () => (
       <SettingsCodeRow settings={settings} defaults={defaults} setSetting={setSetting} setConfirm={setConfirm} showNotice={showNotice} />
     ),

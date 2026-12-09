@@ -196,6 +196,12 @@ function initialState() {
   return {
     postalCodes: { installed: false },
     encryption: { wanted: false, encrypted: false },
+    // As LookPresets.cpp has them.
+    lookPresets: [
+      { modeUnderlineColors: true, modeIndicatorEnabled: true, mixSettledMarker: false, mixEnglishUnderline: false, candidateWindowScale: 100 },
+      { modeUnderlineColors: false, modeIndicatorEnabled: false, mixSettledMarker: false, mixEnglishUnderline: false, candidateWindowScale: 100 },
+      { modeUnderlineColors: true, modeIndicatorEnabled: true, mixSettledMarker: true, mixEnglishUnderline: true, candidateWindowScale: 120 },
+    ],
     aiModels: { light: { installed: aiInstalled, bytes: 358021668, update: aiInstalled && aiUpdate, updateBytes: 358021668 }, strong: { installed: false, bytes: 1587553900 },
       runtime: { installed: aiInstalled, bytes: 6000000, windowsMl: false, windowsMlBytes: 20000000, windowsMlDownloading: false },
       downloading: 0, error: "",
@@ -316,6 +322,8 @@ export function installMockHost() {
         state.romaji = [];
       } else if (type === "japaneseWords.delete") {
         state.japaneseWords = state.japaneseWords.filter((w) => !(w.reading === message.reading && w.surface === message.surface));
+      } else if (type === "settings.lookPreset") {
+        Object.assign(state.settings, state.lookPresets[message.value] || {});
       } else if (type === "settings.set") {
         state.settings[message.key] = message.value;
         if (message.key === "learningEnabled") state.learning.enabled = message.value;

@@ -24,6 +24,7 @@
 #include "Modes/Auto/EnglishTyping.h"
 #include "Modes/Auto/InputStateMachine.h"
 #include "Settings/KeySettings.h"
+#include "Settings/LookPresets.h"
 #include "Settings/SettingsSchema.h"
 #include "Settings/UserSettings.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
@@ -3389,6 +3390,25 @@ void TestSqliteUserSettingsRepository() {
         Require(apart.mix.punctuation == 2 && apart.japanese.punctuation == 0 && apart.japanese.escStepsBack &&
                     !apart.mix.escStepsBack,
                 "Japanese mode and Mix are set apart");
+        // Look presets: the defaults are the standard one; a preset puts its
+        // look settings and keeps the rest; one look setting changed after
+        // leaves no preset.
+        using tekito::userdata::LookPreset;
+        tekito::userdata::UserSettings look;
+        look.mix.punctuation = 2;
+        Require(tekito::userdata::MatchingLookPreset(look) == LookPreset::Standard, "the defaults look standard");
+        tekito::userdata::ApplyLookPreset(look, LookPreset::Quiet);
+        Require(tekito::userdata::MatchingLookPreset(look) == LookPreset::Quiet && !look.modeUnderlineColors &&
+                    !look.modeIndicatorEnabled && look.mix.punctuation == 2,
+                "a look preset puts its look settings and keeps the rest");
+        tekito::userdata::ApplyLookPreset(look, LookPreset::Clear);
+        Require(tekito::userdata::MatchingLookPreset(look) == LookPreset::Clear && look.mix.settledMarker &&
+                    look.mix.englishUnderline && look.candidateWindowScale == 120,
+                "the clear preset shows every mark");
+        look.candidateWindowScale = 145;
+        Require(!tekito::userdata::MatchingLookPreset(look), "a look setting changed after leaves no preset");
+        Require(tekito::userdata::LookPresetsJson().starts_with(L"[{\"modeUnderlineColors\":true,"),
+                "the look presets are sent by their settings' names");
     }
 
     tekito::SocialLearningStore sourceSocial;
