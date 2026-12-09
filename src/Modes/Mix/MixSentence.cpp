@@ -333,7 +333,7 @@ void MixComposer::CheckMixedByAi() {
 void MixComposer::AfterConversion() {
     sentenceChunks_.clear();
     // A word English took from Japanese (sake): the word it is first (酒,
-    // not 避け read alone), also when English leaves its long vowel out.
+    // not 避け read alone).
     if (judged_ && !judged_->english && !judged_->taken.empty() && phrases_.size() == 1) {
         auto& candidates = phrases_.front().candidates;
         const auto at = std::find_if(candidates.begin(), candidates.end(),
@@ -341,7 +341,7 @@ void MixComposer::AfterConversion() {
         if (at != candidates.end()) {
             std::rotate(candidates.begin(), at, at + 1);
         } else {
-            // Read with a long vowel English leaves out (tofu: 豆腐).
+            // Not among the phrase's candidates: put in, read the same.
             PhraseCandidate taken{judged_->taken, candidates.empty() ? 0 : candidates.front().cost,
                                   PhraseCandidate::Kind::Dictionary, false};
             candidates.insert(candidates.begin(), std::move(taken));

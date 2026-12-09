@@ -428,37 +428,18 @@ std::optional<std::wstring> ChunkJudge::TakenFromJapanese(std::wstring_view keys
     // same (go: 碁, which would take Go the language). Not first among them:
     // forms of verbs come before (さけ: 咲け, 裂け, then 酒).
     constexpr std::int64_t kCommonWord = 5500;
-    // English writes the words without their long vowels (tofu: とうふ,
-    // judo: じゅうどう): the reading also with う after an o or u sound, at
-    // up to three places.
-    constexpr std::wstring_view kLongVowel = L"おこそとのほもよろごぞどぼぽょうくすつぬふむゆるぐずづぶぷゅ";
-    std::vector<std::size_t> places;
-    for (std::size_t i = 0; i < kana.size(); ++i) {
-        const bool doubled = i + 1 < kana.size() && kana[i + 1] == L'う';
-        if (kLongVowel.find(kana[i]) != std::wstring_view::npos && !doubled) places.push_back(i + 1);
-    }
-    constexpr std::size_t kPlaces = 3;
-    if (places.size() > kPlaces) places.resize(kPlaces);
-    for (std::size_t mask = 0; mask < (std::size_t{1} << places.size()); ++mask) {
-        std::wstring reading;
-        std::size_t from = 0;
-        for (std::size_t p = 0; p < places.size(); ++p) {
-            if (!(mask & (std::size_t{1} << p))) continue;
-            reading += kana.substr(from, places[p] - from);
-            reading += L'う';
-            from = places[p];
-        }
-        reading += kana.substr(from);
-        for (const auto& word : converter_.Words(reading)) {
-            const auto& text = word.text;
-            if (word.cost > kCommonWord) continue;
-            const bool katakana = std::all_of(text.begin(), text.end(), [](wchar_t c) {
-                return (c >= L'\x30A1' && c <= L'\x30FA') || c == L'\x30FC' || c == L'\x30FB';
-            });
-            if (katakana) continue;
-            const auto meanings = ties->Meanings(text);
-            if (std::find(meanings.begin(), meanings.end(), english) != meanings.end()) return text;
-        }
+    // Only the word's own reading, as Japanese is typed (toufu: 豆腐,
+    // sumou: 相撲): an English spelling without the long vowel (tofu, sumo)
+    // is not read as the Japanese word.
+    for (const auto& word : converter_.Words(std::wstring(kana))) {
+        const auto& text = word.text;
+        if (word.cost > kCommonWord) continue;
+        const bool katakana = std::all_of(text.begin(), text.end(), [](wchar_t c) {
+            return (c >= L'\x30A1' && c <= L'\x30FA') || c == L'\x30FC' || c == L'\x30FB';
+        });
+        if (katakana) continue;
+        const auto meanings = ties->Meanings(text);
+        if (std::find(meanings.begin(), meanings.end(), english) != meanings.end()) return text;
     }
     return std::nullopt;
 }
