@@ -258,6 +258,10 @@ public:
     // English word. Not a word of one kana a sentence may start with (ha:
     // 歯, ne: 根), nor a vowel alone (MixSettings::singleVowelKana).
     [[nodiscard]] bool NoSentenceOpener(std::wstring_view keys) const;
+    // Whether English seldom writes `word` after "the", against how common
+    // it is: a pronoun, verb or the like (me, he, make), not a noun or a
+    // name (UI, game, AI); by the phrase pack.
+    [[nodiscard]] bool SeldomNoun(std::wstring_view word) const;
 
 private:
     // Judge, keeping the evidence of a chunk weighed in `gathered` (for

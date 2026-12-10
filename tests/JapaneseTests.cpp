@@ -1518,6 +1518,25 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         const std::vector<std::wstring> governed{L"push", L"to", L"github", L"wo", L"kikaini"};
         Require(withPhrases.JudgeSentence(governed)[1].english == plain.JudgeSentence(governed)[1].english,
                 "after a word English puts to after, it is as weighed");
+        // Before a particle a word is a noun: one English seldom writes
+        // after "the" (me) is not one; UI is; a rare word tells nothing.
+        struct Nouns final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return word == L"me" ? 5.17 : word == L"ui" ? 3.12 : 1.0;
+            }
+            double TotalCount() const noexcept override { return 1e8; }
+        } nouns;
+        struct AfterThe final : tekito::IPhraseContextProvider {
+            double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0; }
+            tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+                if (context != L"the") return {};
+                return {word == L"me" ? 12.0 : word == L"ui" ? 22.0 : 0.0, 1e6, 1e4};
+            }
+        } afterThe;
+        tekito::japanese::ChunkJudge nounJudge(table, converter, nullptr, nouns, nullptr);
+        nounJudge.SetEnglishPhrases([&] { return &afterThe; });
+        Require(nounJudge.SeldomNoun(L"me") && !nounJudge.SeldomNoun(L"ui") && !nounJudge.SeldomNoun(L"zq"),
+                "me is seldom a noun; UI is one; a rare word tells nothing");
         const std::vector<std::wstring> english{L"github", L"to", L"push"};
         Require(withPhrases.JudgeSentence(english)[1].english == plain.JudgeSentence(english)[1].english,
                 "without Japanese in the sentence, it is as weighed");

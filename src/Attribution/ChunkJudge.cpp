@@ -777,6 +777,19 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
     return pieces;
 }
 
+bool ChunkJudge::SeldomNoun(std::wstring_view word) const {
+    const IPhraseContextProvider* phrases = phrases_ ? phrases_() : nullptr;
+    const double all = english_.TotalCount();
+    if (!phrases || all <= 0) return false;
+    const PhraseCounts counts = phrases->Counts(word, L"the");
+    // As often after "the" as anywhere would be this many; fewer than
+    // this tells nothing, and a noun is seldom below this share of it.
+    const double expected = counts.total * std::pow(10.0, english_.Score(word)) / all;
+    constexpr double kExpected = 4.0;
+    constexpr double kNounShare = 0.25;
+    return expected >= kExpected && counts.pair <= kNounShare * expected;
+}
+
 bool ChunkJudge::SeldomAfter(std::wstring_view word, std::wstring_view particle) const {
     const IPhraseContextProvider* phrases = phrases_ ? phrases_() : nullptr;
     const double all = english_.TotalCount();
@@ -884,6 +897,39 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
         evidence[i].reset();
         judged[i].english = false;
         judged[i].verdict = Verdict::Japanese;
+        judged[i].margin = 0;
+        judged[i].weighed = false;
+    }
+    // Before a case particle a word is a noun or a name (目が, UIを); an
+    // English word English seldom writes as a noun (me, he: SeldomNoun)
+    // that reads as a Japanese word is that word there, the English
+    // offered (me ga itai: 目が, ki wo kiru: 木を), when the sentence has
+    // Japanese in it. Not a name, an acronym or a word written by its own
+    // name (UI, OK), nor one typed with capitals, nor one right after
+    // English (love me ga suki: the English it is part of).
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        if (!judged[i].english || judged[i + 1].english || (i > 0 && judged[i - 1].english) ||
+            !IsTypedParticle(chunks[i + 1], ParticleRole::EndsPhrase)) {
+            continue;
+        }
+        const auto& keys = chunks[i];
+        if (keys.empty() || !std::all_of(keys.begin(), keys.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; })) continue;
+        // Japanese other than the particle: a word no English reads (itai,
+        // kiru), however short.
+        bool japanese = false;
+        for (std::size_t k = 0; k < n && !japanese; ++k) {
+            if (k == i || k == i + 1 || judged[k].english) continue;
+            const Evidence other = evidence[k] ? *evidence[k] : Glance(chunks[k]);
+            japanese = other.readable && other.englishScore < thresholds_.knownWord;
+        }
+        if (!japanese) continue;
+        const Evidence e = Gather(keys);
+        if (!e.readable || !e.japaneseWord || e.name || e.ownForm || e.acronym || !SeldomNoun(keys)) continue;
+        evidence[i].reset();
+        judged[i].english = false;
+        judged[i].word = false;
+        judged[i].written = keys;
+        judged[i].verdict = Verdict::Undecided;
         judged[i].margin = 0;
         judged[i].weighed = false;
     }
