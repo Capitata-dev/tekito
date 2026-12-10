@@ -258,6 +258,9 @@ private:
     // sentence: keys romaji cannot read (gennihna) read again with the slip
     // put right, as Japanese mode reads them (原因は).
     void RereadWithSlip(std::size_t index);
+    // A chunk converted as Japanese reads the Japanese chunks just before it
+    // again with it (MixSettings::rejudgeSettled).
+    void ReadRunAgain();
     // The settled chunks' texts with other choices of theirs (a Japanese
     // chunk's other conversions, a chunk that reads both ways in the other
     // language), by the sum of their ranks, each text once; the first as

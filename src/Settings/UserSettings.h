@@ -189,7 +189,8 @@ struct MixSettings : JapaneseOptions {
     // Space puts a slip in an English word right (teh: the), as Auto does.
     bool correction{true};
     // Converting a chunk judges the chunks before it again with it (their
-    // language, and English written as an English sentence writes it).
+    // language, English written as an English sentence writes it, and the
+    // Japanese just before read again with it: kinou sake, 昨日酒).
     // Off, a chunk shown stays as shown: the two are kept to be compared
     // (Article 2, supplement 8).
     bool rejudgeSettled{true};

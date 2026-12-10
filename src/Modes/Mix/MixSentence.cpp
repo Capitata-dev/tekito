@@ -330,6 +330,38 @@ void MixComposer::CheckMixedByAi() {
     }
 }
 
+void MixComposer::ReadRunAgain() {
+    if (!rejudgeSettled_ || committing_ || settled_.empty() || !IsConverted() || ChoseEnglish() ||
+        conversionReading_.empty() || phrases_.empty() || phrases_.front().candidates.empty()) {
+        return;
+    }
+    const auto& last = settled_.back();
+    if (last.isEnglish || last.marksOnly || last.locked) return;
+    // The chunks before it converted together with it and checked as a
+    // sentence, as Japanese mode reads the keys as one (kinou sake: 昨日酒,
+    // not 機能 read alone); the chunk being converted stays as its own
+    // conversion shows it.
+    auto chunk = ChunkAsSettled();
+    if (chunk.locked) return;
+    chunk.isEnglish = false;
+    chunk.japanese = Preedit();
+    auto chunks = settled_;
+    chunks.push_back(std::move(chunk));
+    std::swap(settled_, chunks);
+    ConvertJapaneseRuns();
+    if (reranker_ && sentenceCheck_) CheckMixedSentence();
+    std::swap(settled_, chunks);
+    for (std::size_t i = settled_.size(); i-- > 0;) {
+        auto& before = settled_[i];
+        if (before.isEnglish || before.marksOnly) break;
+        // A lone kana stays as it shows (i ga: い, not 位 guessed from が).
+        if (before.locked || before.reading.size() < 2) continue;
+        before.japanese = chunks[i].japanese;
+        before.japaneseChoices = chunks[i].japaneseChoices;
+        before.japaneseWholes = chunks[i].japaneseWholes;
+    }
+}
+
 void MixComposer::AfterConversion() {
     sentenceChunks_.clear();
     // A word English took from Japanese (sake): the word it is first (酒,
@@ -347,6 +379,7 @@ void MixComposer::AfterConversion() {
             candidates.insert(candidates.begin(), std::move(taken));
         }
     }
+    ReadRunAgain();
     if (!chunkJudge_ || !sentenceCandidate_ || committing_ || settled_.empty() || !IsConverted() ||
         conversionReading_.empty() || phrases_.empty() || phrases_.front().candidates.empty()) {
         return;

@@ -3494,6 +3494,10 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
             for (const auto& segment : composer.Segments()) text += segment.text;
             return text;
         };
+        // Not with the chunks shown read again as they go on
+        // (SetRejudgeSettled): those already read as the sentence does.
+        composer.SetRejudgeSettled(false);
+        std::vector<std::wstring> offeredSentences;
         bool anyOffered = false;
         // hashi alone is はし; read with wataru, 橋.
         for (const auto chunks : {std::initializer_list<const wchar_t*>{L"hashi", L"wo", L"wataru"},
@@ -3505,6 +3509,7 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
                 anyOffered = true;
                 const std::wstring sentence = (*composer.FocusedCandidates())[*offered].text;
                 Require(sentence != shown, "a sentence is offered only when it reads otherwise than shown");
+                offeredSentences.push_back(sentence);
                 composer.SelectCandidate(*offered);
                 RequireText(shownText(), sentence, "the sentence picked shows whole");
                 RequireText(composer.Commit(), sentence, "the sentence picked is committed");
@@ -3521,6 +3526,14 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
             composer.ForgetContext();
         }
         Require(anyOffered, "the sentence read as a whole is offered where the chunks read it otherwise");
+        composer.SetRejudgeSettled(true);
+        for (const auto chunks : {std::initializer_list<const wchar_t*>{L"hashi", L"wo", L"wataru"},
+                                  std::initializer_list<const wchar_t*>{L"kami", L"wo", L"kiru"}}) {
+            typeChunks(chunks);
+            std::erase(offeredSentences, composer.Commit());
+            composer.ForgetContext();
+        }
+        Require(offeredSentences.empty(), "with the chunks shown read again, they show as the sentence reads them");
         composer.SetSentenceCandidate(false);
         typeChunks({L"hashi", L"wo", L"wataru"});
         Require(!sentenceAt(), "no sentence is offered with the setting off");
