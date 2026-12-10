@@ -187,6 +187,9 @@ private:
         bool locked{false};     // picked from the list or typed with capitals
         bool picked{false};     // picked from the list, or Japanese taken as typed
         bool sentenceStart{false};  // it began a sentence (English capitalized)
+        // Taken as English, made Japanese by the sentence model (demo sore
+        // ha: でも); kept so until the model reads it otherwise.
+        bool japaneseBySentence{false};
         // How sure its language is (Undecided: data, sake).
         japanese::ChunkJudge::Verdict verdict{japanese::ChunkJudge::Verdict::Japanese};
         [[nodiscard]] bool Either() const noexcept {
