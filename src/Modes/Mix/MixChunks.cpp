@@ -74,8 +74,13 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
             if (chunk->english) {
                 // Marks as the sentence now reads (judged again just above).
                 const auto after = MarksAfterEnglish(std::wstring_view(keys).substr(word));
-                phrases_.push_back({0, reading.size(),
-                                    EnglishCandidates(EnglishAsWritten(chunk->written) + after, reading)});
+                auto candidates = EnglishCandidates(EnglishAsWritten(chunk->written) + after, reading);
+                // With its spaces, offered right after it as typed.
+                if (!chunk->spaced.empty()) {
+                    PhraseCandidate spaced{chunk->spaced + after, 0, PhraseCandidate::Kind::English, false};
+                    candidates.insert(candidates.begin() + (candidates.empty() ? 0 : 1), std::move(spaced));
+                }
+                phrases_.push_back({0, reading.size(), std::move(candidates)});
                 return true;
             }
         }

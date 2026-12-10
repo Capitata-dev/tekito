@@ -147,7 +147,6 @@ inline void ApplyMixSettings(mix::MixComposer& composer, const UserSettings& set
     conversion.nextWordPrediction = english.nextWordPrediction;
     conversion.doubledWords = english.doubledWordCheck;
     conversion.spacelessEnglish = english.spacelessEnglish;
-    conversion.spacelessEnglishAlways = english.spacelessEnglishAlways;
     conversion.spelling = static_cast<EnglishVariety>(std::clamp(english.spelling, 0, 2));
     conversion.special = SpecialOptionsFor(settings);
     return options;

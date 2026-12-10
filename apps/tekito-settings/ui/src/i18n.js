@@ -53,7 +53,7 @@ const en = {
 
   widths: { title: "Full-width and half-width", description: "e.g. half-width abc!?, full-width ａｂｃ！？", letters: "Letters", symbols: "Symbols", space: "Space" },
   special: { title: "Dates, symbols and sums as candidates", parts: ["Date and time", "Symbols", "Sums"], none: "Off" },
-  slips: { capitalizedExample: "e.g. Cjicago → Chicago", spaceless: ["Off", "Common words", "All words"] },
+  slips: { capitalizedExample: "e.g. Cjicago → Chicago" },
   modes: {
     find: (name) => `${name} mode`, mixed: "Japanese and English without switching",
     orderDescription: "The checked modes take turns with the switch key, in this order",
@@ -234,7 +234,7 @@ const en = {
     firstPageSymbol: { title: "Symbols and emoji on the first page", description: "e.g. はーと → ♡" },
     marker: { title: "Marker on the sentence before Enter", description: "Marks the sentence not yet entered in orange." },
     englishUnderline: { title: "Underline English", description: "Underlines what is taken as English in blue, and what could be either language with a blue dashed line." },
-    spaceless: { title: "Spaces in English typed without them", description: "e.g. seeyouonmonday → See you on Monday" },
+    spaceless: { title: "Suggest spaces in English typed without them", description: "e.g. seeyouonmonday → See you on Monday" },
   },
 
   auto: {
@@ -249,7 +249,6 @@ const en = {
     doubled: { title: "Offer to remove repeated words", description: "Shows a candidate that removes the second word (e.g. the the → the)." },
     wordBefore: { title: "Fix the word before in candidates", description: "Shows a candidate that fixes the word before, from the word that follows (e.g. have to urn the → run the)." },
     spaceless: { title: "Spaces in English typed without them", description: "e.g. seeyouonmonday → See you on Monday" },
-    spacelessAlways: { title: "Always add the spaces", description: "Adds them even when the words are less common. Otherwise they are suggested." },
     capitalized: { title: "Fix words typed with a capital", description: "Also fixes words that start with a capital mid-sentence (e.g. Cjicago → Chicago). Off keeps them as typed, as they may be names." },
     phonetic: { title: "English from Japanese readings", description: "e.g. konpyuta → computer" },
     punctuation: "Punctuation",
@@ -505,7 +504,7 @@ const ja = {
 
   widths: { title: "全角と半角", description: "例：半角 abc!?、全角 ａｂｃ！？", letters: "英字", symbols: "記号", space: "スペース" },
   special: { title: "日付・記号・計算を候補に表示", parts: ["日付と時刻", "記号", "計算結果"], none: "表示しない" },
-  slips: { capitalizedExample: "例：Cjicago → Chicago", spaceless: ["オフ", "よく使う語のみ", "すべての語"] },
+  slips: { capitalizedExample: "例：Cjicago → Chicago" },
   modes: {
     find: (name) => `${name}モード`, mixed: "日本語と英語を切り替えずに入力できます",
     orderDescription: "チェックしたモードが、切り替えキーでこの順に切り替わります",
@@ -686,7 +685,7 @@ const ja = {
     firstPageSymbol: { title: "記号・絵文字を1ページ目に表示", description: "例：はーと → ♡" },
     marker: { title: "確定前の文にマーカー", description: "Enter で確定するまでの文が、オレンジのマーカーで表示されます" },
     englishUnderline: { title: "英語に下線", description: "英語として扱われた部分に青い下線、どちらの言語とも読める部分に青い破線が表示されます" },
-    spaceless: { title: "空白なしの英文に空白を入れる", description: "例：seeyouonmonday → See you on Monday" },
+    spaceless: { title: "空白なしの英文に空白を入れた候補を表示する", description: "例：seeyouonmonday → See you on Monday" },
   },
 
   auto: {
@@ -701,7 +700,6 @@ const ja = {
     doubled: { title: "同じ単語の連続を候補に表示", description: "続けて入力した同じ単語を消す候補が表示されます（例：the the → the）" },
     wordBefore: { title: "前の単語の修正を候補に表示", description: "次の単語から見て、前の単語を直した候補が表示されます（例：have to urn the → run the）" },
     spaceless: { title: "空白なしの英文に空白を入れる", description: "例：seeyouonmonday → See you on Monday" },
-    spacelessAlways: { title: "いつも空白を入れる", description: "あまり使わない単語でも空白が挿入されます。オフのときは候補に表示されます" },
     capitalized: { title: "大文字で始まる単語も修正", description: "文の途中で大文字から始まる単語の入力ミスも修正されます（例：Cjicago → Chicago）。オフにすると、名前の可能性があるため入力どおりになります" },
     phonetic: { title: "日本語の読みから英単語", description: "例：konpyuta → computer" },
     punctuation: "句読点",

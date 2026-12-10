@@ -63,7 +63,6 @@ const settingDefaults = {
   mixSentenceCandidate: true,
   correctAtBoundary: true,
   spacelessEnglish: true,
-  spacelessEnglishAlways: false,
   mixSettledMarker: false,
   mixEnglishUnderline: false,
   rainbowAccent: false,

@@ -109,7 +109,6 @@ const Setting kSettings[] = {
     TEKITO_SWITCH(Auto, "smart_punctuation", L"smartPunctuation", english.smartPunctuation, nullptr),
     TEKITO_SWITCH(Auto, "bracket_pairs", L"bracketPairs", english.bracketPairs, nullptr),
     TEKITO_SWITCH(Auto, "spaceless_english", L"spacelessEnglish", english.spacelessEnglish, nullptr),
-    TEKITO_SWITCH(Auto, "spaceless_english_always", L"spacelessEnglishAlways", english.spacelessEnglishAlways, nullptr),
 
     // Japanese mode's own.
     TEKITO_SWITCH(Japanese, "japanese_enabled", L"japaneseEnabled", japanese.enabled, nullptr),

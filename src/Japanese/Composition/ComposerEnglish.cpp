@@ -148,6 +148,12 @@ void JapaneseComposer::AddEnglishTypedIn(bool slipUndone) {
                 PhraseCandidate english{judged.written, 0, PhraseCandidate::Kind::English, false};
                 english.reading = Reading();
                 candidates.insert(candidates.begin(), std::move(english));
+                // With its spaces, offered right after it as typed.
+                if (!judged.spaced.empty()) {
+                    PhraseCandidate spaced{judged.spaced, 0, PhraseCandidate::Kind::English, false};
+                    spaced.reading = Reading();
+                    candidates.insert(candidates.begin() + 1, std::move(spaced));
+                }
             }
         }
     }

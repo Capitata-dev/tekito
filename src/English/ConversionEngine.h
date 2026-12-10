@@ -52,10 +52,9 @@ struct ConversionOptions {
     bool doubledWords{true};
     // English typed without spaces (seeyouonmonday) is offered with its
     // spaces, and Space puts them in when every word is common
-    // (AutoSettings::spacelessEnglish); `spacelessEnglishAlways`: whenever
-    // the words make it up.
+    // (AutoSettings::spacelessEnglish). English Auto only: Japanese mode
+    // and Mix offer them (Article 2, 5.3).
     bool spacelessEnglish{true};
-    bool spacelessEnglishAlways{false};
     // American or British spelling: a word typed in the other is put right,
     // and words are offered in this one (AutoSettings::spelling).
     EnglishVariety spelling{EnglishVariety::Either};

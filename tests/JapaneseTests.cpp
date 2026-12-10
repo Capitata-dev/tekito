@@ -1549,10 +1549,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     }
     {
         const auto sentence = judge.Judge(L"ipushtohome", 0);
-        Require(sentence.english && sentence.written == L"I push to home",
-                "an English sentence typed without spaces gets its spaces");
-        Require(judge.Judge(L"ipushtohome", 0, true, nullptr, {}, false).written != L"I push to home",
-                "not with the setting off");
+        Require(sentence.english && sentence.written == L"ipushtohome" && sentence.spaced == L"I push to home",
+                "an English sentence typed without spaces stays as typed, its spaces offered");
+        Require(judge.Judge(L"ipushtohome", 0, true, nullptr, {}, false).spaced.empty(), "not with the setting off");
     }
     {
         JapaneseComposer brackets(&table);

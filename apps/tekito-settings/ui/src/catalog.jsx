@@ -212,12 +212,6 @@ export function catalog(ctx) {
     ];
   };
 
-  const spaceless = !s.spacelessEnglish ? 0 : s.spacelessEnglishAlways ? 2 : 1;
-  const setSpaceless = async (value) => {
-    await set("spacelessEnglish", value > 0);
-    if (value > 0) await set("spacelessEnglishAlways", value === 2);
-  };
-
   // Japanese and Mix need the Japanese data: downloaded once the user agrees.
   const addJapanese = () => ctx.setConfirm({
     title: t.modes.addTitle,
@@ -369,16 +363,7 @@ export function catalog(ctx) {
     }),
     toggle("auto.atBoundary", "auto", "slips", "wand_stars", a.atBoundary, "correctAtBoundary", { detail: true, tag: "atBoundary" }),
     choice("auto.spelling", "auto", "slips", "flag", a.spelling, "englishSpelling", spellings, { tag: "spelling" }),
-    row({
-      id: "auto.spaceless", page: "auto", group: "slips", tag: "spaceless", keys: ["spacelessEnglish", "spacelessEnglishAlways"],
-      title: a.spaceless.title, about: a.spaceless.description,
-      render: () => (
-        <Row icon="space_bar" title={a.spaceless.title} description={a.spaceless.description}>
-          <Segmented label={a.spaceless.title} value={spaceless} options={t.slips.spaceless.map((name, value) => [value, name])}
-            onChange={setSpaceless} />
-        </Row>
-      ),
-    }),
+    toggle("auto.spaceless", "auto", "slips", "space_bar", a.spaceless, "spacelessEnglish", { tag: "spaceless" }),
     toggle("auto.doubled", "auto", "slips", "repeat", a.doubled, "doubledWordCheck", { detail: true, tag: "doubled" }),
     toggle("auto.wordBefore", "auto", "slips", "history", a.wordBefore, "wordBeforeCheck", { detail: true, tag: "wordBefore" }),
     toggle("auto.completion", "auto", "predict", "short_text", a.completion, "completionEnabled", { tag: "completion" }),

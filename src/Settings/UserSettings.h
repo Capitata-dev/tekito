@@ -52,11 +52,9 @@ struct AutoSettings {
     // An opening bracket comes with its closing one, the caret between.
     bool bracketPairs{false};
     // An English sentence typed without spaces (seeyouonmonday) is offered
-    // with its spaces (See you on Monday).
+    // with its spaces (See you on Monday), and Space puts them in when its
+    // words are common ones.
     bool spacelessEnglish{true};
-    // Space puts the spaces in whenever known words make it up, not only
-    // common ones (which it offers otherwise).
-    bool spacelessEnglishAlways{false};
 };
 
 // What Japanese mode and Mix each have: the same kinds of option, each
@@ -128,8 +126,8 @@ struct JapaneseOptions {
     // A half-width space between Japanese and an English word when text is
     // committed (今日は GitHub に push した).
     bool englishSpacing{false};
-    // An English sentence typed without spaces (seeyouonmonday) is written
-    // with its spaces (See you on Monday).
+    // An English sentence typed without spaces (seeyouonmonday) is offered
+    // with its spaces (See you on Monday), after the keys as typed.
     bool spacelessEnglish{true};
     // Esc steps back one stage at a time (the conversion, the kana, the
     // keys typed, then nothing). Off: Esc goes back to the kana, then drops

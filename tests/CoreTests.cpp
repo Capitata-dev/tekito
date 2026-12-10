@@ -3132,7 +3132,6 @@ void TestSqliteUserSettingsRepository() {
     source.japanese.numpadDirect = false;
     source.mix.correction = false;
     source.english.spacelessEnglish = false;
-    source.english.spacelessEnglishAlways = true;
     source.mix.settledMarker = true;
     source.learningEnabled = false;
     source.english.correction = false;
@@ -3190,7 +3189,7 @@ void TestSqliteUserSettingsRepository() {
                 loaded.switchOrder == 3142,
             "settings repository restores all input mode settings");
     Require(loaded.japanese.kanjiRange == 3 && loaded.japanese.kanjiGrade == 4 && loaded.japanese.kanjiNames &&
-                loaded.japanese.numberStyle == 4 && !loaded.japanese.numpadDirect && loaded.mix.numpadDirect && !loaded.mix.correction && !loaded.english.spacelessEnglish && loaded.english.spacelessEnglishAlways &&
+                loaded.japanese.numberStyle == 4 && !loaded.japanese.numpadDirect && loaded.mix.numpadDirect && !loaded.mix.correction && !loaded.english.spacelessEnglish &&
                 loaded.mix.settledMarker,
             "settings repository restores kanji, numbers, the keypad and Mix correction");
     {

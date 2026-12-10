@@ -976,7 +976,6 @@ int RunScript(Testbed& bed, const std::filesystem::path& script, const std::file
                 {L"mixlive", {L"mixLiveConversion"}},
                 {L"mixcorrection", {L"mixCorrection"}},
                 {L"spaceless", {L"spacelessEnglish", L"japaneseSpacelessEnglish", L"mixSpacelessEnglish"}},
-                {L"spacelessalways", {L"spacelessEnglishAlways"}},
                 {L"mixprediction", {L"mixPredictionEnabled"}},
                 {L"marker", {L"mixSettledMarker"}},
                 {L"vowelkana", {L"mixSingleVowelKana"}},

@@ -264,14 +264,14 @@ void CandidateEngine::AddRunTogether(std::wstring_view rawText, const Conversion
     candidate.label = SemanticLabel::Suggestion;
     candidate.sourceFlags = CandidateSourceRunTogether;
     // A typo one edit away comes first (apartmet: apartment, staright:
-    // straight, not st a right), unless the spaces are always put in.
+    // straight, not st a right).
     constexpr std::uint32_t kOneEdit = CandidateSourceSingleEdit | CandidateSourceRepeatedKey | CandidateSourceTransposition |
                                        CandidateSourceMissingCharacter | CandidateSourceExtraCharacter;
     const bool corrected = AutoApplyPolicy().SelectForBoundary(rawText, candidates).has_value() ||
                            std::any_of(candidates.begin(), candidates.end(), [&](const Candidate& c) {
                                return !c.isOriginal && (c.policyFlags & CandidatePolicyCorrect) != 0 && (c.sourceFlags & kOneEdit) != 0;
                            });
-    const bool apply = options.spacelessEnglishAlways || (common && !corrected);
+    const bool apply = common && !corrected;
     candidate.policyFlags = apply ? CandidatePolicyNormalize : CandidatePolicySuggestOnly;
     if (apply) {
         // Space puts this in: the other choices are only offered.

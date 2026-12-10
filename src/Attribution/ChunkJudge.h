@@ -123,6 +123,9 @@ public:
         // Japanese: the word English took from Japanese the keys are (sake:
         // 酒), to come first.
         std::wstring taken;
+        // English: a sentence typed without spaces, with its spaces (See you
+        // on Monday), offered after the keys as typed (Article 2, 5.3).
+        std::wstring spaced;
         // Decided by the weights (AttributionWeights), not by a rule.
         bool weighed{false};
     };
@@ -134,8 +137,8 @@ public:
     // (rveiew: review), with `before` the English typed before them;
     // keys a slip correction makes Japanese of stay Japanese.
     // `englishSentences`: an English sentence typed without spaces
-    // (seeyouonmonday) is English with its spaces (JapaneseOptions::
-    // spacelessEnglish). `englishFirst`: keys that read as either language
+    // (seeyouonmonday) is English, written as typed, with its spaces to
+    // offer (`spaced`; JapaneseOptions::spacelessEnglish). `englishFirst`: keys that read as either language
     // are English (MixSettings::englishFirst); otherwise as the sentence
     // goes, Japanese unless it reads as English.
     [[nodiscard]] Judgement Judge(std::wstring_view keys, std::size_t englishBefore,

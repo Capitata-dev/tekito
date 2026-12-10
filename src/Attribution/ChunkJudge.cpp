@@ -337,7 +337,8 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     // An English sentence typed without spaces (seeyouonmonday,
     // pleasecheckthegithubpage): known words make up all of it, two or
     // more when romaji cannot read it, three or more when it reads as
-    // Japanese only unnaturally; a sentence, so with a capital. Not a word
+    // Japanese only unnaturally; as typed, with the words spaced and a
+    // capital to offer (Article 2, 5.3). Not a word
     // the list has (therapist is not the rapist). Japanese that
     // reads naturally stays, and so do English words run into Japanese
     // (meetingde, fixshitanode), which are split.
@@ -352,9 +353,9 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
             if (!natural) {
                 judgement.english = true;
                 judgement.word = true;
-                judgement.written.clear();
-                for (const auto& word : *words) judgement.written += (judgement.written.empty() ? L"" : L" ") + word;
-                judgement.written[0] = static_cast<wchar_t>(std::towupper(judgement.written[0]));
+                judgement.written = std::wstring(keys);
+                for (const auto& word : *words) judgement.spaced += (judgement.spaced.empty() ? L"" : L" ") + word;
+                judgement.spaced[0] = static_cast<wchar_t>(std::towupper(judgement.spaced[0]));
                 return judgement;
             }
         }
