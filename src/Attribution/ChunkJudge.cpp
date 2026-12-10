@@ -886,19 +886,38 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
         return e.readable && e.englishScore < thresholds_.knownWord && (e.kana.size() >= kJapaneseKana || e.particle);
     };
     for (std::size_t i = 1; i < n; ++i) {
-        if (!evidence[i] || !evidence[i]->particle || !judged[i - 1].english) continue;
-        bool japanese = false;
-        for (std::size_t k = 0; k < n && !japanese; ++k) japanese = k != i && !judged[k].english && plainlyJapanese(k);
-        if (!japanese) continue;
+        // Weighed, or taken as the particle by a rule (for the English
+        // below).
+        const bool weighed = evidence[i].has_value();
+        if (!judged[i - 1].english || !(weighed ? evidence[i]->particle : Glance(chunks[i]).particle)) continue;
         std::wstring before = judged[i - 1].written;
         if (const auto space = before.find_last_of(L' '); space != std::wstring::npos) before.erase(0, space + 1);
         for (auto& c : before) c = static_cast<wchar_t>(std::towlower(c));
-        if (before.empty() || english_.Score(before) >= kGrammarWord || !SeldomAfter(before, chunks[i])) continue;
-        evidence[i].reset();
-        judged[i].english = false;
-        judged[i].verdict = Verdict::Japanese;
-        judged[i].margin = 0;
-        judged[i].weighed = false;
+        if (before.empty()) continue;
+        const bool seldom = SeldomAfter(before, chunks[i]);
+        bool japanese = false;
+        for (std::size_t k = 0; k < n && !japanese; ++k) japanese = k != i && !judged[k].english && plainlyJapanese(k);
+        if (weighed && japanese && english_.Score(before) < kGrammarWord && seldom) {
+            evidence[i].reset();
+            judged[i].english = false;
+            judged[i].verdict = Verdict::Japanese;
+            judged[i].margin = 0;
+            judged[i].weighed = false;
+            continue;
+        }
+        // The particle needs a noun before it: after a word English seldom
+        // uses as one (how, want) and often puts it after, it is the
+        // English (kore ha how to douga: How to, not howと), the
+        // particle offered.
+        if (!judged[i].english && !seldom && SeldomNoun(before)) {
+            evidence[i].reset();
+            judged[i].english = true;
+            judged[i].word = true;
+            judged[i].written = EnglishWritten(chunks[i]);
+            judged[i].verdict = Verdict::Undecided;
+            judged[i].margin = 0;
+            judged[i].weighed = false;
+        }
     }
     // Before a case particle a word is a noun or a name (目が, UIを); an
     // English word English seldom writes as a noun (me, he: SeldomNoun)

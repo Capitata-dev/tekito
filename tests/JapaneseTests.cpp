@@ -1522,21 +1522,25 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         // after "the" (me) is not one; UI is; a rare word tells nothing.
         struct Nouns final : tekito::IFrequencyProvider {
             double Score(std::wstring_view word) const noexcept override {
-                return word == L"me" ? 5.17 : word == L"ui" ? 3.12 : 1.0;
+                return word == L"me" ? 5.17 : word == L"ui" ? 3.12 : word == L"how" ? 5.34 : word == L"to" ? 6.7 : 1.0;
             }
             double TotalCount() const noexcept override { return 1e8; }
         } nouns;
         struct AfterThe final : tekito::IPhraseContextProvider {
             double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0; }
             tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+                if (context == L"how" && word == L"to") return {4000, 20000, 500};
                 if (context != L"the") return {};
-                return {word == L"me" ? 12.0 : word == L"ui" ? 22.0 : 0.0, 1e6, 1e4};
+                return {word == L"me" ? 12.0 : word == L"ui" ? 22.0 : word == L"how" ? 21.0 : 0.0, 1e6, 1e4};
             }
         } afterThe;
         tekito::japanese::ChunkJudge nounJudge(table, converter, nullptr, nouns, nullptr);
         nounJudge.SetEnglishPhrases([&] { return &afterThe; });
         Require(nounJudge.SeldomNoun(L"me") && !nounJudge.SeldomNoun(L"ui") && !nounJudge.SeldomNoun(L"zq"),
                 "me is seldom a noun; UI is one; a rare word tells nothing");
+        UseTestWeights(nounJudge);
+        const auto howTo = nounJudge.JudgeSentence({L"kore", L"ha", L"how", L"to", L"douga", L"desu"});
+        Require(!howTo[2].english || howTo[3].english, "to after how, no noun, often English: How to, not と");
         const std::vector<std::wstring> english{L"github", L"to", L"push"};
         Require(withPhrases.JudgeSentence(english)[1].english == plain.JudgeSentence(english)[1].english,
                 "without Japanese in the sentence, it is as weighed");
