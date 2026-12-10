@@ -206,8 +206,11 @@ std::vector<std::pair<std::size_t, std::wstring>> MixComposer::ReadAsOne(std::si
     auto keptChecked = std::move(lastChecked_);
     auto keptSentences = std::move(lastCheckedSentences_);
     AddPhrases(std::move(converted), reading);
-    // As typing reads it: no whole texts and no AI, which are for Space.
-    if (reranker_) CheckSentence(true);
+    // With the whole texts that break it elsewhere, as Space reads it; not
+    // the AI, which reads the sentence on Enter.
+    const AiJudge* ai = std::exchange(aiJudge_, nullptr);
+    if (reranker_) CheckSentence(false);
+    aiJudge_ = ai;
     std::vector<std::pair<std::size_t, std::wstring>> read;
     for (const auto& phrase : phrases_) read.emplace_back(phrase.begin, PhraseText(phrase));
     std::swap(phrases_, phrases);
