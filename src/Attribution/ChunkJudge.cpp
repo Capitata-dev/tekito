@@ -897,7 +897,12 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
         const bool seldom = SeldomAfter(before, chunks[i]);
         bool japanese = false;
         for (std::size_t k = 0; k < n && !japanese; ++k) japanese = k != i && !judged[k].english && plainlyJapanese(k);
-        if (weighed && japanese && english_.Score(before) < kGrammarWord && seldom) {
+        // A particle seldom English itself (ga, wo, ni; not to, no, de) is
+        // the particle after any English (want to ga: が), when the
+        // sentence has Japanese; to and no only after a word English seldom
+        // puts them after.
+        const bool englishToo = english_.Score(chunks[i]) >= thresholds_.commonWord;
+        if (weighed && japanese && ((english_.Score(before) < kGrammarWord && seldom) || !englishToo)) {
             evidence[i].reset();
             judged[i].english = false;
             judged[i].verdict = Verdict::Japanese;
