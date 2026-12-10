@@ -6,8 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tekito {
@@ -261,6 +263,10 @@ private:
     // A chunk converted as Japanese reads the Japanese chunks just before it
     // again with it (MixSettings::rejudgeSettled).
     void ReadRunAgain();
+    // A run of Japanese chunks' reading converted and checked as Japanese
+    // mode does keys typed as one; each phrase's text by where it starts.
+    std::vector<std::pair<std::size_t, std::wstring>> ReadAsOne(std::size_t first, const std::wstring& reading,
+                                                                std::span<const std::size_t> breaks);
     // The settled chunks' texts with other choices of theirs (a Japanese
     // chunk's other conversions, a chunk that reads both ways in the other
     // language), by the sum of their ranks, each text once; the first as

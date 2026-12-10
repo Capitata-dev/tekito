@@ -3620,6 +3620,16 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
             composer.ForgetContext();
         }
         Require(offeredSentences.empty(), "with the chunks shown read again, they show as the sentence reads them");
+        // A lone kana shows as kana until enough follows to tell its word:
+        // with only a particle after it, it stays; then it is read with them.
+        typeChunks({L"ha", L"ga"});
+        RequireText(shownText(), L"はが", "a lone kana before a particle alone stays kana");
+        Type(composer, L"itai");
+        composer.Convert();
+        const std::wstring told = composer.Commit();
+        Require(!told.empty() && told.front() != L'は' && told.substr(1, 1) == L"が",
+                "read again as a word with what follows (歯が痛い with the sentence check)");
+        composer.ForgetContext();
         composer.SetSentenceCandidate(false);
         typeChunks({L"hashi", L"wo", L"wataru"});
         Require(!sentenceAt(), "no sentence is offered with the setting off");

@@ -1,5 +1,6 @@
 #include "Modes/Mix/MixComposer.h"
 #include "Japanese/Composition/ComposerShared.h"
+#include "Japanese/Text/Particles.h"
 
 // Mix: the sentence held until Enter, judged again as a whole, converted
 // again where Japanese chunks run on, and committed.
@@ -76,8 +77,18 @@ void MixComposer::ConvertJapaneseRuns() {
         std::size_t end = first;
         std::wstring reading;
         std::vector<std::size_t> breaks;
+        // A lone kana before a particle is one phrase with it (ha ga: 歯が,
+        // not 派 read alone): no break between them.
+        std::vector<std::size_t> joined;
         while (end < settled_.size() && convertible(settled_[end])) {
-            if (end > first) breaks.push_back(reading.size());
+            if (end > first) {
+                const auto& previous = settled_[end - 1].reading;
+                if (previous.size() == 1 && IsParticle(settled_[end].reading.front(), ParticleRole::EndsPhrase)) {
+                    joined.push_back(reading.size());
+                } else {
+                    breaks.push_back(reading.size());
+                }
+            }
             reading += settled_[end].reading;
             ++end;
         }
@@ -86,8 +97,48 @@ void MixComposer::ConvertJapaneseRuns() {
             continue;
         }
         SyncConverter();
-        const auto phrases =
+        auto phrases =
             converter_->Convert(reading, {}, settled_[first].context, WordsWithEnglish(first), userDictionary_, breaks);
+        std::vector<std::pair<std::size_t, std::wstring>> checked;
+        // A phrase over a joined chunk end is cut there again: the lone kana
+        // gets the writings that end in the particle as typed, the particle
+        // itself (歯が: 歯, が).
+        for (const auto cut : joined) {
+            const auto over = std::find_if(phrases.begin(), phrases.end(), [&](const Phrase& phrase) {
+                return phrase.begin < cut && phrase.begin + phrase.length > cut;
+            });
+            if (over == phrases.end()) continue;
+            const std::wstring tail = reading.substr(cut, over->begin + over->length - cut);
+            Phrase head{over->begin, cut - over->begin, {}};
+            for (const auto& candidate : over->candidates) {
+                if (candidate.text.size() <= tail.size() || !candidate.text.ends_with(tail)) continue;
+                auto shorter = candidate;
+                shorter.text.resize(candidate.text.size() - tail.size());
+                if (std::none_of(head.candidates.begin(), head.candidates.end(),
+                                 [&](const PhraseCandidate& c) { return c.text == shorter.text; })) {
+                    head.candidates.push_back(std::move(shorter));
+                }
+            }
+            if (head.candidates.empty()) continue;
+            // First the writing Japanese mode's check reads there (歯が痛い,
+            // not 葉 by cost alone).
+            if (checked.empty()) checked = ReadAsOne(first, reading, breaks);
+            const auto mode = std::find_if(checked.begin(), checked.end(), [&](const auto& phrase) {
+                return phrase.first == over->begin && phrase.second.size() > tail.size() && phrase.second.ends_with(tail);
+            });
+            if (mode != checked.end()) {
+                const std::wstring text = mode->second.substr(0, mode->second.size() - tail.size());
+                const auto found = std::find_if(head.candidates.begin(), head.candidates.end(),
+                                                [&](const PhraseCandidate& c) { return c.text == text; });
+                if (found != head.candidates.end()) std::rotate(head.candidates.begin(), found, found + 1);
+            }
+            PhraseCandidate particle;
+            particle.text = tail;
+            particle.kind = PhraseCandidate::Kind::Hiragana;
+            Phrase rest{cut, tail.size(), {std::move(particle)}};
+            const auto at = phrases.erase(over);
+            phrases.insert(phrases.insert(at, std::move(rest)), std::move(head));
+        }
         // Each chunk's phrases, as the breaks keep them.
         std::size_t p = 0, at = 0;
         bool whole = true;
@@ -141,6 +192,29 @@ void MixComposer::ConvertJapaneseRuns() {
         }
         first = end;
     }
+}
+
+std::vector<std::pair<std::size_t, std::wstring>> MixComposer::ReadAsOne(std::size_t first, const std::wstring& reading,
+                                                                         std::span<const std::size_t> breaks) {
+    SyncConverter();
+    auto converted =
+        converter_->Convert(reading, {}, settled_[first].context, WordsWithEnglish(first), userDictionary_, breaks);
+    // The chunk being typed is kept aside meanwhile.
+    std::vector<PhraseState> phrases;
+    std::swap(phrases_, phrases);
+    std::wstring keptReading = std::exchange(conversionReading_, reading);
+    auto keptChecked = std::move(lastChecked_);
+    auto keptSentences = std::move(lastCheckedSentences_);
+    AddPhrases(std::move(converted), reading);
+    // As typing reads it: no whole texts and no AI, which are for Space.
+    if (reranker_) CheckSentence(true);
+    std::vector<std::pair<std::size_t, std::wstring>> read;
+    for (const auto& phrase : phrases_) read.emplace_back(phrase.begin, PhraseText(phrase));
+    std::swap(phrases_, phrases);
+    conversionReading_ = std::move(keptReading);
+    lastChecked_ = std::move(keptChecked);
+    lastCheckedSentences_ = std::move(keptSentences);
+    return read;
 }
 
 void MixComposer::CheckMixedSentence() {
@@ -351,11 +425,18 @@ void MixComposer::ReadRunAgain() {
     ConvertJapaneseRuns();
     if (reranker_ && sentenceCheck_) CheckMixedSentence();
     std::swap(settled_, chunks);
+    // A lone kana is shown as kana until enough is typed after it to tell
+    // its word (ha ga itai: 歯が痛い, no ni saku hana: 野に咲く花); with
+    // only a particle after it, it stays (i ga: い, not 位 guessed from が).
+    constexpr std::size_t kTellsLoneKana = 3;
+    std::size_t after = conversionReading_.size();
     for (std::size_t i = settled_.size(); i-- > 0;) {
         auto& before = settled_[i];
         if (before.isEnglish || before.marksOnly) break;
-        // A lone kana stays as it shows (i ga: い, not 位 guessed from が).
-        if (before.locked || before.reading.size() < 2) continue;
+        const std::size_t kana = before.reading.size();
+        const bool told = kana >= 2 || after >= kTellsLoneKana;
+        after += kana;
+        if (before.locked || !told) continue;
         before.japanese = chunks[i].japanese;
         before.japaneseChoices = chunks[i].japaneseChoices;
         before.japaneseWholes = chunks[i].japaneseWholes;
