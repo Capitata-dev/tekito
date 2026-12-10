@@ -3,6 +3,7 @@
 #include <cwctype>
 
 #include "Foundation/DataPacks.h"
+#include "English/CandidateEngine.h"
 #include "English/ExternalRankingProviders.h"
 #include "Ai/AiJudge.h"
 #include "Attribution/ChunkJudge.h"
@@ -192,6 +193,7 @@ const JapaneseData* ProcessJapaneseData() {
             if (loaded->letterOdds.Open(PackDirectory(L"japanese-letter-odds"))) {
                 loaded->chunks->SetLetterOdds(&loaded->letterOdds);
             }
+            loaded->chunks->SetEnglishPhrases([] { return &SharedPhraseContext(); });
         }
         return loaded;
     }();

@@ -1486,6 +1486,43 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         Require(takenJudge.Judge(L"push", 0).taken.empty(), "an English word no Japanese word means stays English");
     }
     {
+        // A particle that is an English word too, after an English word
+        // English seldom puts it after, is the particle in a sentence with
+        // Japanese (github to slack wo tsunagu: と); after a word English
+        // often puts it after (want to), it is left as weighed, and so is a
+        // sentence with no Japanese.
+        struct Counted final : tekito::IFrequencyProvider {
+            const tekito::IFrequencyProvider& words;
+            explicit Counted(const tekito::IFrequencyProvider& w) : words(w) {}
+            double Score(std::wstring_view word) const noexcept override { return words.Score(word); }
+            double TotalCount() const noexcept override { return 1e8; }  // to: 10^6.7 of it, 5%
+        } counted(scores);
+        struct Phrases final : tekito::IPhraseContextProvider {
+            double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0; }
+            tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+                if (word != L"to") return {};
+                if (context == L"github") return {1, 100, 50};
+                if (context == L"push") return {60, 100, 20};
+                return {};
+            }
+        } phrases;
+        tekito::japanese::ChunkJudge plain(table, converter, nullptr, counted, nullptr);
+        UseTestWeights(plain);
+        tekito::japanese::ChunkJudge withPhrases(table, converter, nullptr, counted, nullptr);
+        UseTestWeights(withPhrases);
+        withPhrases.SetEnglishPhrases([&] { return &phrases; });
+        const std::vector<std::wstring> joined{L"github", L"to", L"push", L"wo", L"kikaini"};
+        const auto taken = withPhrases.JudgeSentence(joined);
+        Require(taken.size() == 5 && taken[0].english && !taken[1].english,
+                "to after a name in a Japanese sentence is と");
+        const std::vector<std::wstring> governed{L"push", L"to", L"github", L"wo", L"kikaini"};
+        Require(withPhrases.JudgeSentence(governed)[1].english == plain.JudgeSentence(governed)[1].english,
+                "after a word English puts to after, it is as weighed");
+        const std::vector<std::wstring> english{L"github", L"to", L"push"};
+        Require(withPhrases.JudgeSentence(english)[1].english == plain.JudgeSentence(english)[1].english,
+                "without Japanese in the sentence, it is as weighed");
+    }
+    {
         const auto english = judge.JudgeSentence({L"i", L"push", L"to", L"home"});
         Require(std::all_of(english.begin(), english.end(), [](const auto& j) { return j.english; }),
                 "an English sentence is English throughout (to, home: not と, 褒め)");

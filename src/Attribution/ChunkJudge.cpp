@@ -777,6 +777,19 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
     return pieces;
 }
 
+bool ChunkJudge::SeldomAfter(std::wstring_view word, std::wstring_view particle) const {
+    const IPhraseContextProvider* phrases = phrases_ ? phrases_() : nullptr;
+    const double all = english_.TotalCount();
+    if (!phrases || all <= 0) return false;
+    const PhraseCounts counts = phrases->Counts(particle, word);
+    // Seen after fewer words than this, the word is too rare to tell.
+    constexpr double kSeen = 50;
+    if (counts.total < kSeen) return true;
+    constexpr double kTwice = 2.0;
+    const double anywhere = std::pow(10.0, english_.Score(particle)) / all;
+    return counts.pair / counts.total <= kTwice * anywhere;
+}
+
 std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<std::wstring>& chunks,
                                                              const EnglishSpelling* spelling,
                                                              bool englishSentences) const {
@@ -822,6 +835,33 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
             ahead[i - 1].japaneseAfter = japaneseAfter;
             if (i >= 2) ahead[i - 2].particleAfterNext = e.startsWithParticle;
         }
+    }
+    // English in a Japanese sentence is mostly a noun or a name (API, Slack,
+    // coffee); English puts to and no after verbs and the like (want to,
+    // have no). A particle that is an English word too, after an English
+    // word English seldom puts it after, is the particle when the sentence
+    // has Japanese in it (raishuu rest api to graphql wo: と, graphql no
+    // hanashi: の). Without Japanese it is left to the weights (nothing to
+    // listen to, no excuse).
+    const auto plainlyJapanese = [&](std::size_t k) {
+        const Evidence e = evidence[k] ? *evidence[k] : Glance(chunks[k]);
+        constexpr std::size_t kJapaneseKana = 4;
+        return e.readable && e.englishScore < thresholds_.knownWord && (e.kana.size() >= kJapaneseKana || e.particle);
+    };
+    for (std::size_t i = 1; i < n; ++i) {
+        if (!evidence[i] || !evidence[i]->particle || !judged[i - 1].english) continue;
+        bool japanese = false;
+        for (std::size_t k = 0; k < n && !japanese; ++k) japanese = k != i && !judged[k].english && plainlyJapanese(k);
+        if (!japanese) continue;
+        std::wstring before = judged[i - 1].written;
+        if (const auto space = before.find_last_of(L' '); space != std::wstring::npos) before.erase(0, space + 1);
+        for (auto& c : before) c = static_cast<wchar_t>(std::towlower(c));
+        if (before.empty() || english_.Score(before) >= kGrammarWord || !SeldomAfter(before, chunks[i])) continue;
+        evidence[i].reset();
+        judged[i].english = false;
+        judged[i].verdict = Verdict::Japanese;
+        judged[i].margin = 0;
+        judged[i].weighed = false;
     }
     // The weighed chunks' languages together, the likeliest sequence
     // (Viterbi): a state is the English run before (none, one, two or

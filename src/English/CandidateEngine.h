@@ -11,6 +11,12 @@ namespace tekito {
 
 class UserDictionary;
 class SocialLearningProvider;
+class IPhraseContextProvider;
+
+// How often English puts one word after another (the phrase pack), as
+// English Auto ranks by it: loaded with its other data on first use and
+// kept for the life of the process.
+[[nodiscard]] const IPhraseContextProvider& SharedPhraseContext();
 
 // The conversion engine TEKITO ships: candidates from the installed Data
 // Packs, the user's dictionary and what TEKITO has learned from the user.

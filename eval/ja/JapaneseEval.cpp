@@ -29,6 +29,7 @@
 // error rate against the closest acceptable text, how often an acceptable
 // text is among the first phrase-by-phrase choices, and conversion time.
 
+#include "English/CandidateEngine.h"
 #include "English/ConversionEngine.h"
 #include "English/EnglishSpelling.h"
 #include "Foundation/DataPacks.h"
@@ -1148,6 +1149,8 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     if (!std::getenv("TEKITO_EVAL_NO_LETTER_ODDS") && letterOdds.Open(options.pack.parent_path() / "japanese-letter-odds")) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetLetterOdds(&letterOdds);
     }
+    // English phrase counts, as the product gives them (JapaneseData).
+    const_cast<tekito::japanese::ChunkJudge&>(judge).SetEnglishPhrases([] { return &tekito::SharedPhraseContext(); });
     // TEKITO_EVAL_MIX_LIVE=1: Mix live conversion on, each key's display timed.
     const bool mixLive = [] {
         const char* value = std::getenv("TEKITO_EVAL_MIX_LIVE");

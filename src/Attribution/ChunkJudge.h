@@ -4,6 +4,7 @@
 #include "Japanese/Text/WrittenForms.h"
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 namespace tekito {
 class EnglishSpelling;
 class IFrequencyProvider;
+class IPhraseContextProvider;
 }
 
 namespace tekito::japanese {
@@ -87,6 +89,10 @@ public:
     // How English the letters are against romaji (cappuccino against
     // kyouha), for English no list has; nullptr: off.
     void SetLetterOdds(const LetterOdds* odds) noexcept { letterOdds_ = odds; }
+    // How often English puts one word after another, asked for when first
+    // needed (a Japanese particle that is an English word too, after
+    // English: api to, want to).
+    void SetEnglishPhrases(std::function<const IPhraseContextProvider*()> phrases) { phrases_ = std::move(phrases); }
     // The weights a chunk is weighed by, as Space judges it and in a whole
     // sentence (AttributionWeights.h's fitted ones by default; tests set
     // weights of known values).
@@ -312,6 +318,11 @@ private:
     const WrittenForms* englishNames_{nullptr};
     const WrittenForms* productNames_{nullptr};
     const LetterOdds* letterOdds_{nullptr};
+    std::function<const IPhraseContextProvider*()> phrases_;
+    // English puts `particle` (to, no) after `word` no more than twice as
+    // often as after any word (coffee to, api no; not want to, have no). A
+    // word the phrases have seen too seldom to tell is a name (graphql).
+    [[nodiscard]] bool SeldomAfter(std::wstring_view word, std::wstring_view particle) const;
     Thresholds thresholds_;
     AttributionWeights spaceWeights_{kSpaceWeights};
     AttributionWeights sentenceWeights_{kSentenceWeights};

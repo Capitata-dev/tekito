@@ -355,4 +355,8 @@ std::vector<Candidate> CandidateEngine::Generate(std::wstring_view rawText) cons
     return generator_ ? generator_->Generate(rawText) : std::vector<Candidate>{};
 }
 
+const IPhraseContextProvider& SharedPhraseContext() {
+    return AcquireSharedProviders()->phraseProvider;
+}
+
 }  // namespace tekito
