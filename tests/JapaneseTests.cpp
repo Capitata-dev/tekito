@@ -1523,6 +1523,56 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
                 "without Japanese in the sentence, it is as weighed");
     }
     {
+        // A sentence does not start with a particle: no, a common English
+        // word, starting one surely is English (no code); not to, which may
+        // start one (と思ったら), nor ha (歯), and not where the start is
+        // not sure.
+        struct Openers final : tekito::IFrequencyProvider {
+            const tekito::IFrequencyProvider& words;
+            explicit Openers(const tekito::IFrequencyProvider& w) : words(w) {}
+            double Score(std::wstring_view word) const noexcept override {
+                if (word == L"no") return 5.4;
+                if (word == L"code") return 4.5;
+                if (word == L"ha") return 2.7;
+                return words.Score(word);
+            }
+        } openers(scores);
+        tekito::japanese::ChunkJudge opening(table, converter, nullptr, openers, nullptr);
+        UseTestWeights(opening);
+        Require(opening.NoSentenceOpener(L"no") && !opening.NoSentenceOpener(L"to") && !opening.NoSentenceOpener(L"ha"),
+                "no starts no sentence as の; to may, and ha is a word (歯)");
+        const std::vector<std::wstring> chunks{L"no", L"code", L"wo", L"kikaini"};
+        const auto started = opening.JudgeSentence(chunks, nullptr, true, {true, false, false, false});
+        Require(started[0].english && started[0].written == L"no" && started[0].Either(),
+                "no starting a sentence is English, the Japanese offered");
+        const auto noun = opening.JudgeSentence({L"no", L"ni", L"kikaini"}, nullptr, true, {true, false, false});
+        const auto nounPlain = opening.JudgeSentence({L"no", L"ni", L"kikaini"});
+        Require(noun[0].english == nounPlain[0].english, "before a particle it may be a word (野に): as weighed");
+        const auto inside = opening.JudgeSentence({L"github", L"no", L"kikaini"}, nullptr, true, {false, true, false});
+        Require(inside[1].english, "and so after a sentence ended inside the chunks");
+        const auto unsure = opening.JudgeSentence(chunks);
+        const auto plainStart = opening.JudgeSentence(chunks, nullptr, true, {false, false, false, false});
+        Require(unsure[0].english == plainStart[0].english, "where no start is given, it is as weighed");
+
+        MixComposer typing(&table);
+        typing.SetConverter(&converter);
+        typing.SetChunkJudge(&opening);
+        const auto first = [&](bool sure) {
+            typing.ForgetContext();
+            typing.SetSentenceStart(true);
+            if (!sure) typing.SetSentenceStartUnsure();
+            Type(typing, L"no");
+            typing.Convert();
+            const auto shown = typing.Segments();
+            typing.Clear();
+            return shown.empty() ? std::wstring() : shown.front().text;
+        };
+        RequireText(first(true), L"No", "Space on no starting a sentence leaves it English, with a capital");
+        const auto unsureText = first(false);
+        Require(unsureText != L"No" && unsureText != L"no",
+                "not when the text before the caret could not be read (it may be the middle of a sentence)");
+    }
+    {
         const auto english = judge.JudgeSentence({L"i", L"push", L"to", L"home"});
         Require(std::all_of(english.begin(), english.end(), [](const auto& j) { return j.english; }),
                 "an English sentence is English throughout (to, home: not と, 褒め)");

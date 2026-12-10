@@ -117,7 +117,10 @@ inline bool ReadCompositionContext(ITfComposition* composition, TfEditCookie edi
     return read;
 }
 
-inline std::wstring ReadSelectionContext(ITfContext* context, TfEditCookie editCookie) {
+// `read`: whether the text could be read (the document's start counts as
+// read; an app that gives no text does not).
+inline std::wstring ReadSelectionContext(ITfContext* context, TfEditCookie editCookie, bool* read = nullptr) {
+    if (read) *read = false;
     if (!context) return {};
     TF_SELECTION selection{};
     ULONG fetched = 0;
@@ -130,7 +133,9 @@ inline std::wstring ReadSelectionContext(ITfContext* context, TfEditCookie editC
     if (FAILED(range->Collapse(editCookie, TF_ANCHOR_START))) return {};
     LONG moved = 0;
     if (FAILED(range->ShiftStart(editCookie, -256, &moved, nullptr))) return {};
-    return ReadRangeText(range.Get(), editCookie);
+    std::wstring text = ReadRangeText(range.Get(), editCookie);
+    if (read) *read = moved == 0 || !text.empty();
+    return text;
 }
 
 inline HRESULT ReplaceTrailingWhitespaceAtSelection(ITfContext* context, TfEditCookie editCookie,

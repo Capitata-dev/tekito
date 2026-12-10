@@ -10,10 +10,11 @@ constexpr std::uint8_t kPhrase = static_cast<std::uint8_t>(ParticleRole::EndsPhr
 constexpr std::uint8_t kPairs = static_cast<std::uint8_t>(ParticleRole::Collocation);
 constexpr std::uint8_t kEnglish = static_cast<std::uint8_t>(ParticleRole::AfterEnglish);
 constexpr std::uint8_t kSplits = static_cast<std::uint8_t>(ParticleRole::SplitsLetters);
+constexpr std::uint8_t kOpens = static_cast<std::uint8_t>(ParticleRole::OpensSentence);
 
 constexpr Particle kParticles[] = {
-    {L"で", L"de", kPhrase | kPairs | kEnglish | kSplits},
-    {L"が", L"ga", kPhrase | kPairs | kEnglish | kSplits},
+    {L"で", L"de", kPhrase | kPairs | kEnglish | kSplits | kOpens},
+    {L"が", L"ga", kPhrase | kPairs | kEnglish | kSplits | kOpens},
     {L"に", L"ni", kPhrase | kPairs | kEnglish | kSplits},
     {L"を", L"wo", kPhrase | kPairs | kEnglish | kSplits},
     {L"は", L"ha", kPhrase | kEnglish | kSplits},
@@ -22,14 +23,14 @@ constexpr Particle kParticles[] = {
     {L"も", L"mo", kPhrase | kEnglish | kSplits},
     {L"か", L"ka", kEnglish},
     {L"や", L"ya", kPhrase | kEnglish},
-    {L"ね", L"ne", kEnglish},
+    {L"ね", L"ne", kEnglish | kOpens},
     {L"よ", L"yo", kEnglish},
     {L"な", L"na", kEnglish},
     {L"だ", L"da", kEnglish},
     {L"へ", L"e", kPhrase | kPairs | kEnglish},
     {L"へ", L"he", kPhrase | kPairs | kEnglish},
     {L"て", L"te", kEnglish},
-    {L"と", L"to", kPhrase | kPairs | kSplits},
+    {L"と", L"to", kPhrase | kPairs | kSplits | kOpens},
 };
 
 }  // namespace

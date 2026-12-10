@@ -22,6 +22,9 @@ enum class ParticleRole : std::uint8_t {
     // One letters typed in Mix are cut before (pcwoka: pc, then をか); not
     // へ and や, which too many English words end in.
     SplitsLetters = 8,
+    // One a sentence may start with, as a conjunction or a call (で、 が、
+    // と思ったら, ね、); no sentence starts with the others (の, を, に, は).
+    OpensSentence = 16,
 };
 
 struct Particle {

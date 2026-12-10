@@ -790,9 +790,18 @@ bool ChunkJudge::SeldomAfter(std::wstring_view word, std::wstring_view particle)
     return counts.pair / counts.total <= kTwice * anywhere;
 }
 
+bool ChunkJudge::NoSentenceOpener(std::wstring_view keys) const {
+    constexpr std::size_t kLetters = 2;
+    const bool particle =
+        IsTypedParticle(keys, ParticleRole::AfterEnglish) || IsTypedParticle(keys, ParticleRole::EndsPhrase);
+    return keys.size() >= kLetters && particle && !IsTypedParticle(keys, ParticleRole::OpensSentence) &&
+           english_.Score(keys) >= thresholds_.commonWord;
+}
+
 std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<std::wstring>& chunks,
                                                              const EnglishSpelling* spelling,
-                                                             bool englishSentences) const {
+                                                             bool englishSentences,
+                                                             const std::vector<bool>& sentenceStarts) const {
     const std::size_t n = chunks.size();
     // Each chunk as typed, left to right: what a rule decides stays; the
     // weighed chunks are weighed again together below.
@@ -835,6 +844,21 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
             ahead[i - 1].japaneseAfter = japaneseAfter;
             if (i >= 2) ahead[i - 2].particleAfterNext = e.startsWithParticle;
         }
+    }
+    // A sentence does not start with a particle: no starting one is English
+    // (no code) or a word of its own (野, then a particle: no ni saku hana),
+    // never の. Before a particle it is left as weighed; otherwise English,
+    // with the Japanese offered (Undecided).
+    for (std::size_t i = 0; i < n && i < sentenceStarts.size(); ++i) {
+        if (!sentenceStarts[i] || judged[i].english || !NoSentenceOpener(chunks[i])) continue;
+        if (i + 1 < n && (ahead[i].nextParticle || ahead[i].nextWo)) continue;
+        evidence[i].reset();
+        judged[i].english = true;
+        judged[i].word = true;
+        judged[i].written = EnglishWritten(chunks[i]);
+        judged[i].verdict = Verdict::Undecided;
+        judged[i].margin = 0;
+        judged[i].weighed = false;
     }
     // English in a Japanese sentence is mostly a noun or a name (API, Slack,
     // coffee); English puts to and no after verbs and the like (want to,

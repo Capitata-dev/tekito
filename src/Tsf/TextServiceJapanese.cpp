@@ -663,12 +663,14 @@ void TextService::StepOutOfPair(ITfContext* context, TfEditCookie editCookie) {
 
 
 void TextService::CheckJapaneseContext(ITfContext* context, TfEditCookie editCookie) {
-    const std::wstring before = ReadSelectionContext(context, editCookie);
+    bool read = false;
+    const std::wstring before = ReadSelectionContext(context, editCookie, &read);
     // Mix: English there starts with a capital when a sentence starts.
     // Both modes' composers, so that either reads on from the document.
     const bool forget = lastJapaneseCommit_.empty() || !before.ends_with(lastJapaneseCommit_);
     ForEachComposer([&](auto& composer) {
         composer.SetSentenceStart(japanese::JapaneseComposer::EndsSentence(before));
+        if (!read) composer.SetSentenceStartUnsure();
         if (forget) composer.ForgetContext();
         // The text before the caret, for conversion and the sentence check
         // to read on from; kept in memory only, and not read in a private

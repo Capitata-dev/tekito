@@ -300,8 +300,14 @@ public:
     // up to date.
     virtual void SetSentenceStart(bool start) noexcept {
         sentenceStart_ = start;
+        sentenceStartSure_ = true;
         UpdateJoinedStart();
     }
+    // The text service could not read the text before the caret (the app
+    // gives none): a sentence start is only taken for one, and nothing that
+    // would be wrong in the middle of a sentence is decided by it (Mix: no
+    // at a sentence start is English). Committing makes it sure again.
+    void SetSentenceStartUnsure() noexcept { sentenceStartSure_ = false; }
     // Whether text ending in `before` has ended its sentence (nothing, a
     // line break, 。 . ! ? and their full-width forms).
     [[nodiscard]] static bool EndsSentence(std::wstring_view before) noexcept;
@@ -945,6 +951,7 @@ protected:
     void StyleKanaNumbers(std::vector<PhraseCandidate>& candidates) const;
     [[nodiscard]] static std::wstring KanaNumberText(const std::wstring& text, NumberStyle style);
     bool sentenceStart_{true};
+    bool sentenceStartSure_{true};
     const JapaneseUserDictionary* userDictionary_{nullptr};
     const SpecialConversions* special_{nullptr};
     std::size_t pageSize_{12};

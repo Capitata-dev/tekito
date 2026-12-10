@@ -247,9 +247,17 @@ public:
     // them), judged as a whole: first left to right as typed, then each
     // chunk again with the English and Japanese on both sides of it (my
     // name is tanaka, ここに急に English wo).
+    // `sentenceStarts`: for each chunk, it surely starts a sentence
+    // (NoSentenceOpener); none when not given.
     [[nodiscard]] std::vector<Judgement> JudgeSentence(const std::vector<std::wstring>& chunks,
                                                        const EnglishSpelling* spelling = nullptr,
-                                                       bool englishSentences = true) const;
+                                                       bool englishSentences = true,
+                                                       const std::vector<bool>& sentenceStarts = {}) const;
+    // Keys that are a particle no sentence starts with and a common English
+    // word (no code: not の; he): at the start of a sentence they are the
+    // English word. Not a word of one kana a sentence may start with (ha:
+    // 歯, ne: 根), nor a vowel alone (MixSettings::singleVowelKana).
+    [[nodiscard]] bool NoSentenceOpener(std::wstring_view keys) const;
 
 private:
     // Judge, keeping the evidence of a chunk weighed in `gathered` (for

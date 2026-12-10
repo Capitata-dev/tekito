@@ -559,7 +559,11 @@ void MixComposer::JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& curre
         at.push_back(i);
     }
     keys.emplace_back(currentKeys);
-    auto whole = chunkJudge_->JudgeSentence(keys, englishCorrection_ ? englishSpelling_ : nullptr, spacelessEnglish_);
+    // Where a sentence surely starts (not when the app gave no text before).
+    std::vector<bool> starts;
+    for (const auto k : at) starts.push_back(settled_[k].sentenceStart && sentenceStartSure_);
+    starts.push_back(sentenceStart_ && sentenceStartSure_);
+    auto whole = chunkJudge_->JudgeSentence(keys, englishCorrection_ ? englishSpelling_ : nullptr, spacelessEnglish_, starts);
     for (std::size_t k = 0; k < whole.size(); ++k) ApplyLearnedLanguage(whole[k], keys[k]);
     // A vowel typed alone stays kana (SetSingleVowelKana) unless an English
     // word other than such a vowel is beside it: i ga itai is い, i think so

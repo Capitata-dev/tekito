@@ -423,6 +423,15 @@ ChunkJudge::Judgement MixComposer::JudgeChunk(std::wstring_view keys) const {
         judgedKeys_.push_back({std::wstring(keys), englishRun_, japaneseInSentence_, spelling, englishText_, spacelessEnglish_,
                                chunkJudge_, judged});
     }
+    // A sentence does not start with a particle: no starting one is English
+    // first (no code), the Japanese offered (野: no ni saku hana), until the
+    // chunk after it tells (JudgeSentence).
+    if (!judged.english && sentenceStart_ && sentenceStartSure_ && chunkJudge_->NoSentenceOpener(keys)) {
+        judged.english = true;
+        judged.word = true;
+        judged.written = chunkJudge_->EnglishWritten(keys);
+        judged.verdict = ChunkJudge::Verdict::Undecided;
+    }
     if (judged.english && SingleVowelKana(keys)) {
         // The letter is the next choice (either).
         judged.english = false;
