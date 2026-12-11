@@ -21,6 +21,7 @@
 #include "Japanese/Conversion/TopicVectors.h"
 
 #include <algorithm>
+#include <iterator>
 #include <cstdlib>
 #include <cmath>
 #include <limits>
@@ -226,6 +227,18 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
             const auto here = ReadingCodesView(codes).substr(i);
             numerals[i] = KanaNumbers(*counters, dictionary, here, reading.substr(i));
             counted[i] = CountedNumbers(*counters, dictionary, here, reading.substr(i));
+            // A unit alone after なん is no number of its own: 何十件, 何百人,
+            // not 何10件.
+            if (i >= 2 && reading.substr(i - 2, 2) == L"なん") {
+                const auto unit = [&](std::size_t length) {
+                    constexpr std::wstring_view kUnits[] = {L"じゅう", L"じゅっ", L"ひゃく", L"びゃく", L"ぴゃく", L"せん",
+                                                            L"ぜん",   L"まん",   L"おく",   L"ちょう"};
+                    const auto number = reading.substr(i, length);
+                    return std::find(std::begin(kUnits), std::end(kUnits), number) != std::end(kUnits);
+                };
+                std::erase_if(numerals[i], [&](const auto& numeral) { return unit(numeral.first); });
+                std::erase_if(counted[i], [&](const CountedNumber& one) { return unit(one.length); });
+            }
             for (const auto& [length, value] : numerals[i]) covered = std::max(covered, i + length);
             for (const auto& one : counted[i]) {
                 const std::size_t length = one.length;
