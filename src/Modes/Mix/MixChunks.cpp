@@ -23,7 +23,7 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
     if (convert && chunkJudge_ && !HasAscii()) {
         std::wstring keys = Keys(false);
         std::size_t word = keys.size();
-        while (word > 0 && std::wstring_view(L".,!?").find(keys[word - 1]) != std::wstring_view::npos) --word;
+        while (word > 0 && kTypedMarks.find(keys[word - 1]) != std::wstring_view::npos) --word;
         const auto marks = MarksAfterEnglish(std::wstring_view(keys).substr(word));
         if (word == 0 && spaceAfterEnglish_) {
             phrases_.push_back({0, reading.size(), {{marks, 0, PhraseCandidate::Kind::English, false}}});
@@ -277,7 +277,7 @@ std::wstring MixComposer::MarksAfterEnglish(std::wstring_view keys) const {
     std::wstring marks(keys);
     if (!japaneseInSentence_) return marks;
     for (auto& c : marks) {
-        c = c == L'.' ? L'。' : c == L',' ? L'、' : c == L'!' ? L'！' : L'？';
+        c = c == L'.' ? L'。' : c == L',' ? L'、' : c == L'!' ? L'！' : c == L':' ? L'：' : c == L';' ? L'；' : L'？';
     }
     return ApplyTypingStyle(std::move(marks));
 }
@@ -325,7 +325,7 @@ MixComposer::SettledChunk MixComposer::ChunkAsSettled() {
     chunk.typed = typedCaseKept_ && !typedCase_.empty() ? typedCase_ : Keys(false);
     const std::wstring keys = Keys(false);
     std::size_t word = keys.size();
-    while (word > 0 && std::wstring_view(L".,!?").find(keys[word - 1]) != std::wstring_view::npos) --word;
+    while (word > 0 && kTypedMarks.find(keys[word - 1]) != std::wstring_view::npos) --word;
     chunk.keys = keys.substr(0, word);
     chunk.marksOnly = word == 0;
     chunk.picked = PredictionChosen() || std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& p) {
@@ -470,7 +470,7 @@ void MixComposer::LearnLanguage(bool english) {
     const bool picked = std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& p) { return p.selected != 0; });
     if (!picked) return;
     std::wstring keys = Keys(false);
-    while (!keys.empty() && std::wstring_view(L".,!?").find(keys.back()) != std::wstring_view::npos) keys.pop_back();
+    while (!keys.empty() && kTypedMarks.find(keys.back()) != std::wstring_view::npos) keys.pop_back();
     if (keys.empty() || TypedWithCapitals(keys)) return;
     learning_->RecordLanguage(keys, english);
 }

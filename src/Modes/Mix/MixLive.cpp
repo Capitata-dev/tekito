@@ -102,7 +102,7 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
     if (at > 0 && reading[at - 1] == L'\u3063' && pending == pendingKeys && pending < keys.size()) ++pending;
     std::wstring core = keys.substr(0, keys.size() - pending);
     std::wstring marks;
-    while (!core.empty() && std::wstring_view(L".,!?").find(core.back()) != std::wstring_view::npos) {
+    while (!core.empty() && kTypedMarks.find(core.back()) != std::wstring_view::npos) {
         marks.insert(marks.begin(), core.back());
         core.pop_back();
     }
@@ -145,7 +145,7 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
         };
         std::vector<Run> runs;
         for (std::size_t start = 0; start < core.size();) {
-            std::size_t end = core.find_first_of(L".,!?", start);
+            std::size_t end = core.find_first_of(kTypedMarks, start);
             if (end == std::wstring::npos) end = core.size();
             runs.push_back({start, end, {}});
             if (end > start) {
@@ -318,7 +318,7 @@ std::optional<std::wstring> MixComposer::MixLiveText() const {
     // The keys still being typed count (push is not ぷ).
     std::wstring keys = Keys(true);
     for (auto& c : keys) c = static_cast<wchar_t>(std::towlower(c));
-    while (!keys.empty() && std::wstring_view(L".,!?").find(keys.back()) != std::wstring_view::npos) keys.pop_back();
+    while (!keys.empty() && kTypedMarks.find(keys.back()) != std::wstring_view::npos) keys.pop_back();
     if (keys.empty()) return std::nullopt;
     // Long keys are judged without the syllable still being typed (...k):
     // with it they read as no kana, and undoing a slip in all of them at

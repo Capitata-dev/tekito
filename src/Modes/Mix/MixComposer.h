@@ -220,6 +220,10 @@ private:
                                                                            const std::wstring& reading) const;
     // Punctuation keys typed after an English word (you.), as English
     // writes them in an English sentence and as Japanese does otherwise.
+    // Punctuation typed right after an English word (you., hello,, note:),
+    // and as it is written in Japanese text.
+    static constexpr std::wstring_view kTypedMarks = L".,!?:;";
+    static constexpr std::wstring_view kWrittenMarks = L".,!?:;。、．，！？：；";
     [[nodiscard]] std::wstring MarksAfterEnglish(std::wstring_view keys) const;
     // The chunk being typed joins the settled ones.
     void SettleChunk();

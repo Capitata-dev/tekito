@@ -293,7 +293,7 @@ std::optional<std::wstring> MixComposer::CommitAsEnglish() {
         // Only punctuation after English (a "." of its own) goes in
         // place of the space after it; ./src does not.
         const auto marks = std::wstring_view(text).substr(0, text.find_last_not_of(L' ') + 1);
-        dropSpaceBefore_ = spaceAfterEnglish_ && !marks.empty() && marks.find_first_not_of(L".,!?。、．，！？") == std::wstring_view::npos;
+        dropSpaceBefore_ = spaceAfterEnglish_ && !marks.empty() && marks.find_first_not_of(kWrittenMarks) == std::wstring_view::npos;
         spaceAfterEnglish_ = !japaneseMark;
         SetSentenceStart(EndsSentence(text));
         ClearChunk();

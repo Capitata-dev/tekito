@@ -719,11 +719,11 @@ void MixComposer::JudgeWholeSentence(std::optional<ChunkJudge::Judgement>& curre
     }
     const auto typedMarks = [](const std::wstring& typed) {
         std::size_t end = typed.size();
-        while (end > 0 && std::wstring_view(L".,!?").find(typed[end - 1]) != std::wstring_view::npos) --end;
+        while (end > 0 && kTypedMarks.find(typed[end - 1]) != std::wstring_view::npos) --end;
         return typed.substr(end);
     };
     const auto withoutMarks = [](std::wstring text) {
-        while (!text.empty() && std::wstring_view(L".,!?。、！？．，").find(text.back()) != std::wstring_view::npos) text.pop_back();
+        while (!text.empty() && kWrittenMarks.find(text.back()) != std::wstring_view::npos) text.pop_back();
         return text;
     };
     for (std::size_t k = 0; k < at.size(); ++k) {
