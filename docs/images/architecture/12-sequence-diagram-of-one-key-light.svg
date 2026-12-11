@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 440" role="img" aria-label="Sequence diagram of one key" width="1000" height="440">
+<style>
+text { fill: #1f1f1f; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #5f6368; }
+.xs { font-size: 11px; fill: #5f6368; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #ffffff; stroke: #c9ccd1; stroke-width: 1.2; }
+.b-blue { fill: #e8f0fe; stroke: #4c7cd6; stroke-width: 1.4; }
+.b-orange { fill: #fef3e2; stroke: #d08a1e; stroke-width: 1.4; }
+.b-green { fill: #e7f5ec; stroke: #3c9a5f; stroke-width: 1.4; }
+.b-purple { fill: #f1e8fd; stroke: #8a5cd0; stroke-width: 1.4; }
+.b-red { fill: #fde8ec; stroke: #c9506a; stroke-width: 1.4; }
+.f-blue { fill: #4c7cd6; } .f-orange { fill: #d08a1e; } .f-green { fill: #3c9a5f; }
+.f-purple { fill: #8a5cd0; } .f-red { fill: #c9506a; } .f-muted { fill: #9aa0a6; }
+.frame { fill: none; stroke: #c9ccd1; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #9aa0a6; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #9aa0a6; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #d9482b; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #d9482b; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #e3e3e0; stroke-width: 1; }
+.axis { stroke: #9aa0a6; stroke-width: 1.2; }
+.bestnode { stroke: #d9482b; stroke-width: 2.4; }
+#ah path { fill: #9aa0a6; } #ahb path { fill: #d9482b; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  
+  <g>
+    <rect class="box" x="20" y="14" width="140" height="40" rx="8"/><text class="t" x="90" y="39" text-anchor="middle">Application</text>
+    <rect class="box" x="190" y="14" width="120" height="40" rx="8"/><text class="t" x="250" y="39" text-anchor="middle">TSF</text>
+    <rect class="b-blue" x="340" y="14" width="170" height="40" rx="8"/><text class="t" x="425" y="39" text-anchor="middle">TextService (DLL)</text>
+    <rect class="b-orange" x="540" y="14" width="150" height="40" rx="8"/><text class="t" x="615" y="39" text-anchor="middle">Mode engine</text>
+    <rect class="b-green" x="720" y="14" width="250" height="40" rx="8"/><text class="t" x="845" y="39" text-anchor="middle">Candidate window thread</text>
+  </g>
+  <line class="ln dash" x1="90" y1="54" x2="90" y2="430"/><line class="ln dash" x1="250" y1="54" x2="250" y2="430"/>
+  <line class="ln dash" x1="425" y1="54" x2="425" y2="430"/><line class="ln dash" x1="615" y1="54" x2="615" y2="430"/><line class="ln dash" x1="845" y1="54" x2="845" y2="430"/>
+  <path class="arrow" d="M90,80 L246,80"/><text class="s" x="100" y="74">key down</text>
+  <path class="arrow" d="M250,105 L421,105"/><text class="s" x="260" y="99">OnTestKeyDown: want it?</text>
+  <path class="arrow" d="M425,128 L611,128"/><text class="s" x="435" y="122">key → action: mode takes it?</text>
+  <path class="arrow" d="M611,150 L429,150"/><text class="s" x="440" y="166">eat / let through</text>
+  <path class="arrow" d="M250,190 L421,190"/><text class="s" x="260" y="184">OnKeyDown</text>
+  <path class="arrow" d="M425,212 L254,212"/><text class="s" x="270" y="228">request an edit session</text>
+  <path class="arrow" d="M250,250 L421,250"/><text class="s" x="260" y="244">session granted</text>
+  <path class="arrow" d="M425,272 L611,272"/><text class="s" x="435" y="266">update: generate, score, decide</text>
+  <path class="arrow" d="M611,296 L429,296"/><text class="s" x="440" y="312">text to show + candidates</text>
+  <path class="arrow" d="M425,336 L254,336"/><text class="s" x="262" y="330">write the composition</text><path class="arrow" d="M250,352 L94,352"/><text class="s" x="100" y="372">shown, underlined</text>
+  <path class="arrow" d="M425,366 L841,366"/><text class="s" x="440" y="360">post the visible rows (snapshot)</text>
+  <rect class="b-green" x="760" y="384" width="170" height="34" rx="6"/><text class="s" x="772" y="405">measure and draw (Direct2D)</text>
+</svg>

@@ -207,6 +207,8 @@ cmake --build --preset windows-x64-debug
 | `tests`、`eval`、`benchmarks` | テストと、精度・速さの測定。 |
 | `scripts` | ビルド、インストール、確認、言語データの作成のスクリプト。 |
 
+各部分の動きは、図を添えて [How TEKITO works](docs/architecture.md)（英語）にまとめています。
+
 ## 貢献について
 
 不具合の報告、アイデア、プルリクエストを受け付けています。詳しくは[貢献について](CONTRIBUTING_JP.md)を参照してください。

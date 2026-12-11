@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" role="img" aria-label="Memory mapping and binary search in a sorted file" width="1000" height="300">
+<style>
+text { fill: #1f1f1f; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #5f6368; }
+.xs { font-size: 11px; fill: #5f6368; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #ffffff; stroke: #c9ccd1; stroke-width: 1.2; }
+.b-blue { fill: #e8f0fe; stroke: #4c7cd6; stroke-width: 1.4; }
+.b-orange { fill: #fef3e2; stroke: #d08a1e; stroke-width: 1.4; }
+.b-green { fill: #e7f5ec; stroke: #3c9a5f; stroke-width: 1.4; }
+.b-purple { fill: #f1e8fd; stroke: #8a5cd0; stroke-width: 1.4; }
+.b-red { fill: #fde8ec; stroke: #c9506a; stroke-width: 1.4; }
+.f-blue { fill: #4c7cd6; } .f-orange { fill: #d08a1e; } .f-green { fill: #3c9a5f; }
+.f-purple { fill: #8a5cd0; } .f-red { fill: #c9506a; } .f-muted { fill: #9aa0a6; }
+.frame { fill: none; stroke: #c9ccd1; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #9aa0a6; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #9aa0a6; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #d9482b; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #d9482b; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #e3e3e0; stroke-width: 1; }
+.axis { stroke: #9aa0a6; stroke-width: 1.2; }
+.bestnode { stroke: #d9482b; stroke-width: 2.4; }
+#ah path { fill: #9aa0a6; } #ahb path { fill: #d9482b; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  
+  <rect class="box" x="30" y="20" width="120" height="44" rx="8"/><text class="s" x="44" y="47">Notepad</text>
+  <rect class="box" x="30" y="80" width="120" height="44" rx="8"/><text class="s" x="44" y="107">Browser</text>
+  <rect class="box" x="30" y="140" width="120" height="44" rx="8"/><text class="s" x="44" y="167">Word</text>
+  <rect class="b-purple" x="230" y="50" width="200" height="110" rx="10"/>
+  <text class="t" x="246" y="76">one set of pages</text><text class="s" x="246" y="98">dictionary.bin, lm.bin,</text><text class="s" x="246" y="116">word-scores.tsv …</text><text class="s" x="246" y="140">in the OS page cache</text>
+  <path class="arrow" d="M150,42 L226,80"/><path class="arrow" d="M150,102 L226,105"/><path class="arrow" d="M150,162 L226,130"/>
+  <text class="s" x="30" y="220">Mapped pages are counted once,</text><text class="s" x="30" y="238">however many applications use them.</text>
+
+  
+  <text class="t" x="480" y="30">Looking up "quick" in word-scores.tsv</text>
+  <rect class="b-blue" x="480" y="46" width="250" height="200" rx="10"/>
+  <text class="t" x="494" y="70">Binary search on bytes</text>
+  <text class="s" x="494" y="96">① jump to the middle byte</text>
+  <text class="s" x="494" y="118">② move on to the next line start</text>
+  <text class="s" x="494" y="140">③ compare that line's key</text>
+  <text class="s" x="494" y="162">④ keep the half that holds "quick"</text>
+  <text class="s" x="494" y="196">5.8 MB, 312,579 rows:</text>
+  <text class="s" x="494" y="214">about 23 halvings</text>
+  <path class="arrow-best" d="M730,146 L756,146"/>
+  <rect class="b-green" x="760" y="46" width="210" height="200" rx="10"/>
+  <text class="t" x="774" y="70">rows (sorted)</text>
+  <g class="m"><text x="774" y="100">quiche</text><text x="890" y="100">1.698970</text><text x="774" y="122">quiches</text><text x="890" y="122">1.602060</text>
+  <text x="774" y="150" style="fill:#d9482b;font-weight:700">quick</text><text x="890" y="150" style="fill:#d9482b;font-weight:700">4.254790</text><text x="774" y="178">quick-absorbing</text><text x="890" y="196">1.000000</text></g>
+  <text class="xs" x="774" y="232">word, log₁₀ of its count</text>
+  <text class="s" x="480" y="278">Nothing is read or indexed when the file opens; a lookup touches a few pages.</text>
+</svg>

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 250" role="img" aria-label="Reranking the N-best sentences" width="1000" height="250">
+<style>
+text { fill: #e8eaed; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #a8adb3; }
+.xs { font-size: 11px; fill: #a8adb3; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #26282b; stroke: #4a4e54; stroke-width: 1.2; }
+.b-blue { fill: #1f2b44; stroke: #7aa2f0; stroke-width: 1.4; }
+.b-orange { fill: #3a2c15; stroke: #e0a64a; stroke-width: 1.4; }
+.b-green { fill: #18321f; stroke: #6cc48d; stroke-width: 1.4; }
+.b-purple { fill: #2e2443; stroke: #b08ae8; stroke-width: 1.4; }
+.b-red { fill: #3d1f27; stroke: #e47d93; stroke-width: 1.4; }
+.f-blue { fill: #7aa2f0; } .f-orange { fill: #e0a64a; } .f-green { fill: #6cc48d; }
+.f-purple { fill: #b08ae8; } .f-red { fill: #e47d93; } .f-muted { fill: #7d838a; }
+.frame { fill: none; stroke: #4a4e54; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #7d838a; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #7d838a; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #ff7a5c; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #ff7a5c; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #34363a; stroke-width: 1; }
+.axis { stroke: #7d838a; stroke-width: 1.2; }
+.bestnode { stroke: #ff7a5c; stroke-width: 2.4; }
+#ah path { fill: #7d838a; } #ahb path { fill: #ff7a5c; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  <text class="s" x="40" y="24">context typed before: 経費を · reading: せいさん</text>
+  <text class="s" x="300" y="52">lattice rank</text><text class="s" x="520" y="52">score: weighted ln P(sentence) + rank prior</text>
+  <text class="jp" x="40" y="88">経費を生産</text><text class="t" x="300" y="88">1</text>
+  <rect class="f-muted" x="520" y="72" width="382" height="22" rx="3"/><text class="s" x="910" y="88">−38.2</text>
+  <text class="jp" x="40" y="128" style="fill:#ff7a5c;font-weight:700">経費を精算</text><text class="t" x="300" y="128">2</text>
+  <rect x="520" y="112" width="295" height="22" rx="3" style="fill:#ff7a5c"/><text class="t" x="823" y="128" style="fill:#ff7a5c">−29.5  chosen</text>
+  <text class="jp" x="40" y="168">経費を清算</text><text class="t" x="300" y="168">3</text>
+  <rect class="f-muted" x="520" y="152" width="330" height="22" rx="3"/><text class="s" x="858" y="168">−33.0</text>
+  <text class="s" x="40" y="214">Rule: replace the lattice's first choice only if another sentence scores better by more than a margin.</text>
+  <text class="s" x="40" y="234">The AI then applies the same rule to the sentence check's choice, with its own ln P (default margin 6.0 nats).</text>
+</svg>

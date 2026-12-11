@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 320" role="img" aria-label="Correction decision flow" width="1000" height="320">
+<style>
+text { fill: #1f1f1f; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #5f6368; }
+.xs { font-size: 11px; fill: #5f6368; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #ffffff; stroke: #c9ccd1; stroke-width: 1.2; }
+.b-blue { fill: #e8f0fe; stroke: #4c7cd6; stroke-width: 1.4; }
+.b-orange { fill: #fef3e2; stroke: #d08a1e; stroke-width: 1.4; }
+.b-green { fill: #e7f5ec; stroke: #3c9a5f; stroke-width: 1.4; }
+.b-purple { fill: #f1e8fd; stroke: #8a5cd0; stroke-width: 1.4; }
+.b-red { fill: #fde8ec; stroke: #c9506a; stroke-width: 1.4; }
+.f-blue { fill: #4c7cd6; } .f-orange { fill: #d08a1e; } .f-green { fill: #3c9a5f; }
+.f-purple { fill: #8a5cd0; } .f-red { fill: #c9506a; } .f-muted { fill: #9aa0a6; }
+.frame { fill: none; stroke: #c9ccd1; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #9aa0a6; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #9aa0a6; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #d9482b; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #d9482b; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #e3e3e0; stroke-width: 1; }
+.axis { stroke: #9aa0a6; stroke-width: 1.2; }
+.bestnode { stroke: #d9482b; stroke-width: 2.4; }
+#ah path { fill: #9aa0a6; } #ahb path { fill: #d9482b; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  <rect class="box" x="30" y="120" width="150" height="56" rx="10"/><text class="t" x="46" y="146">Space or</text><text class="t" x="46" y="164">punctuation</text>
+  <path class="arrow" d="M180,148 L222,148"/>
+  <rect class="b-blue" x="226" y="112" width="210" height="72" rx="10"/>
+  <text class="t" x="240" y="138">Keep as typed?</text><text class="s" x="240" y="158">a known word, or a capital</text><text class="s" x="240" y="174">mid-sentence (may be a name)</text>
+  <path class="arrow" d="M331,112 L331,64"/><text class="s" x="340" y="90">yes</text>
+  <rect class="box" x="226" y="20" width="210" height="44" rx="10"/><text class="t" x="240" y="47">Keep as typed</text>
+  <path class="arrow" d="M436,148 L478,148"/><text class="s" x="446" y="140">no</text>
+  <rect class="b-orange" x="482" y="96" width="250" height="104" rx="10"/>
+  <text class="t" x="496" y="122">Exactly one safe fix?</text><text class="s" x="496" y="142">a writing rule (dont → don't), a known</text>
+  <text class="s" x="496" y="158">misspelling, the user's word, or keys</text><text class="s" x="496" y="174">that read as the word with slips a</text><text class="s" x="496" y="190">hand makes (neighbour, swap, drop…)</text>
+  <path class="arrow" d="M732,148 L766,148"/><text class="s" x="738" y="140">yes</text>
+  <rect class="b-green" x="770" y="120" width="200" height="56" rx="10"/><text class="t" x="784" y="146">Apply the fix</text><text class="s" x="784" y="164">Backspace right after undoes it</text>
+  <path class="arrow" d="M607,200 L607,242"/><text class="s" x="616" y="226">no</text>
+  <rect class="box" x="482" y="246" width="250" height="64" rx="10"/><text class="t" x="496" y="268">Offer it in the list only</text><text class="s" x="496" y="286">slang, a key far from the right one</text><text class="s" x="496" y="302">(kaggle stays), or two fixes</text>
+</svg>

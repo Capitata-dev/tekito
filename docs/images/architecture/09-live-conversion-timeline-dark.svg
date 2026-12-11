@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 220" role="img" aria-label="Live conversion timeline" width="1000" height="220">
+<style>
+text { fill: #e8eaed; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #a8adb3; }
+.xs { font-size: 11px; fill: #a8adb3; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #26282b; stroke: #4a4e54; stroke-width: 1.2; }
+.b-blue { fill: #1f2b44; stroke: #7aa2f0; stroke-width: 1.4; }
+.b-orange { fill: #3a2c15; stroke: #e0a64a; stroke-width: 1.4; }
+.b-green { fill: #18321f; stroke: #6cc48d; stroke-width: 1.4; }
+.b-purple { fill: #2e2443; stroke: #b08ae8; stroke-width: 1.4; }
+.b-red { fill: #3d1f27; stroke: #e47d93; stroke-width: 1.4; }
+.f-blue { fill: #7aa2f0; } .f-orange { fill: #e0a64a; } .f-green { fill: #6cc48d; }
+.f-purple { fill: #b08ae8; } .f-red { fill: #e47d93; } .f-muted { fill: #7d838a; }
+.frame { fill: none; stroke: #4a4e54; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #7d838a; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #7d838a; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #ff7a5c; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #ff7a5c; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #34363a; stroke-width: 1; }
+.axis { stroke: #7d838a; stroke-width: 1.2; }
+.bestnode { stroke: #ff7a5c; stroke-width: 2.4; }
+#ah path { fill: #7d838a; } #ahb path { fill: #ff7a5c; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  <line class="axis" x1="40" y1="150" x2="960" y2="150"/>
+  <g class="m">
+    <text x="60" y="172">ke</text><text x="120" y="172">i</text><text x="160" y="172">hi</text><text x="220" y="172">wo</text>
+    <text x="300" y="172">se</text><text x="360" y="172">i</text><text x="400" y="172">sa</text><text x="460" y="172">n</text>
+  </g>
+  <rect class="box" x="50" y="80" width="140" height="40" rx="6"/><text class="jp" x="62" y="106">けい → 経</text>
+  <rect class="box" x="200" y="80" width="140" height="40" rx="6"/><text class="jp" x="212" y="106">経費を</text>
+  <rect class="box" x="350" y="80" width="200" height="40" rx="6"/><text class="jp" x="362" y="106">経費を生産</text><text class="xs" x="470" y="106">while typing</text>
+  <rect class="b-orange" x="560" y="140" width="200" height="20" rx="4"/><text class="xs" x="570" y="155">no key for 200 ms</text>
+  <rect class="b-green" x="770" y="80" width="190" height="40" rx="6"/><text class="jp" x="782" y="106">経費を精算</text><text class="xs" x="862" y="106">after the pause</text>
+  <path class="arrow" d="M550,100 L766,100"/>
+  <text class="s" x="50" y="40">While typing: phrases shown stay (no flicker); the part after them is converted again.</text>
+  <text class="s" x="50" y="58">On a pause: the whole text is converted again, as Space would.</text>
+  <text class="xs" x="40" y="200">keys over time →</text>
+</svg>

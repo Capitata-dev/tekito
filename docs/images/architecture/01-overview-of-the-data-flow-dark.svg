@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 430" role="img" aria-label="Overview of the data flow" width="1000" height="430">
+<style>
+text { fill: #e8eaed; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #a8adb3; }
+.xs { font-size: 11px; fill: #a8adb3; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #26282b; stroke: #4a4e54; stroke-width: 1.2; }
+.b-blue { fill: #1f2b44; stroke: #7aa2f0; stroke-width: 1.4; }
+.b-orange { fill: #3a2c15; stroke: #e0a64a; stroke-width: 1.4; }
+.b-green { fill: #18321f; stroke: #6cc48d; stroke-width: 1.4; }
+.b-purple { fill: #2e2443; stroke: #b08ae8; stroke-width: 1.4; }
+.b-red { fill: #3d1f27; stroke: #e47d93; stroke-width: 1.4; }
+.f-blue { fill: #7aa2f0; } .f-orange { fill: #e0a64a; } .f-green { fill: #6cc48d; }
+.f-purple { fill: #b08ae8; } .f-red { fill: #e47d93; } .f-muted { fill: #7d838a; }
+.frame { fill: none; stroke: #4a4e54; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #7d838a; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #7d838a; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #ff7a5c; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #ff7a5c; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #34363a; stroke-width: 1; }
+.axis { stroke: #7d838a; stroke-width: 1.2; }
+.bestnode { stroke: #ff7a5c; stroke-width: 2.4; }
+#ah path { fill: #7d838a; } #ahb path { fill: #ff7a5c; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  <text class="s" x="150" y="22" text-anchor="middle">INPUT</text>
+  <text class="s" x="370" y="22" text-anchor="middle">GENERATE</text>
+  <text class="s" x="600" y="22" text-anchor="middle">SCORE</text>
+  <text class="s" x="840" y="22" text-anchor="middle">DECIDE</text>
+
+  
+  <rect class="box" x="70" y="40" width="160" height="70" rx="10"/>
+  <text class="t" x="86" y="66">English (Auto)</text><text class="m" x="86" y="90">quivk</text>
+  <path class="arrow" d="M230,75 L262,75"/>
+  <rect class="b-blue" x="266" y="40" width="210" height="70" rx="10"/>
+  <text class="t" x="280" y="64">Near words</text><text class="s" x="280" y="84">SymSpell index, misspelling</text><text class="s" x="280" y="100">tables, writing rules</text>
+  <path class="arrow" d="M476,75 L508,75"/>
+  <rect class="b-orange" x="512" y="40" width="180" height="70" rx="10"/>
+  <text class="t" x="526" y="64">Noisy channel</text><text class="s" x="526" y="84">frequency, slip cost,</text><text class="s" x="526" y="100">context of the words around</text>
+  <path class="arrow" d="M692,75 L724,75"/>
+  <rect class="b-green" x="728" y="40" width="230" height="70" rx="10"/>
+  <text class="t" x="742" y="64">Safety policy</text><text class="s" x="742" y="84">fix, suggest, or leave as typed</text><text class="m" x="742" y="101">→ quick</text>
+
+  
+  <rect class="box" x="70" y="140" width="160" height="70" rx="10"/>
+  <text class="t" x="86" y="166">Japanese</text><text class="m" x="86" y="190">kisyanikiita</text>
+  <path class="arrow" d="M230,175 L262,175"/>
+  <rect class="b-blue" x="266" y="140" width="210" height="70" rx="10"/>
+  <text class="t" x="280" y="164">Kana and word lattice</text><text class="s" x="280" y="184">romaji table, slip variants,</text><text class="s" x="280" y="200">every dictionary word per span</text>
+  <path class="arrow" d="M476,175 L508,175"/>
+  <rect class="b-orange" x="512" y="140" width="180" height="70" rx="10"/>
+  <text class="t" x="526" y="164">Viterbi + N-best</text><text class="s" x="526" y="184">then a sentence model</text><text class="s" x="526" y="200">and the optional AI</text>
+  <path class="arrow" d="M692,175 L724,175"/>
+  <rect class="b-green" x="728" y="140" width="230" height="70" rx="10"/>
+  <text class="t" x="742" y="164">Phrases and candidates</text><text class="s" x="742" y="184">notation, numbers, kanji range</text><text class="jp" x="742" y="203">→ 記者に聞いた</text>
+
+  
+  <rect class="box" x="70" y="240" width="160" height="70" rx="10"/>
+  <text class="t" x="86" y="266">Mix</text><text class="m" x="86" y="290">kyouha github ni</text>
+  <path class="arrow" d="M230,275 L262,275"/>
+  <rect class="b-blue" x="266" y="240" width="210" height="70" rx="10"/>
+  <text class="t" x="280" y="264">Chunks</text><text class="s" x="280" y="284">one chunk per Space; both</text><text class="s" x="280" y="300">readings prepared</text>
+  <path class="arrow" d="M476,275 L508,275"/>
+  <rect class="b-orange" x="512" y="240" width="180" height="70" rx="10"/>
+  <text class="t" x="526" y="264">Logistic judge</text><text class="s" x="526" y="284">39 weighted pieces</text><text class="s" x="526" y="300">of evidence → P(English)</text>
+  <path class="arrow" d="M692,275 L724,275"/>
+  <rect class="b-green" x="728" y="240" width="230" height="70" rx="10"/>
+  <text class="t" x="742" y="264">Held until Enter</text><text class="s" x="742" y="284">judged again as a sentence</text><text class="jp" x="742" y="303">→ 今日はGitHubに</text>
+
+  
+  <rect class="b-purple" x="266" y="350" width="426" height="60" rx="10"/>
+  <text class="t" x="280" y="374">Data Packs (read-only, mostly memory-mapped)</text>
+  <text class="s" x="280" y="394">dictionaries, frequencies, n-grams, slip rates, small neural models</text>
+  <rect class="b-red" x="728" y="350" width="230" height="60" rx="10"/>
+  <text class="t" x="742" y="374">Learning (user.db)</text><text class="s" x="742" y="394">what the user picked or undid</text>
+  <path class="arrow" d="M380,350 L380,314"/><path class="arrow" d="M600,350 L600,314"/>
+  <path class="arrow" d="M843,314 L843,346"/>
+  <path class="arrow" d="M728,392 C700,392 700,330 692,312"/>
+</svg>
