@@ -274,6 +274,16 @@ private:
     // mode does keys typed as one; each phrase's text by where it starts.
     std::vector<std::pair<std::size_t, std::wstring>> ReadAsOne(std::size_t first, const std::wstring& reading,
                                                                 std::span<const std::size_t> breaks);
+    // The last run ReadAsOne read in this Space (AfterConversion reads the
+    // same run twice): its reading, breaks and context, and what it read.
+    struct ReadRun {
+        std::wstring reading;
+        std::vector<std::size_t> breaks;
+        std::uint16_t context{0};
+        std::vector<std::wstring> words;
+        std::vector<std::pair<std::size_t, std::wstring>> read;
+    };
+    std::optional<ReadRun> lastRead_;
     // The settled chunks' texts with other choices of theirs (a Japanese
     // chunk's other conversions, a chunk that reads both ways in the other
     // language), by the sum of their ranks, each text once; the first as

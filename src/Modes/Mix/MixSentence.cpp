@@ -9,6 +9,17 @@ namespace tekito::mix {
 
 using namespace tekito::japanese;
 
+namespace {
+
+// A katakana word with ー, a particle after it as typed (ニュース, ニュースを).
+bool LongKatakana(std::wstring_view text) {
+    while (!text.empty() && text.back() >= L'\x3041' && text.back() <= L'\x3096') text.remove_suffix(1);
+    return !text.empty() && text.find(L'ー') != std::wstring_view::npos &&
+           std::all_of(text.begin(), text.end(), [](wchar_t c) { return (c >= L'\x30A1' && c <= L'\x30F6') || c == L'ー'; });
+}
+
+}  // namespace
+
 void MixComposer::LowerSentenceStarts() {
     for (std::size_t first = 0; first < settled_.size();) {
         std::size_t end = first + 1;
@@ -169,6 +180,28 @@ void MixComposer::ConvertJapaneseRuns() {
             first = end;
             continue;
         }
+        // Each chunk first as Japanese mode reads the run (sentence check
+        // included): kiwo ueta: 木を植えた, ashita ha kujini kite: 9時に,
+        // not 気を, くじに by the phrase costs alone.
+        if (checked.empty()) checked = ReadAsOne(first, reading, breaks);
+        std::vector<std::wstring> modeText(end - first);
+        {
+            std::size_t chunkStart = 0, k = 0;
+            for (std::size_t c = first; c < end; ++c) {
+                const std::size_t chunkEnd = chunkStart + settled_[c].reading.size();
+                std::wstring text;
+                std::size_t covered = chunkStart;
+                while (k < checked.size() && checked[k].first < chunkEnd) {
+                    if (checked[k].first != covered) break;
+                    text += checked[k].second;
+                    covered = k + 1 < checked.size() ? checked[k + 1].first : reading.size();
+                    ++k;
+                }
+                if (covered == chunkEnd) modeText[c - first] = std::move(text);
+                while (k < checked.size() && checked[k].first < chunkEnd) ++k;
+                chunkStart = chunkEnd;
+            }
+        }
         constexpr std::size_t kChoices = 6;
         for (std::size_t c = first; c < end; ++c) {
             auto& chunk = settled_[c];
@@ -180,10 +213,18 @@ void MixComposer::ConvertJapaneseRuns() {
                 }
                 text += phrase.candidates.front().text;
             }
-            if (text.empty() || text == chunk.japanese) continue;
+            if (text.empty()) continue;
+            auto choices = TopConversions(perChunk[c - first], kChoices);
+            // Not over a katakana word with ー shown (nyuusu: ニュース, typed
+            // with a vowel for ー, which Japanese mode reads 入手).
+            if (const auto& mode = modeText[c - first]; !LongKatakana(chunk.japanese) && !mode.empty() && mode != text) {
+                std::erase(choices, mode);
+                choices.insert(choices.begin(), mode);
+                text = mode;
+            }
+            if (text == chunk.japanese) continue;
             // The chunk as the whole run reads it first; what it was before
             // stays a choice for the sentence check.
-            auto choices = TopConversions(perChunk[c - first], kChoices);
             for (const auto& before : chunk.japaneseChoices) {
                 if (std::find(choices.begin(), choices.end(), before) == choices.end()) choices.push_back(before);
             }
@@ -196,9 +237,14 @@ void MixComposer::ConvertJapaneseRuns() {
 
 std::vector<std::pair<std::size_t, std::wstring>> MixComposer::ReadAsOne(std::size_t first, const std::wstring& reading,
                                                                          std::span<const std::size_t> breaks) {
+    auto words = WordsWithEnglish(first);
+    const auto context = settled_[first].context;
+    if (lastRead_ && lastRead_->reading == reading && std::ranges::equal(lastRead_->breaks, breaks) &&
+        lastRead_->context == context && lastRead_->words == words) {
+        return lastRead_->read;
+    }
     SyncConverter();
-    auto converted =
-        converter_->Convert(reading, {}, settled_[first].context, WordsWithEnglish(first), userDictionary_, breaks);
+    auto converted = converter_->Convert(reading, {}, context, words, userDictionary_, breaks);
     // The chunk being typed is kept aside meanwhile.
     std::vector<PhraseState> phrases;
     std::swap(phrases_, phrases);
@@ -217,6 +263,7 @@ std::vector<std::pair<std::size_t, std::wstring>> MixComposer::ReadAsOne(std::si
     conversionReading_ = std::move(keptReading);
     lastChecked_ = std::move(keptChecked);
     lastCheckedSentences_ = std::move(keptSentences);
+    lastRead_ = ReadRun{reading, {breaks.begin(), breaks.end()}, context, std::move(words), read};
     return read;
 }
 
@@ -465,6 +512,39 @@ void MixComposer::ReadRunAgain() {
         kept.japaneseBySentence = chunks[k].japaneseBySentence;
         kept.isEnglish = chunks[k].isEnglish;
     }
+    // The chunk being converted first as the run reads it (memowo
+    // doukisuru: 同期する, not 動悸する read alone), where its phrases have
+    // that writing; not where a form, a pick or learning put one first.
+    if (const auto& run = chunks.back(); !LongKatakana(Preedit()) && !run.isEnglish && !run.japanese.empty()) {
+        std::vector<std::size_t> picks;
+        const auto match = [&](const auto& self, std::size_t p, std::size_t at) -> bool {
+            if (p == phrases_.size()) return at == run.japanese.size();
+            const auto& phrase = phrases_[p];
+            if (phrase.form || phrase.selected != 0 || phrase.learned) {
+                const std::wstring shown = PhraseText(phrase);
+                if (run.japanese.compare(at, shown.size(), shown) != 0) return false;
+                picks.push_back(0);
+                if (self(self, p + 1, at + shown.size())) return true;
+                picks.pop_back();
+                return false;
+            }
+            for (std::size_t c = 0; c < phrase.candidates.size(); ++c) {
+                const auto& text = phrase.candidates[c].text;
+                if (text.empty() || run.japanese.compare(at, text.size(), text) != 0) continue;
+                picks.push_back(c);
+                if (self(self, p + 1, at + text.size())) return true;
+                picks.pop_back();
+            }
+            return false;
+        };
+        if (match(match, 0, 0)) {
+            for (std::size_t p = 0; p < phrases_.size(); ++p) {
+                auto& list = phrases_[p].candidates;
+                if (picks[p] > 0) std::rotate(list.begin(), list.begin() + static_cast<std::ptrdiff_t>(picks[p]),
+                                              list.begin() + static_cast<std::ptrdiff_t>(picks[p]) + 1);
+            }
+        }
+    }
     // A lone kana is shown as kana until enough is typed after it to tell
     // its word (ha ga itai: 歯が痛い, no ni saku hana: 野に咲く花); with
     // only a particle after it, it stays (i ga: い, not 位 guessed from が).
@@ -485,6 +565,7 @@ void MixComposer::ReadRunAgain() {
 
 void MixComposer::AfterConversion() {
     sentenceChunks_.clear();
+    lastRead_.reset();
     // A word English took from Japanese (sake): the word it is first (酒,
     // not 避け read alone).
     if (judged_ && !judged_->english && !judged_->taken.empty() && phrases_.size() == 1) {
