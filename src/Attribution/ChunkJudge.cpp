@@ -59,6 +59,13 @@ ChunkJudge::Verdict VerdictOf(const ChunkJudge::Evidence& e, bool english, doubl
 // English before with a word this common (log10: is, the, a) is English
 // grammar.
 constexpr double kGrammarWord = 5.9;
+// The phrase pack keeps each count plus one (scores of 10 log10(count +
+// 1)): the counts as seen.
+PhraseCounts Seen(PhraseCounts counts) noexcept {
+    counts.pair = std::max(0.0, counts.pair - 1.0);
+    counts.total = std::max(0.0, counts.total - counts.kinds);
+    return counts;
+}
 // What it costs (nats) to take a chunk already shown as the other
 // language: the sentence after it must make that this much likelier.
 constexpr double kShownChunk = 1.5;
@@ -393,6 +400,18 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
             return judgement;
         }
     }
+    // A loanword typed as romaji spells its katakana (botan: ボタン,
+    // kamera: カメラ): the English it comes from is spelled otherwise
+    // (button, camera), so the keys are Japanese, with the English
+    // offered. Not keys English writes the same (piano, tempo), nor a word
+    // English uses itself, a name or keys with capitals; inside English
+    // too (botan is no English word: not botany).
+    if (readable && !name && !capital && score < thresholds_.knownWord && LoanwordSpelled(keys, kana)) {
+        judgement.written = std::wstring(keys);
+        judgement.word = false;
+        judgement.verdict = Verdict::Undecided;
+        return judgement;
+    }
     // The rest is weighed (AttributionWeights): English when the evidence
     // and the chunks before make it likelier; either way when it is close.
     // Not keys romaji cannot read as English outright: slip correction
@@ -443,6 +462,32 @@ std::optional<std::wstring> ChunkJudge::TakenFromJapanese(std::wstring_view keys
         if (std::find(meanings.begin(), meanings.end(), english) != meanings.end()) return text;
     }
     return std::nullopt;
+}
+
+bool ChunkJudge::LoanwordSpelled(std::wstring_view keys, std::wstring_view kana) const {
+    if (!names_ || kana.empty()) return false;
+    std::wstring katakana(kana);
+    for (auto& c : katakana) {
+        if (c >= L'\x3041' && c <= L'\x3096') c = static_cast<wchar_t>(c + 0x60);
+    }
+    // A common word the dictionary writes in this katakana (as
+    // TakenFromJapanese).
+    constexpr std::int64_t kCommonWord = 5500;
+    const auto words = converter_.Words(std::wstring(kana));
+    if (std::none_of(words.begin(), words.end(), [&](const auto& word) { return word.text == katakana && word.cost <= kCommonWord; })) {
+        return false;
+    }
+    constexpr std::size_t kEnglishWords = 3;
+    const auto english = names_->Words(katakana, kEnglishWords);
+    if (english.empty()) return false;
+    for (const auto& word : english) {
+        std::wstring letters;
+        for (const wchar_t c : word) {
+            if (std::iswalpha(c)) letters += static_cast<wchar_t>(std::towlower(c));
+        }
+        if (letters == keys) return false;
+    }
+    return true;
 }
 
 bool ChunkJudge::GrammarIn(std::wstring_view text) const {
@@ -781,7 +826,7 @@ bool ChunkJudge::SeldomNoun(std::wstring_view word) const {
     const IPhraseContextProvider* phrases = phrases_ ? phrases_() : nullptr;
     const double all = english_.TotalCount();
     if (!phrases || all <= 0) return false;
-    const PhraseCounts counts = phrases->Counts(word, L"the");
+    const PhraseCounts counts = Seen(phrases->Counts(word, L"the"));
     // As often after "the" as anywhere would be this many; fewer than
     // this tells nothing, and a noun is seldom below this share of it.
     const double expected = counts.total * std::pow(10.0, english_.Score(word)) / all;
@@ -794,7 +839,7 @@ std::optional<double> ChunkJudge::ShareAfter(std::wstring_view word, std::wstrin
     const IPhraseContextProvider* phrases = phrases_ ? phrases_() : nullptr;
     const double all = english_.TotalCount();
     if (!phrases || all <= 0) return std::nullopt;
-    const PhraseCounts counts = phrases->Counts(word, context);
+    const PhraseCounts counts = Seen(phrases->Counts(word, context));
     const double expected = counts.total * std::pow(10.0, english_.Score(word)) / all;
     // Fewer expected than this tells nothing (as SeldomNoun).
     constexpr double kExpected = 4.0;
@@ -830,15 +875,14 @@ bool ChunkJudge::SeldomAfter(std::wstring_view word, std::wstring_view particle)
     const IPhraseContextProvider* phrases = phrases_ ? phrases_() : nullptr;
     const double all = english_.TotalCount();
     if (!phrases || all <= 0) return false;
-    const PhraseCounts counts = phrases->Counts(particle, word);
+    const PhraseCounts counts = Seen(phrases->Counts(particle, word));
     // Seen after fewer words than this, the word is too rare to tell.
     constexpr double kSeen = 50;
     if (counts.total < kSeen) return true;
     constexpr double kTwice = 2.0;
     const double anywhere = std::pow(10.0, english_.Score(particle)) / all;
-    // Seen together once or twice tells nothing (face de: a name); the
-    // pack keeps each count plus one.
-    constexpr double kFew = 3.0 + 1e-6;
+    // Seen together once or twice tells nothing (face de: a name).
+    constexpr double kFew = 2.0;
     return counts.pair <= std::max(kFew, kTwice * anywhere * counts.total);
 }
 
@@ -1022,7 +1066,9 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
     // name (UI, OK), nor one typed with capitals, nor one right after
     // English (love me ga suki: the English it is part of).
     for (std::size_t i = 0; i + 1 < n; ++i) {
-        if (!judged[i].english || judged[i + 1].english || (i > 0 && judged[i - 1].english) ||
+        // English, or weighed (the weights may yet take it as English:
+        // sore ha at the start).
+        if (!(judged[i].english || evidence[i]) || judged[i + 1].english || (i > 0 && judged[i - 1].english) ||
             !IsTypedParticle(chunks[i + 1], ParticleRole::EndsPhrase)) {
             continue;
         }

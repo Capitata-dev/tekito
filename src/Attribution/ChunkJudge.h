@@ -335,6 +335,10 @@ private:
     // often as after any word (coffee to, api no; not want to, have no). A
     // word the phrases have seen too seldom to tell is a name (graphql).
     [[nodiscard]] bool SeldomAfter(std::wstring_view word, std::wstring_view particle) const;
+    // `keys` (lower case) read as `kana` are a common katakana loanword
+    // spelled as romaji, the English it comes from spelled otherwise
+    // (botan: ボタン, button; not piano).
+    [[nodiscard]] bool LoanwordSpelled(std::wstring_view keys, std::wstring_view kana) const;
     // How often English writes `word` right after `context`, against how
     // often its frequency alone would put it there (want to: 24, coffee to:
     // 0.4); none when that would be too few to tell.
