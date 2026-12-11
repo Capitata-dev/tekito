@@ -997,9 +997,17 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
             judged[i + 1].weighed = false;
         }
         // A particle right after, one English seldom puts after that word,
-        // is the particle (face to face de: で): Japanese around the
-        // English, whether or not the rest reads plainly Japanese.
-        if (i + 2 < n && evidence[i + 2] && evidence[i + 2]->particle && SeldomAfter(after, chunks[i + 2])) {
+        // is the particle (face to face de: で), and so is a word English
+        // hardly uses whose letters are no likelier English than Japanese
+        // (ready to go datta: だった; not convennience, a slip of English):
+        // Japanese around the English, whether or not the rest reads
+        // plainly Japanese.
+        constexpr double kEnglishLetters = 5.0;
+        const auto japaneseAfter = [&](const Evidence& e) {
+            return (e.particle && SeldomAfter(after, chunks[i + 2])) ||
+                   (e.readable && !e.name && e.englishScore < thresholds_.knownWord && e.letterOdds < kEnglishLetters);
+        };
+        if (i + 2 < n && evidence[i + 2] && japaneseAfter(*evidence[i + 2])) {
             evidence[i + 2].reset();
             judged[i + 2].english = false;
             judged[i + 2].verdict = Verdict::Japanese;
@@ -1075,12 +1083,14 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
         const auto& keys = chunks[i];
         if (keys.empty() || !std::all_of(keys.begin(), keys.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; })) continue;
         // Japanese other than the particle: a word no English reads (itai,
-        // kiru), however short.
+        // kiru), however short, or a Japanese word English seldom uses
+        // (ii: いい, not II).
         bool japanese = false;
         for (std::size_t k = 0; k < n && !japanese; ++k) {
             if (k == i || k == i + 1 || judged[k].english) continue;
             const Evidence other = evidence[k] ? *evidence[k] : Glance(chunks[k]);
-            japanese = other.readable && other.englishScore < thresholds_.knownWord;
+            japanese = other.readable && (other.englishScore < thresholds_.knownWord ||
+                                          (other.englishScore < thresholds_.commonWord && converter_.IsWord(other.kana)));
         }
         if (!japanese) continue;
         const Evidence e = Gather(keys);
