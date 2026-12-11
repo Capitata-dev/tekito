@@ -972,6 +972,16 @@ void TestEnterCandidateNavigation() {
     Require(action.text == L"candidate1", "candidate-navigation Enter commits selected candidate only");
     Require(!cycling.IsActive(), "cycling Enter closes candidate session");
 
+    // Space pressed again moves in the list: that is a choice too.
+    tekito::InputStateMachine spaced;
+    spaced.BeginOrUpdate(L"hello", MakeCandidates(3));
+    [[maybe_unused]] auto first = spaced.OnSpace();
+    [[maybe_unused]] auto second = spaced.OnSpace();
+    Require(spaced.UserChose(), "Space pressed again is the user's choice");
+    action = spaced.OnEnter();
+    Require(action.kind == tekito::ActionKind::EndComposition,
+            "Enter after choosing with Space commits without a newline");
+
     // Enter keeps the word as shown, even with a sure fix for it.
     std::vector<tekito::Candidate> fixes(2);
     fixes[0].text = L"teh";

@@ -14,7 +14,7 @@ bool TextService::LetsKeyThrough(const KeyInput& input) const noexcept {
         return input.type == KeyInput::Type::EndComposition;
     }
     return input.type == KeyInput::Type::EndComposition ||
-           (input.type == KeyInput::Type::Enter && !english_.Machine().IsCandidateNavigationActive());
+           (input.type == KeyInput::Type::Enter && !english_.Machine().UserChose());
 }
 
 bool TextService::ProcessPassesThrough() const noexcept {

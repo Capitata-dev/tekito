@@ -273,13 +273,15 @@ InputAction InputStateMachine::OnEnter() {
         return {};
     }
 
-    if (candidateNavigationActive_) {
+    // A candidate the user chose in the list (moving to it, or pressing
+    // Space again): Enter only commits it, as in a Japanese input method.
+    if (UserChose()) {
         std::wstring text = candidates_[selectedIndex_].text;
         Reset();
         return {ActionKind::EndComposition, std::move(text), false};
     }
 
-    // As shown: what Space chose, or the word as typed.
+    // As shown: what Space put in by itself, or the word as typed.
     std::wstring text = state_ == CompositionState::Cycling ? candidates_[selectedIndex_].text : rawText_;
     Reset();
     return {ActionKind::CommitBeforeNewline, std::move(text), false};

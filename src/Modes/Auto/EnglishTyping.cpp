@@ -96,7 +96,7 @@ std::optional<EnglishInput> EnglishTyping::ResolveSpecial(const EnglishInput& in
 }
 
 bool EnglishTyping::LetsKeyThrough(const EnglishInput& input) const noexcept {
-    return input.kind == Kind::EndWord || (input.kind == Kind::Commit && !machine_.IsCandidateNavigationActive());
+    return input.kind == Kind::EndWord || (input.kind == Kind::Commit && !machine_.UserChose());
 }
 
 std::optional<SpecialConversions::Ending> EnglishTyping::SpecialEnding(std::wstring_view preceding,
