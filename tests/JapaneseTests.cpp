@@ -1544,6 +1544,33 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         const std::vector<std::wstring> english{L"github", L"to", L"push"};
         Require(withPhrases.JudgeSentence(english)[1].english == plain.JudgeSentence(english)[1].english,
                 "without Japanese in the sentence, it is as weighed");
+        // Across to: a word English writes after to far more than after
+        // "the" (go), after one written more as a noun (coffee), is English
+        // (coffee to go); two nouns are joined by と (tea to coffee).
+        struct AcrossWords final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return word == L"go" ? 5.0 : word == L"coffee" || word == L"tea" ? 4.0 : word == L"to" ? 6.7 : 1.0;
+            }
+            double TotalCount() const noexcept override { return 1e8; }
+        } acrossWords;
+        struct AcrossPhrases final : tekito::IPhraseContextProvider {
+            double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0; }
+            tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+                if (context == L"to") return {word == L"go" ? 10000.0 : word == L"coffee" || word == L"tea" ? 10.0 : 0.0, 1e6, 1e4};
+                if (context == L"the") return {word == L"go" ? 300.0 : word == L"coffee" || word == L"tea" ? 150.0 : 0.0, 1e6, 1e4};
+                return {};
+            }
+        } acrossPhrases;
+        tekito::japanese::ChunkJudge acrossJudge(table, converter, nullptr, acrossWords, nullptr);
+        UseTestWeights(acrossJudge);
+        tekito::japanese::ChunkJudge acrossPlain(table, converter, nullptr, acrossWords, nullptr);
+        UseTestWeights(acrossPlain);
+        acrossJudge.SetEnglishPhrases([&] { return &acrossPhrases; });
+        const auto toGo = acrossJudge.JudgeSentence({L"kyou", L"ha", L"coffee", L"to", L"go", L"wo", L"katta"});
+        Require(!toGo[2].english || (toGo[3].english && toGo[4].english), "coffee to go is English across to");
+        const std::vector<std::wstring> nounsJoined{L"kyou", L"ha", L"tea", L"to", L"coffee", L"wo", L"nonda"};
+        Require(acrossJudge.JudgeSentence(nounsJoined)[3].english == acrossPlain.JudgeSentence(nounsJoined)[3].english,
+                "to between two nouns is as weighed");
     }
     {
         // A sentence does not start with a particle: no, a common English

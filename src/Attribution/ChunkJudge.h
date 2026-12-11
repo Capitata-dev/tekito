@@ -335,6 +335,17 @@ private:
     // often as after any word (coffee to, api no; not want to, have no). A
     // word the phrases have seen too seldom to tell is a name (graphql).
     [[nodiscard]] bool SeldomAfter(std::wstring_view word, std::wstring_view particle) const;
+    // How often English writes `word` right after `context`, against how
+    // often its frequency alone would put it there (want to: 24, coffee to:
+    // 0.4); none when that would be too few to tell.
+    [[nodiscard]] std::optional<double> ShareAfter(std::wstring_view word, std::wstring_view context) const;
+    // English after `before` + `particle` (to, no) + `after` rather than
+    // the particle joining two nouns: the same word again (face to face),
+    // or a word English writes after the particle far more than as a noun
+    // (to go, to the) after one it writes more as a noun (coffee) or puts
+    // the particle after (welcome to). Not two verbs (push to pull, start
+    // to stop: と).
+    [[nodiscard]] bool EnglishAcross(std::wstring_view before, std::wstring_view particle, std::wstring_view after) const;
     Thresholds thresholds_;
     AttributionWeights spaceWeights_{kSpaceWeights};
     AttributionWeights sentenceWeights_{kSentenceWeights};

@@ -790,6 +790,42 @@ bool ChunkJudge::SeldomNoun(std::wstring_view word) const {
     return expected >= kExpected && counts.pair <= kNounShare * expected;
 }
 
+std::optional<double> ChunkJudge::ShareAfter(std::wstring_view word, std::wstring_view context) const {
+    const IPhraseContextProvider* phrases = phrases_ ? phrases_() : nullptr;
+    const double all = english_.TotalCount();
+    if (!phrases || all <= 0) return std::nullopt;
+    const PhraseCounts counts = phrases->Counts(word, context);
+    const double expected = counts.total * std::pow(10.0, english_.Score(word)) / all;
+    // Fewer expected than this tells nothing (as SeldomNoun).
+    constexpr double kExpected = 4.0;
+    if (expected < kExpected) return std::nullopt;
+    return counts.pair / expected;
+}
+
+bool ChunkJudge::EnglishAcross(std::wstring_view before, std::wstring_view particle, std::wstring_view after) const {
+    if (before.empty() || after.empty() || english_.Score(after) < thresholds_.commonWord) return false;
+    // The particle joins a word with another; with itself, the English
+    // (face to face, back to back).
+    if (before == after) return true;
+    // How much more often English writes a word after the particle than
+    // after "the": a verb's is high (to go, to run), a noun's low (coffee).
+    const auto lean = [&](std::wstring_view word) -> std::optional<double> {
+        const auto afterParticle = ShareAfter(word, particle);
+        const auto afterThe = ShareAfter(word, L"the");
+        if (!afterParticle || !afterThe) return std::nullopt;
+        constexpr double kFloor = 0.01;
+        return *afterParticle / std::max(*afterThe, kFloor);
+    };
+    constexpr double kVerbLean = 5.0;
+    constexpr double kNounLean = 1.0;
+    constexpr double kCollocation = 5.0;
+    const auto afterLean = lean(after);
+    if (!(afterLean && *afterLean >= kVerbLean) && !SeldomNoun(after)) return false;
+    const auto beforeLean = lean(before);
+    const auto collocation = ShareAfter(particle, before);
+    return (beforeLean && *beforeLean < kNounLean) || (collocation && *collocation >= kCollocation);
+}
+
 bool ChunkJudge::SeldomAfter(std::wstring_view word, std::wstring_view particle) const {
     const IPhraseContextProvider* phrases = phrases_ ? phrases_() : nullptr;
     const double all = english_.TotalCount();
@@ -800,7 +836,10 @@ bool ChunkJudge::SeldomAfter(std::wstring_view word, std::wstring_view particle)
     if (counts.total < kSeen) return true;
     constexpr double kTwice = 2.0;
     const double anywhere = std::pow(10.0, english_.Score(particle)) / all;
-    return counts.pair / counts.total <= kTwice * anywhere;
+    // Seen together once or twice tells nothing (face de: a name); the
+    // pack keeps each count plus one.
+    constexpr double kFew = 3.0 + 1e-6;
+    return counts.pair <= std::max(kFew, kTwice * anywhere * counts.total);
 }
 
 bool ChunkJudge::NoSentenceOpener(std::wstring_view keys) const {
@@ -872,6 +911,57 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
         judged[i].verdict = Verdict::Undecided;
         judged[i].margin = 0;
         judged[i].weighed = false;
+    }
+    // A particle that is an English word too after English, before a word
+    // English or weighed, that read as English across it (coffee to go,
+    // back to the future, face to face: EnglishAcross) is English, and so
+    // is the word after it, both with the Japanese offered; the particles
+    // after it is judged here. Not after a chunk still weighed (face to
+    // face at the start).
+    const auto lowered = [](std::wstring text) {
+        for (auto& c : text) c = static_cast<wchar_t>(std::towlower(c));
+        return text;
+    };
+    const auto letters = [](std::wstring_view text) {
+        return !text.empty() && std::all_of(text.begin(), text.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
+    };
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        // Weighed (either language) or taken as the particle by a rule.
+        if ((judged[i].english && !evidence[i]) || english_.Score(chunks[i]) < thresholds_.commonWord) continue;
+        if (!(evidence[i] ? evidence[i]->particle : Glance(chunks[i]).particle)) continue;
+        const auto englishOrWeighed = [&](std::size_t k) { return judged[k].english || evidence[k].has_value(); };
+        if (!englishOrWeighed(i - 1) || !englishOrWeighed(i + 1)) continue;
+        std::wstring before = judged[i - 1].english ? judged[i - 1].written : chunks[i - 1];
+        if (const auto space = before.find_last_of(L' '); space != std::wstring::npos) before.erase(0, space + 1);
+        before = lowered(std::move(before));
+        const std::wstring after = lowered(chunks[i + 1]);
+        if (!letters(before) || !letters(after) || !EnglishAcross(before, lowered(chunks[i]), after)) continue;
+        evidence[i].reset();
+        judged[i].english = true;
+        judged[i].word = true;
+        judged[i].written = EnglishWritten(chunks[i]);
+        judged[i].verdict = Verdict::Undecided;
+        judged[i].margin = 0;
+        judged[i].weighed = false;
+        if (!judged[i + 1].english || evidence[i + 1]) {
+            evidence[i + 1].reset();
+            judged[i + 1].english = true;
+            judged[i + 1].word = true;
+            judged[i + 1].written = EnglishWritten(chunks[i + 1]);
+            judged[i + 1].verdict = Verdict::Undecided;
+            judged[i + 1].margin = 0;
+            judged[i + 1].weighed = false;
+        }
+        // A particle right after, one English seldom puts after that word,
+        // is the particle (face to face de: で): Japanese around the
+        // English, whether or not the rest reads plainly Japanese.
+        if (i + 2 < n && evidence[i + 2] && evidence[i + 2]->particle && SeldomAfter(after, chunks[i + 2])) {
+            evidence[i + 2].reset();
+            judged[i + 2].english = false;
+            judged[i + 2].verdict = Verdict::Japanese;
+            judged[i + 2].margin = 0;
+            judged[i + 2].weighed = false;
+        }
     }
     // English in a Japanese sentence is mostly a noun or a name (API, Slack,
     // coffee); English puts to and no after verbs and the like (want to,
