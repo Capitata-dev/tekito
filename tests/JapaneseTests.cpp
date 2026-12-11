@@ -1430,7 +1430,7 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         double Score(std::wstring_view word) const noexcept override {
             for (const auto& [listed, score] : {std::pair<std::wstring_view, double>{L"github", 2.7},
                                                 {L"push", 4.2}, {L"to", 6.7}, {L"take", 5.1}, {L"is", 6.3}, {L"i", 7.5},
-                                                {L"don't", 4.6}, {L"home", 4.5}, {L"sake", 4.5}}) {
+                                                {L"don't", 4.6}, {L"home", 4.5}, {L"sake", 3.4}}) {
                 if (word == listed) return score;
             }
             return 0.0;

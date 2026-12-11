@@ -387,14 +387,16 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     // only right after English (I like sake). An English word of three
     // letters or more: a dictionary's meanings also spell readings out (呉:
     // go, as in 呉音), and one English uses (score 2 and more; not yamato,
-    // kanban). Not a name English writes with a capital (Tokyo): those stay
-    // as the weights take them.
+    // kanban), but no word of English's own (can: 缶 means can; words
+    // taken from Japanese are all below a common word's score, anime 3.9).
+    // Not a name English writes with a capital (Tokyo): those stay as the
+    // weights take them.
     constexpr std::size_t kTakenLetters = 3;
     constexpr double kTakenScore = 2.0;
     const bool capital = std::any_of(judgement.written.begin(), judgement.written.end(),
                                      [](wchar_t c) { return std::iswupper(c) != 0; });
-    if (readable && englishBefore == 0 && keys.size() >= kTakenLetters && score >= kTakenScore && !name &&
-        !capital) {
+    if (readable && englishBefore == 0 && keys.size() >= kTakenLetters && score >= kTakenScore &&
+        score < thresholds_.commonWord && !name && !capital) {
         if (auto taken = TakenFromJapanese(keys, kana)) {
             judgement.taken = std::move(*taken);
             return judgement;
@@ -974,12 +976,24 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
         if ((judged[i].english && !evidence[i]) || english_.Score(chunks[i]) < thresholds_.commonWord) continue;
         if (!(evidence[i] ? evidence[i]->particle : Glance(chunks[i]).particle)) continue;
         const auto englishOrWeighed = [&](std::size_t k) { return judged[k].english || evidence[k].has_value(); };
-        if (!englishOrWeighed(i - 1) || !englishOrWeighed(i + 1)) continue;
-        std::wstring before = judged[i - 1].english ? judged[i - 1].written : chunks[i - 1];
+        if (!englishOrWeighed(i + 1)) continue;
+        // After Japanese ending in a particle (kyou no to do: の), the
+        // particle cannot join a word before it: English when the word after
+        // reads as English after it (to do), whatever came before.
+        const auto& previous = chunks[i - 1];
+        const bool afterParticle = !judged[i - 1].english && previous.size() > 2 &&
+                                   IsTypedParticle(std::wstring_view(previous).substr(previous.size() - 2), ParticleRole::EndsPhrase);
+        if (afterParticle) {
+            const std::wstring after = lowered(chunks[i + 1]);
+            if (!letters(after) || english_.Score(after) < thresholds_.commonWord || !SeldomNoun(after)) continue;
+        } else if (!englishOrWeighed(i - 1)) {
+            continue;
+        }
+        std::wstring before = afterParticle ? std::wstring() : judged[i - 1].english ? judged[i - 1].written : chunks[i - 1];
         if (const auto space = before.find_last_of(L' '); space != std::wstring::npos) before.erase(0, space + 1);
         before = lowered(std::move(before));
         const std::wstring after = lowered(chunks[i + 1]);
-        if (!letters(before) || !letters(after) || !EnglishAcross(before, lowered(chunks[i]), after)) continue;
+        if (!afterParticle && (!letters(before) || !letters(after) || !EnglishAcross(before, lowered(chunks[i]), after))) continue;
         evidence[i].reset();
         judged[i].english = true;
         judged[i].word = true;
@@ -1215,6 +1229,32 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
             englishBefore = 0;
             japaneseBefore = true;
         }
+    }
+    // Where English ends and Japanese follows: the last chunk the weights
+    // took as English, after English and before Japanese (or the end), is
+    // Japanese when it is a particle English seldom puts after the word
+    // before it (how to de shiraberu: で, face to face no renshuu: の), or
+    // a word English hardly uses whose letters are no likelier English
+    // (by the way tte iikata: って, step by step nara: なら); not a name.
+    // Only when the sentence has Japanese other than it.
+    for (std::size_t i = 1; i < n; ++i) {
+        if (!evidence[i] || !judged[i].english || !judged[i - 1].english) continue;
+        if (i + 1 < n && judged[i + 1].english) continue;
+        bool japanese = false;
+        for (std::size_t k = 0; k < n && !japanese; ++k) japanese = k != i && !judged[k].english;
+        if (!japanese) continue;
+        const Evidence& e = *evidence[i];
+        std::wstring before = judged[i - 1].written;
+        if (const auto space = before.find_last_of(L' '); space != std::wstring::npos) before.erase(0, space + 1);
+        before = lowered(std::move(before));
+        constexpr double kEnglishLetters = 5.0;
+        const bool particle = e.particle && SeldomAfter(before, chunks[i]);
+        const bool word = e.readable && !e.name && e.englishScore < thresholds_.knownWord && e.letterOdds < kEnglishLetters;
+        if (!particle && !word) continue;
+        judged[i].english = false;
+        judged[i].written = chunks[i];
+        judged[i].verdict = Verdict::Undecided;
+        judged[i].margin = 0;
     }
     // An English sentence (every chunk English): written as English Auto
     // writes it.
