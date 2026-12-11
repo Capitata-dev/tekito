@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" role="img" aria-label="Timeline of an asynchronous AI check" width="1000" height="300">
+<style>
+text { fill: #1f1f1f; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #5f6368; }
+.xs { font-size: 11px; fill: #5f6368; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #ffffff; stroke: #c9ccd1; stroke-width: 1.2; }
+.b-blue { fill: #e8f0fe; stroke: #4c7cd6; stroke-width: 1.4; }
+.b-orange { fill: #fef3e2; stroke: #d08a1e; stroke-width: 1.4; }
+.b-green { fill: #e7f5ec; stroke: #3c9a5f; stroke-width: 1.4; }
+.b-purple { fill: #f1e8fd; stroke: #8a5cd0; stroke-width: 1.4; }
+.b-red { fill: #fde8ec; stroke: #c9506a; stroke-width: 1.4; }
+.f-blue { fill: #4c7cd6; } .f-orange { fill: #d08a1e; } .f-green { fill: #3c9a5f; }
+.f-purple { fill: #8a5cd0; } .f-red { fill: #c9506a; } .f-muted { fill: #9aa0a6; }
+.frame { fill: none; stroke: #c9ccd1; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #9aa0a6; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #9aa0a6; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #d9482b; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #d9482b; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #e3e3e0; stroke-width: 1; }
+.axis { stroke: #9aa0a6; stroke-width: 1.2; }
+.bestnode { stroke: #d9482b; stroke-width: 2.4; }
+#ah path { fill: #9aa0a6; } #ahb path { fill: #d9482b; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  <text class="t" x="30" y="40">App thread (DLL)</text><text class="t" x="30" y="150">TekitoAI.exe</text><text class="t" x="30" y="240">Screen</text>
+  <line class="axis" x1="180" y1="34" x2="960" y2="34"/><line class="axis" x1="180" y1="144" x2="960" y2="144"/><line class="axis" x1="180" y1="234" x2="960" y2="234"/>
+  <rect class="b-blue" x="200" y="18" width="180" height="32" rx="6"/><text class="s" x="210" y="39">Space: lattice + sentence check</text>
+  <path class="arrow dash" d="M380,50 L430,128"/><text class="xs" x="398" y="100">request (named pipe)</text>
+  <rect class="b-purple" x="432" y="128" width="300" height="32" rx="6"/><text class="s" x="442" y="149">model reads the best sentences (CPU, GPU or NPU)</text>
+  <path class="arrow dash" d="M732,128 L782,50"/><text class="xs" x="770" y="100">answer</text>
+  <rect class="b-blue" x="784" y="18" width="170" height="32" rx="6"/><text class="s" x="794" y="39">every 30 ms: answered?</text>
+  <path class="arrow" d="M290,50 L290,220"/>
+  <rect class="box" x="200" y="220" width="220" height="30" rx="6"/><text class="jp" x="210" y="241">経費を精算 shown at once</text>
+  <path class="arrow" d="M868,50 L868,220"/>
+  <rect class="box" x="760" y="220" width="200" height="30" rx="6"/><text class="s" x="770" y="241">replaced only if nothing changed</text>
+  <text class="s" x="440" y="196">Typing goes on; only the newest waiting question is kept.</text>
+  <text class="xs" x="180" y="290">time →</text>
+</svg>

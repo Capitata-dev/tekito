@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 250" role="img" aria-label="Learning decay and rules" width="1000" height="250">
+<style>
+text { fill: #e8eaed; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #a8adb3; }
+.xs { font-size: 11px; fill: #a8adb3; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #26282b; stroke: #4a4e54; stroke-width: 1.2; }
+.b-blue { fill: #1f2b44; stroke: #7aa2f0; stroke-width: 1.4; }
+.b-orange { fill: #3a2c15; stroke: #e0a64a; stroke-width: 1.4; }
+.b-green { fill: #18321f; stroke: #6cc48d; stroke-width: 1.4; }
+.b-purple { fill: #2e2443; stroke: #b08ae8; stroke-width: 1.4; }
+.b-red { fill: #3d1f27; stroke: #e47d93; stroke-width: 1.4; }
+.f-blue { fill: #7aa2f0; } .f-orange { fill: #e0a64a; } .f-green { fill: #6cc48d; }
+.f-purple { fill: #b08ae8; } .f-red { fill: #e47d93; } .f-muted { fill: #7d838a; }
+.frame { fill: none; stroke: #4a4e54; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #7d838a; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #7d838a; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #ff7a5c; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #ff7a5c; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #34363a; stroke-width: 1; }
+.axis { stroke: #7d838a; stroke-width: 1.2; }
+.bestnode { stroke: #ff7a5c; stroke-width: 2.4; }
+#ah path { fill: #7d838a; } #ahb path { fill: #ff7a5c; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  <line class="axis" x1="60" y1="200" x2="470" y2="200"/><line class="axis" x1="60" y1="30" x2="60" y2="200"/>
+  <line class="grid" x1="60" y1="120" x2="470" y2="120"/><line class="grid" x1="160" y1="30" x2="160" y2="200"/>
+  <text class="xs" x="52" y="44" text-anchor="end">1</text><text class="xs" x="52" y="124" text-anchor="end">½</text><text class="xs" x="52" y="204" text-anchor="end">0</text>
+  <text class="xs" x="60" y="218" text-anchor="middle">0</text><text class="xs" x="160" y="218" text-anchor="middle">90 days</text><text class="xs" x="260" y="218" text-anchor="middle">180</text><text class="xs" x="360" y="218" text-anchor="middle">270</text><text class="xs" x="460" y="218" text-anchor="middle">360</text>
+  <polyline fill="none" stroke="#7aa2f0" stroke-width="2.5" points="60,40 93.3,73 126.7,99.2 160,120 193.3,136.5 226.7,149.6 260,160 293.3,168.3 326.7,174.9 360,180 393.3,184.2 426.7,187.4 460,190"/>
+  <text class="t" x="180" y="60">English: a choice's weight halves every 90 days</text>
+  <text class="xs" x="200" y="240">time since the choice</text>
+
+  <rect class="b-red" x="540" y="30" width="430" height="170" rx="10"/>
+  <text class="t" x="556" y="56">Japanese: how each reading is written</text>
+  <text class="s" x="556" y="80">· a word chosen once moves to the top for that reading</text>
+  <text class="s" x="556" y="100">· a word chosen many times is not pushed down by one</text>
+  <text class="s" x="556" y="118">   other choice: being passed over counts half as much</text>
+  <text class="s" x="556" y="138">· Mix: a chunk switched to the other language is kept</text>
+  <text class="s" x="556" y="158">· Secret mode learns nothing</text>
+  <text class="s" x="556" y="178">· saved to user.db when the app lets go of TEKITO</text>
+</svg>

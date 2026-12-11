@@ -295,6 +295,8 @@ making a release.
 | `tests`, `eval`, `benchmarks` | Unit tests, and accuracy and speed measurements. |
 | `scripts` | Build, install and check scripts, and the ones that build each language's data. |
 
+How the parts work together, with diagrams: [How TEKITO works](docs/architecture.md).
+
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. See

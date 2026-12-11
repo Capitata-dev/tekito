@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 290" role="img" aria-label="Candidate scores as waterfall bars" width="1000" height="290">
+<style>
+text { fill: #1f1f1f; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #5f6368; }
+.xs { font-size: 11px; fill: #5f6368; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #ffffff; stroke: #c9ccd1; stroke-width: 1.2; }
+.b-blue { fill: #e8f0fe; stroke: #4c7cd6; stroke-width: 1.4; }
+.b-orange { fill: #fef3e2; stroke: #d08a1e; stroke-width: 1.4; }
+.b-green { fill: #e7f5ec; stroke: #3c9a5f; stroke-width: 1.4; }
+.b-purple { fill: #f1e8fd; stroke: #8a5cd0; stroke-width: 1.4; }
+.b-red { fill: #fde8ec; stroke: #c9506a; stroke-width: 1.4; }
+.f-blue { fill: #4c7cd6; } .f-orange { fill: #d08a1e; } .f-green { fill: #3c9a5f; }
+.f-purple { fill: #8a5cd0; } .f-red { fill: #c9506a; } .f-muted { fill: #9aa0a6; }
+.frame { fill: none; stroke: #c9ccd1; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #9aa0a6; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #9aa0a6; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #d9482b; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #d9482b; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #e3e3e0; stroke-width: 1; }
+.axis { stroke: #9aa0a6; stroke-width: 1.2; }
+.bestnode { stroke: #d9482b; stroke-width: 2.4; }
+#ah path { fill: #9aa0a6; } #ahb path { fill: #d9482b; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  <text class="s" x="40" y="24">typed "quivk" after "Thank you for your"</text>
+  <rect class="f-blue" x="560" y="12" width="14" height="14" rx="3"/><text class="s" x="580" y="24">log₁₀ of the word's count: how common it is</text>
+  <rect class="f-orange" x="560" y="34" width="14" height="14" rx="3"/><text class="s" x="580" y="46">slip cost, −log₁₀ P(k | w), taken off</text>
+  <rect class="f-green" x="560" y="56" width="14" height="14" rx="3"/><text class="s" x="580" y="68">context gain from the words around</text>
+  
+  <line class="grid" x1="220" y1="86" x2="220" y2="252"/><line class="grid" x1="330" y1="86" x2="330" y2="252"/>
+  <line class="axis" x1="440" y1="86" x2="440" y2="252"/>
+  <line class="grid" x1="550" y1="86" x2="550" y2="252"/><line class="grid" x1="660" y1="86" x2="660" y2="252"/>
+  <text class="xs" x="220" y="270" text-anchor="middle">−4</text><text class="xs" x="330" y="270" text-anchor="middle">−2</text>
+  <text class="xs" x="440" y="270" text-anchor="middle">0</text><text class="xs" x="550" y="270" text-anchor="middle">+2</text>
+  <text class="xs" x="660" y="270" text-anchor="middle">+4</text>
+  <text class="xs" x="860" y="270" text-anchor="middle">score (higher is better)</text>
+  
+  <text class="m" x="40" y="112" style="font-weight:700">quick</text><text class="xs" x="40" y="130">c → v, neighbouring keys</text>
+  <rect class="f-blue" x="440" y="98" width="233.8" height="10"/>
+  <rect class="f-orange" x="563.8" y="110" width="110" height="10"/>
+  <rect class="f-green" x="563.8" y="122" width="82.5" height="10"/>
+  <line x1="646.3" y1="94" x2="646.3" y2="138" style="stroke:#d9482b;stroke-width:3"/>
+  <text class="t" x="700" y="120" style="fill:#d9482b">3.75  ← best</text>
+  
+  <text class="m" x="40" y="168">quirk</text><text class="xs" x="40" y="186">r → v, far apart</text>
+  <rect class="f-blue" x="440" y="154" width="150.7" height="10"/>
+  <rect class="f-orange" x="370.7" y="166" width="220" height="10"/>
+  <line x1="370.7" y1="150" x2="370.7" y2="194" style="stroke:#9aa0a6;stroke-width:3"/>
+  <text class="s" x="700" y="176">−1.26</text>
+  
+  <text class="m" x="40" y="224">quiver</text><text class="xs" x="40" y="242">two edits</text>
+  <rect class="f-blue" x="440" y="210" width="81.4" height="10"/>
+  <rect class="f-orange" x="191.4" y="222" width="330" height="10"/>
+  <line x1="191.4" y1="206" x2="191.4" y2="250" style="stroke:#9aa0a6;stroke-width:3"/>
+  <text class="s" x="700" y="232">−4.52</text>
+</svg>

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 400" role="img" aria-label="Evidence contributions for two chunks" width="1000" height="400">
+<style>
+text { fill: #1f1f1f; font-family: "Segoe UI", system-ui, sans-serif; }
+.t { font-size: 14px; font-weight: 600; }
+.tl { font-size: 15px; font-weight: 600; }
+.s { font-size: 12px; fill: #5f6368; }
+.xs { font-size: 11px; fill: #5f6368; }
+.m { font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; }
+.jp { font-size: 15px; }
+.box { fill: #ffffff; stroke: #c9ccd1; stroke-width: 1.2; }
+.b-blue { fill: #e8f0fe; stroke: #4c7cd6; stroke-width: 1.4; }
+.b-orange { fill: #fef3e2; stroke: #d08a1e; stroke-width: 1.4; }
+.b-green { fill: #e7f5ec; stroke: #3c9a5f; stroke-width: 1.4; }
+.b-purple { fill: #f1e8fd; stroke: #8a5cd0; stroke-width: 1.4; }
+.b-red { fill: #fde8ec; stroke: #c9506a; stroke-width: 1.4; }
+.f-blue { fill: #4c7cd6; } .f-orange { fill: #d08a1e; } .f-green { fill: #3c9a5f; }
+.f-purple { fill: #8a5cd0; } .f-red { fill: #c9506a; } .f-muted { fill: #9aa0a6; }
+.frame { fill: none; stroke: #c9ccd1; stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { stroke: #9aa0a6; stroke-width: 1.4; fill: none; }
+.arrow { stroke: #9aa0a6; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+.arrow-best { stroke: #d9482b; stroke-width: 3; fill: none; marker-end: url(#ahb); }
+.arrow-2nd { stroke: #d9482b; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#ahb); }
+.dash { stroke-dasharray: 5 4; }
+.grid { stroke: #e3e3e0; stroke-width: 1; }
+.axis { stroke: #9aa0a6; stroke-width: 1.2; }
+.bestnode { stroke: #d9482b; stroke-width: 2.4; }
+#ah path { fill: #9aa0a6; } #ahb path { fill: #d9482b; }
+</style>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+  
+  <line class="axis" x1="500" y1="40" x2="500" y2="356"/>
+  <text class="s" x="300" y="30" text-anchor="middle">← Japanese</text><text class="s" x="700" y="30" text-anchor="middle">English →</text>
+  <text class="t" x="40" y="64">"github" (after "kyouha")</text>
+  <text class="s" x="40" y="88">bias</text><rect class="f-muted" x="438.2" y="76" width="61.8" height="16"/><text class="xs" x="430" y="89" text-anchor="end">−3.09</text>
+  <text class="s" x="40" y="110">Japanese earlier in the sentence</text><rect class="f-orange" x="443.7" y="98" width="56.3" height="16"/><text class="xs" x="436" y="111" text-anchor="end">−2.82</text>
+  <text class="s" x="40" y="132">no Japanese conversion</text><rect class="f-blue" x="500" y="120" width="103.6" height="16"/><text class="xs" x="610" y="133">+5.18</text>
+  <text class="s" x="40" y="154">written form of its own (GitHub)</text><rect class="f-blue" x="500" y="142" width="73.7" height="16"/><text class="xs" x="580" y="155">+3.68</text>
+  <text class="s" x="40" y="176">a known English word</text><rect class="f-blue" x="500" y="164" width="56.4" height="16"/><text class="xs" x="563" y="177">+2.82</text>
+  <text class="t" x="40" y="202">z ≈ +5.8 → P(English) ≈ 0.997</text>
+
+  <text class="t" x="40" y="244">"kyouha" (at the start)</text>
+  <text class="s" x="40" y="268">bias</text><rect class="f-muted" x="438.2" y="256" width="61.8" height="16"/><text class="xs" x="430" y="269" text-anchor="end">−3.09</text>
+  <text class="s" x="40" y="290">start of a sentence</text><rect class="f-orange" x="470.3" y="278" width="29.7" height="16"/><text class="xs" x="462" y="291" text-anchor="end">−1.49</text>
+  <text class="s" x="40" y="312">romaji reads all of it</text><rect class="f-orange" x="385.6" y="300" width="114.4" height="16"/><text class="xs" x="378" y="313" text-anchor="end">−5.72</text>
+  <text class="s" x="40" y="334">letter odds look Japanese</text><rect class="f-orange" x="446.8" y="322" width="53.2" height="16"/><text class="xs" x="440" y="335" text-anchor="end">−2.66</text>
+  <text class="t" x="40" y="380">z ≈ −13.0 → P(English) ≈ 0.000002</text>
+  <rect class="b-green" x="680" y="210" width="290" height="150" rx="10"/>
+  <text class="t" x="696" y="234">P(English) = 1 / (1 + e^−z)</text>
+  <text class="s" x="696" y="258">Space: judged with the chunks before</text>
+  <text class="s" x="696" y="278">Enter: the whole sentence judged again,</text>
+  <text class="s" x="696" y="296">chunks after included, and read by the AI</text>
+  <text class="s" x="696" y="320">A chunk the user switched to the other</text>
+  <text class="s" x="696" y="338">language is remembered for those keys.</text>
+</svg>
