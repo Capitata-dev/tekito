@@ -70,7 +70,7 @@ Japanese keyboard, Henkan switches to Japanese, Muhenkan to English, and
 Hiragana to Japanese in hiragana (katakana with Shift).
 **Settings → Keys & typing → Key settings** makes the keys work like the
 Japanese input you know (AT style, MS style), and each key can be changed
-under **Advanced → Change the keys**.
+under **More settings → Change the keys**.
 
 Japanese input is optional. Without it, TEKITO has Auto and Direct only.
 TEKITO stays off in terminals, in apps running as administrator, and in the
@@ -91,7 +91,7 @@ list of choices appears under it.
 | Tab, ↑, ↓ | Moves through the list without committing. |
 | Backspace | Right after a correction, puts back what you typed. |
 | Esc | Keeps what you typed. |
-| Enter | Picks the highlighted choice when you are in the list; otherwise ends the line as usual. |
+| Enter | Commits the choice you picked in the list (with Tab, the arrows or Space again); otherwise ends the line as usual. |
 
 TEKITO leaves alone words it knows, chat abbreviations like “brb”, anything
 you capitalize yourself, anything that looks like code, URLs and addresses,
@@ -157,16 +157,17 @@ list for the phrase in focus.
 - **Words from files.** Words in TSV files (reading, tab, word) show as
   candidates as soon as a file changes, so a script of yours can keep words
   such as the weather up to date. **Settings → Dictionary & learning →
-  Advanced**.
+  More settings**.
 - **Numbers, dates and symbols.** 3こ becomes 3個 and 100えん 100円, in the
-  style set under **Settings → Formatting**, where the kanji used (by
+  style set under **Settings → Japanese**, where the kanji used (by
   school year, 常用, 人名用) are set too. きょう and いま offer the date and
   time, やじるし symbols, ねこ emoji, にこにこ emoticons and 1+2= its answer.
 - **Postal codes.** Turn on **Postal codes to addresses** under
   **Settings → Candidate list**, and 1000001 converts to its address.
-- **Live conversion.** Turn it on under **Settings → Conversion** to see
+- **Live conversion.** Turn it on under **Settings → Japanese** to see
   the text converted as you type.
-- **Kana input and the romaji table** are under **Settings → Keys & typing**.
+- **Kana input** is under **Settings → Japanese**, and **the romaji table**
+  under **Settings → Keys & typing**.
 - **Everywhere you type.** TEKITO works in the Start menu's search,
   Settings and Store apps too, and a katakana field (furigana) types
   katakana.
@@ -196,7 +197,7 @@ converts as you type:
 
 ### AI (optional)
 
-Turn on **Check with AI** under **Settings → Conversion**, and an AI model
+Turn on **Check with AI** under **Settings → General**, and an AI model
 reviews your Japanese conversions. It runs on this PC, on the CPU, the GPU
 or the NPU, and nothing you type leaves your PC. Light (about 360 MB) and
 Accurate (about 1.6 GB) are offered.
@@ -209,9 +210,9 @@ is not affiliated with them.
 
 ![TEKITO Settings](docs/images/settings.png)
 
-Home finds a setting by its name or by tags, such as the mode it works in
-or what it is about (look, candidate list, typos). Each page shows what most people
-change, and **More settings** at its end holds the rest; **All settings**
+Japanese, Mix and Auto each have their own page while the mode is on. Home finds a setting by
+its name or by tags, such as the mode it works in or what it is about
+(look, candidate list, typos). Each page shows what most people change, and **More settings** at its end holds the rest; **All settings**
 shows every setting on one page.
 
 Your dictionary and what TEKITO learns can be encrypted under
@@ -238,7 +239,7 @@ Download `TEKITO-1.2.0-full-installer.exe` from
   Japanese dictionary and language data, about 232 MB, from the same release
   and checks it before installing. TEKITO then appears in the Japanese
   keyboard list.
-- **Check with AI** also downloads the AI models, about 720 MB.
+- **Check with AI** also downloads the Light AI model, about 360 MB.
 - Without Japanese, TEKITO appears in the English keyboard list with Auto
   and Direct. Japanese can be added later from Settings.
 - It needs the Microsoft Edge WebView2 Runtime, which Windows 11 already has.
