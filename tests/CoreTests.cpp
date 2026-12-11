@@ -1855,7 +1855,9 @@ void TestEnglishWritingRules() {
     Require(spaceGives(L"cant") == L"cant" && offers(L"cant", L"can't"),
             "cant is a word too: kept, with can't offered first");
     Require(spaceGives(L"heros") != L"hero's", "a plural typo is not made a possessive");
-    Require(spaceGives(L"ofthe") == L"of the", "ofthe keeps both words");
+    // Whether ofthe is written apart more often than joined is read from the
+    // phrase pack; without it, the word stays as typed.
+    if (OptionalPackInstalled(L"phrase")) Require(spaceGives(L"ofthe") == L"of the", "ofthe keeps both words");
     Require(spaceGives(L"alot") == L"a lot", "alot is a lot");
     Require(spaceGives(L"powerfull") != L"power full", "a typo is not split into two words");
     Require(spaceGives(L"monday") == L"Monday", "days are written with a capital");
