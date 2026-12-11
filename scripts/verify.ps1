@@ -83,10 +83,12 @@ try {
 $product = @("src", "apps")
 
 # TEKITO is a TSF text service. It must not fall back to watching or
-# faking keystrokes the way the retired overlay prototype did. Two
+# faking keystrokes the way the retired overlay prototype did. Three
 # exceptions, each marked verify-allow: Left keys that put the caret back
 # between brackets in older edit controls TSF only bridges to
-# (TextService.cpp), and a keyboard hook on the typing application's own
+# (TextServiceComposition.cpp); in those controls, a key that ends a word
+# (Enter, a hyphen) sent once more after the word, as it would otherwise
+# reach the control first (TextServiceKeys.cpp); and a keyboard hook on the typing application's own
 # thread, only while the left and right Alt switch is on, as TSF passes no
 # Alt to text services; it keeps no key (TextServiceJapanese.cpp).
 Assert-Absent "no keyboard hooks or synthesized input" `

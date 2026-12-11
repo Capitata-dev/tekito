@@ -581,6 +581,7 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
 HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
     altTap_.reset();
+    keyResent_.reset();
     // Another field: whether it is private is seen as it is typed in.
     if (std::exchange(privateWindowShown_, false) && modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
     badgeOnNextKey_ = focus != nullptr;

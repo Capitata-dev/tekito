@@ -143,6 +143,9 @@ private:
     HRESULT ApplyDisplayAttribute(ITfContext* context, TfEditCookie editCookie, ITfRange* range,
                                   REFGUID attribute = GUID_TekitoDisplayAttribute);
     HRESULT EndComposition(TfEditCookie editCookie);
+    // Whether the caret is in the composition (or that cannot be told): a
+    // caret the user put elsewhere (a click) is not moved back to it.
+    bool CaretInComposition(ITfContext* context, TfEditCookie editCookie) const;
     // Takes the display attribute off the composition's text.
     void ClearCompositionUnderline(TfEditCookie editCookie);
     HRESULT InsertAtSelection(ITfContext* context, TfEditCookie editCookie,
@@ -158,6 +161,11 @@ private:
     void ShowModeIndicator(ITfContext* context);
     void ShowModeBadge(const RECT& caret);
     HRESULT RequestKeyEditSession(ITfContext* context, const KeyInput& input);
+    // A key that ends the word and goes on to the application: in an older
+    // edit control TSF only bridges to (CUAS), the key would reach it before
+    // the word, so the key is held back and sent again after it. Whether it
+    // was.
+    bool SendKeyAfterWord(ITfContext* context, WPARAM wParam, LPARAM lParam);
     void OnCandidateSelected(std::size_t index);
     void SyncRuntimeState();
     void SetInputMode(InputMode mode);
@@ -414,6 +422,10 @@ private:
     // The key OnTestKeyDown finished the word for and let through (Enter in
     // English), so that it is not handled a second time.
     std::optional<std::pair<WPARAM, LPARAM>> keyFinishedInTest_;
+    // That key was held back and sent again after the word (see
+    // SendKeyAfterWord); the one sent again goes straight through.
+    bool keyFinishedInTestResent_{false};
+    std::optional<WPARAM> keyResent_;
     // The text the composer committed last (see CheckJapaneseContext).
     std::wstring lastJapaneseCommit_;
     japanese::JapaneseLearningStore japaneseLearning_;

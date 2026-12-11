@@ -374,6 +374,7 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
     const auto segments = Composer().Segments();
     std::wstring text;
     for (const auto& segment : segments) text += segment.text;
+    const bool caretHere = CaretInComposition(context, editCookie);
     hr = range->SetText(editCookie, 0, text.c_str(), static_cast<LONG>(text.size()));
     if (FAILED(hr)) return hr;
     compositionText_ = text;
@@ -417,7 +418,9 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
         offset += length;
     }
 
-    // The caret: where typing goes before conversion, the end after.
+    // The caret: where typing goes before conversion, the end after; left
+    // where a click put it outside the text.
+    if (!caretHere) return S_OK;
     hr = range->Collapse(editCookie, TF_ANCHOR_START);
     if (FAILED(hr)) return hr;
     LONG moved = 0;

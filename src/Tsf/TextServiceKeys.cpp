@@ -54,6 +54,12 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM wParam, LPARAM lP
         *eaten = FALSE;
         return S_OK;
     }
+    // The key held back and sent again after the word: to the application.
+    if (keyResent_ && *keyResent_ == wParam) {
+        keyResent_.reset();
+        *eaten = FALSE;
+        return S_OK;
+    }
     ModeKey modeKey;
     if (TranslateModeKey(wParam, modeKey)) {
         *eaten = TRUE;
@@ -69,17 +75,20 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM wParam, LPARAM lP
         // An application that asks about the key again, or calls OnKeyDown
         // for it anyway, does not get the word written twice.
         if (keyFinishedInTest_ && keyFinishedInTest_->first == wParam && keyFinishedInTest_->second == lParam) {
-            *eaten = FALSE;
+            *eaten = keyFinishedInTestResent_ ? TRUE : FALSE;
             return S_OK;
         }
         // Only a word finished here is passed over in OnKeyDown; when the
         // edit session failed, OnKeyDown finishes it.
+        const bool word = composition_ != nullptr;
         if (context && RequestKeyEditSession(context, input) == S_OK) {
             keyFinishedInTest_ = std::pair{wParam, lParam};
+            keyFinishedInTestResent_ = word && SendKeyAfterWord(context, wParam, lParam);
         } else {
             keyFinishedInTest_.reset();
+            keyFinishedInTestResent_ = false;
         }
-        *eaten = FALSE;
+        *eaten = keyFinishedInTest_ && keyFinishedInTestResent_ ? TRUE : FALSE;
         return S_OK;
     }
     keyFinishedInTest_.reset();
@@ -124,12 +133,18 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM wParam, LPARAM lParam
     if (passThrough && keyFinishedInTest_ && keyFinishedInTest_->first == wParam &&
         keyFinishedInTest_->second == lParam) {
         keyFinishedInTest_.reset();
-        NotePassedKey(wParam);
-        *eaten = FALSE;
+        *eaten = std::exchange(keyFinishedInTestResent_, false) ? TRUE : FALSE;
+        if (!*eaten) NotePassedKey(wParam);
         return S_OK;
     }
     keyFinishedInTest_.reset();
+    keyFinishedInTestResent_ = false;
+    const bool word = composition_ != nullptr;
     const HRESULT hr = RequestKeyEditSession(context, input);
+    if (passThrough && hr == S_OK && word && SendKeyAfterWord(context, wParam, lParam)) {
+        *eaten = TRUE;
+        return S_OK;
+    }
     *eaten = hr == S_OK && !passThrough ? TRUE : FALSE;
     // The first key typed after focus moved: the mode by the caret, so typing
     // in the wrong one is seen at once.
@@ -215,6 +230,23 @@ HRESULT TextService::RequestKeyEditSession(ITfContext* context, const KeyInput& 
     if (FAILED(hr)) return hr;
     if (FAILED(sessionResult)) return sessionResult;
     return sessionResult;
+}
+
+bool TextService::SendKeyAfterWord(ITfContext* context, WPARAM wParam, LPARAM lParam) {
+    TF_STATUS status{};
+    if (!context || FAILED(context->GetStatus(&status)) || (status.dwStaticFlags & TF_SS_TRANSITORY) == 0) {
+        return false;
+    }
+    INPUT key{};
+    key.type = INPUT_KEYBOARD;
+    key.ki.wVk = static_cast<WORD>(wParam);
+    key.ki.wScan = static_cast<WORD>((lParam >> 16) & 0xFF);
+    if ((lParam & (1 << 24)) != 0) key.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    // The key the user pressed, once more (scripts/verify.ps1 allows it by this mark): verify-allow
+    if (SendInput(1, &key, sizeof(INPUT)) != 1) return false;
+    keyResent_ = wParam;
+    Trace(L"Key sent again after the word");
+    return true;
 }
 
 HRESULT TextService::HandleKeyInEditSession(ITfContext* context, TfEditCookie editCookie,

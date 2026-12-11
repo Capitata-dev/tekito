@@ -53,6 +53,7 @@ HRESULT TextService::ReplaceComposition(ITfContext* context, TfEditCookie editCo
         TraceHr(L"ReplaceComposition GetRange failed", hr);
         return hr;
     }
+    const bool caretHere = CaretInComposition(context, editCookie);
     hr = range->SetText(editCookie, 0, text.c_str(), static_cast<LONG>(text.size()));
     if (FAILED(hr)) {
         TraceHr(L"ReplaceComposition SetText failed", hr);
@@ -71,6 +72,8 @@ HRESULT TextService::ReplaceComposition(ITfContext* context, TfEditCookie editCo
         }
     }
 
+    // Committed after a click elsewhere: the caret stays where it was put.
+    if (!caretHere) return S_OK;
     hr = range->Collapse(editCookie, TF_ANCHOR_END);
     if (FAILED(hr)) {
         TraceHr(L"ReplaceComposition Collapse failed", hr);
@@ -82,6 +85,27 @@ HRESULT TextService::ReplaceComposition(ITfContext* context, TfEditCookie editCo
     selection.style.ase = TF_AE_END;
     selection.style.fInterimChar = FALSE;
     return context->SetSelection(editCookie, 1, &selection);
+}
+
+bool TextService::CaretInComposition(ITfContext* context, TfEditCookie editCookie) const {
+    if (!composition_ || !context) return true;
+    ComPtr<ITfRange> range;
+    if (FAILED(composition_->GetRange(range.Put()))) return true;
+    TF_SELECTION selection{};
+    ULONG fetched = 0;
+    if (FAILED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) || fetched != 1 ||
+        !selection.range) {
+        return true;
+    }
+    ComPtr<ITfRange> caret;
+    caret.Attach(selection.range);
+    LONG startOrder = 0;
+    LONG endOrder = 0;
+    if (FAILED(caret->CompareStart(editCookie, range.Get(), TF_ANCHOR_START, &startOrder)) ||
+        FAILED(caret->CompareEnd(editCookie, range.Get(), TF_ANCHOR_END, &endOrder))) {
+        return true;
+    }
+    return startOrder >= 0 && endOrder <= 0;
 }
 
 HRESULT TextService::ApplyDisplayAttribute(ITfContext* context, TfEditCookie editCookie,
