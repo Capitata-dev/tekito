@@ -68,6 +68,9 @@ one (or Ctrl+Space, Ctrl+Shift+Space, or none). It goes round the modes
 checked under **Settings → General → Switch order**, in that order. On a
 Japanese keyboard, Henkan switches to Japanese, Muhenkan to English, and
 Hiragana to Japanese in hiragana (katakana with Shift).
+**Settings → Keys & typing → Key settings** makes the keys work like the
+Japanese input you know (AT style, MS style), and each key can be changed
+under **Advanced → Change the keys**.
 
 Japanese input is optional. Without it, TEKITO has Auto and Direct only.
 TEKITO stays off in terminals, in apps running as administrator, and in the
@@ -228,7 +231,7 @@ NPU. See [the privacy notice](PRIVACY.md).
 
 ## Install
 
-Download `TEKITO-1.1.2-full-installer.exe` from
+Download `TEKITO-1.2.0-full-installer.exe` from
 [Releases](https://github.com/Capitata-dev/tekito/releases/latest) and run it.
 
 - **Add Japanese input** (on when Windows shows Japanese) downloads the
