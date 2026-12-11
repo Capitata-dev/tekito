@@ -8,142 +8,31 @@ import { CapitataLogo } from "./CapitataLogo.jsx";
 import { hostRequest, onHostStateChanged } from "./host.js";
 import { messages, resolveLanguage, TextContext, useText } from "./i18n.js";
 import {
-  Button, Card, Details, Dialog, Heading, IconButton, LinkRow, Radios, Row, Segmented, Symbol, TextBox, Toggle, Wordmark, TekitoSymbol,
-  LineWordmark,
+  Button, Card, Details, Dialog, Heading, IconButton, LinkRow, ModeIcon, Radios, Row, Segmented, Symbol, TextBox, Toggle, Wordmark,
+  TekitoSymbol, LineWordmark,
 } from "./ui.jsx";
 import { brandVariables, hueColor, tekitoTheme } from "./theme.js";
 import { mascotRainbow } from "./mascot.jsx";
-import { CatalogPage, footPages, navIcons, navPages, pageGroups } from "./catalog.jsx";
+import { CatalogPage, footPages, modePages, navIcons, navPages, pageGroups } from "./catalog.jsx";
 import { AllSettingsPage, HomePage } from "./home.jsx";
-import { EncryptionRow, KeyList } from "./rows.jsx";
+import { EncryptionRow, LiveWordsRow } from "./rows.jsx";
+import { KeymapList, KeymapPage } from "./keymap.jsx";
 import "./styles.css";
 
 // The pages, in the order of the list.
 const pageIds = [...navPages, ...footPages];
 // Pages opened from elsewhere (the list, or the setup's --page) that are
 // not in the list.
-const subPages = ["romaji"];
+const subPages = ["romaji", "keymap"];
 // Links from before the pages were rearranged.
 const pageAliases = {
-  japanese: "conversion", mixed: "conversion", ai: "conversion", auto: "slips", switching: "general", english: "slips",
-  typing: "slips", special: "candidates",
+  conversion: "japanese", slips: "japanese", notation: "japanese", ai: "general", switching: "general", english: "auto",
+  typing: "keys", special: "candidates",
 };
 
-// Mirrors the defaults in src/UserData/UserSettings.h; only shown until the
-// host's first reply arrives, and what All settings resets to.
-const initialSettings = {
-  startMode: 0,
-  switchOrder: 1234,
-  switchModes: 7,
-  correctionEnabled: true,
-  completionEnabled: true,
-  candidateWindowEnabled: true,
-  learningEnabled: true,
-  secretMode: false,
-  japanesePhoneticSuggestionsEnabled: true,
-  socialExpressionRange: 1,
-  socialPersonalization: 1,
-  candidateWindowStyle: 0,
-  candidateRows: 0,
-  mixPunctuation: 0,
-  mixDigitWidth: 0,
-  mixNumberStyle: 1,
-  mixKanjiRange: 0,
-  mixKanjiGrade: 6,
-  mixSymbolWidth: 0,
-  mixLetterWidth: 1,
-  mixSpaceWidth: 0,
-  mixNotationLevel: 3,
-  mixRoughNumbersKanji: true,
-  mixKanjiNames: false,
-  mixKanjiVariants: true,
-  mixSentenceCheck: true,
-  mixSlipAutoApply: true,
-  mixTypedForms: true,
-  mixChunkCandidates: true,
-  mixLiveRefine: true,
-  mixEnglishSpacing: false,
-  meaningsEnabled: true,
-  meaningsInUiLanguage: true,
-  mixPredictionEnabled: true,
-  mixFirstPageSymbol: true,
-  mixCorrection: true,
-  spacelessEnglish: true,
-  spacelessEnglishAlways: false,
-  mixSettledMarker: false,
-  mixEnglishUnderline: false,
-  rainbowAccent: false,
-  catSounds: false,
-  desktopCompanion: false,
-  japaneseEnabled: true,
-  modeIndicatorEnabled: true,
-  modeUnderlineColors: true,
-  modeBadgeOnFocus: true,
-  modePerApp: false,
-  toggleKey: 1,
-  keyboardType: 0,
-  periodOnEnter: false,
-  nextWordPrediction: true,
-  doubledWordCheck: true,
-  englishSpelling: 0,
-  recheckPreviousWord: true,
-  enterCommitsAsShown: false,
-  escStepsBack: false,
-  showTypedKeys: false,
-  altSwitches: false,
-  altLeftMode: 2,
-  altRightMode: 0,
-  convertFromEnd: false,
-  japaneseLetterDelay: 0,
-  candidateWindowScale: 100,
-  japaneseKanjiDelay: 0,
-  japaneseKanjiMarker: true,
-  shiftEnterCommitsToFocus: false,
-  commitAtPunctuation: false,
-  capitalizedCorrection: false,
-  bracketPairs: false,
-  doubleSpacePeriod: false,
-  smartPunctuation: false,
-  japaneseSpaceWidth: 0,
-  japanesePunctuation: 0,
-  japaneseDigitWidth: 0,
-  japaneseNumberStyle: 1,
-  japaneseRoughNumbersKanji: true,
-  japaneseKanjiRange: 0,
-  japaneseKanjiGrade: 6,
-  japaneseKanjiNames: false,
-  japaneseSymbolWidth: 0,
-  japaneseLetterWidth: 1,
-  keepRecentConversions: true,
-  japanesePredictionEnabled: true,
-  japaneseLiveConversion: false,
-  japaneseSentenceCheck: true,
-  japaneseSentenceModel: 0,
-  japaneseAiDevice: 0,
-  japaneseAiGpu: 0,
-  japaneseSlipAutoApply: true,
-  japaneseFirstPageSymbol: true,
-  japaneseTypedForms: true,
-  japaneseChunkCandidates: true,
-  japaneseLiveRefine: true,
-  japaneseKanaInput: false,
-  japaneseKanaInputKey: true,
-  mixSingleVowelKana: true,
-  mixLiveConversion: false,
-  noLearningInPrivate: true,
-  mixedTypingEnabled: false,
-  japaneseEnglishSpacing: false,
-  japaneseIgnoreCapsLock: true,
-  japaneseNumpadDirect: true,
-  japaneseCasedWords: true,
-  dateConversion: true,
-  numberConversion: true,
-  symbolConversion: true,
-  calculatorEnabled: true,
-  uiLanguage: 0,
-  excludedApps: [],
-  builtInExcludedApps: [],
-};
+// Only until the host's first reply arrives: the settings, and their
+// defaults (UserSettings{}), come from it.
+const initialSettings = { excludedApps: [], builtInExcludedApps: [] };
 
 function pageFromHash() {
   const id = window.location.hash.slice(1);
@@ -154,15 +43,18 @@ function App() {
   const [page, setPage] = useState(pageFromHash);
   const [connection, setConnection] = useState({ status: "loading", error: "" });
   const [settings, setSettings] = useState(initialSettings);
+  const [defaults, setDefaults] = useState({});
   const [mode, setMode] = useState("auto");
   const [runtime, setRuntime] = useState({ tsf: "Unavailable", japanese: false });
   const [learning, setLearning] = useState({ enabled: true, count: 0 });
   const [dictionary, setDictionary] = useState([]);
   const [japaneseWords, setJapaneseWords] = useState([]);
   const [romaji, setRomaji] = useState([]);
+  const [keymap, setKeymap] = useState({ rows: [], removed: [] });
   const [packs, setPacks] = useState([]);
   const [postalCodes, setPostalCodes] = useState({ installed: false });
   const [encryption, setEncryption] = useState({ wanted: false, encrypted: false });
+  const [lookPresets, setLookPresets] = useState([]);
   const [aiModels, setAiModels] = useState({ light: { installed: false }, strong: { installed: false }, runtime: { installed: false },
     downloading: 0, error: "" });
   const [version, setVersion] = useState("");
@@ -211,16 +103,19 @@ function App() {
   const applyState = useCallback((state) => {
     if (!state) return;
     setSettings((value) => ({ ...value, ...(state.settings || {}) }));
+    if (state.defaults) setDefaults(state.defaults);
     setMode(["japanese", "mixed", "direct"].includes(state.mode) ? state.mode : "auto");
     setRuntime((value) => ({ ...value, ...(state.runtime || {}) }));
     setLearning((value) => ({ ...value, ...(state.learning || {}) }));
     setDictionary(state.dictionary || []);
     setJapaneseWords(state.japaneseWords || []);
     setRomaji(state.romaji || []);
+    if (state.keys) setKeymap(state.keys);
     setPacks(state.packs || []);
     if (state.postalCodes) setPostalCodes(state.postalCodes);
     if (state.aiModels) setAiModels(state.aiModels);
     if (state.encryption) setEncryption(state.encryption);
+    if (state.lookPresets) setLookPresets(state.lookPresets);
     if (state.version) setVersion(state.version);
     if (state.appearance) setAppearance((value) => ({ ...value, ...state.appearance }));
   }, []);
@@ -299,6 +194,22 @@ function App() {
     return response.ok;
   };
 
+  // A look preset: its settings at once, shown before the host answers.
+  const applyLookPreset = async (index) => {
+    const preset = lookPresets[index];
+    if (!preset) return false;
+    const previous = settings;
+    setSettings((current) => ({ ...current, ...preset }));
+    const response = await hostRequest("settings.lookPreset", { value: index });
+    if (response.ok) {
+      applyState(response.state);
+    } else {
+      setSettings((current) => ({ ...current, ...Object.fromEntries(Object.keys(preset).map((key) => [key, previous[key]])) }));
+      showNotice(response.error || t.settingNotSaved, "negative");
+    }
+    return response.ok;
+  };
+
   const changeMode = async (value) => {
     if (value === mode) return;
     const previous = mode;
@@ -344,7 +255,10 @@ function App() {
     return response.ok;
   };
 
-  const current = pageIds.includes(page) || subPages.includes(page) ? page : "home";
+  // A mode's page while the mode is on; otherwise Auto's.
+  const on = { japanese, mixed, auto: true, direct: true };
+  const known = pageIds.includes(page) || subPages.includes(page) ? page : "home";
+  const current = modePages.includes(known) && !on[known] ? "auto" : known;
   // Each visit draws the page afresh, so one opened from search on the page
   // already shown opens its 詳細 too. A setting opened from Home is brought
   // into view and marked for a moment.
@@ -399,16 +313,17 @@ function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const on = { japanese, mixed, auto: true, direct: true };
   const japaneseKeyboard = Boolean(runtime.japaneseKeyboard);
   const ctx = {
-    t, settings, setSetting, runAction, setConfirm, showKeys: setKeys, open, on, multi: japanese || mixed, japaneseInstalled,
+    t, settings, setSetting, runAction, setConfirm, showKeys: setKeys, open, on, japaneseInstalled,
     windowsInput: { ctrlShift: runtime.ctrlShiftSwitches !== false, tekitoDefault: Boolean(runtime.tekitoDefault), defaultSaved: Boolean(runtime.defaultSaved) },
-    japaneseKeyboard, aiModels, postalCodes, openRomaji: () => open("romaji"),
+    japaneseKeyboard, aiModels, postalCodes, openRomaji: () => open("romaji"), openKeymap: () => open("keymap"),
     japaneseInstalling: Boolean(runtime.japaneseInstalling), japaneseDataBytes: runtime.japaneseDataBytes || 0,
     japaneseAddable: runtime.japaneseAddable !== false, japaneseDataError: runtime.japaneseDataError || "",
-    encryption,
-    settingsCodeRow: () => <SettingsCodeRow settings={settings} setSetting={setSetting} setConfirm={setConfirm} showNotice={showNotice} />,
+    encryption, lookPresets, applyLookPreset,
+    settingsCodeRow: () => (
+      <SettingsCodeRow settings={settings} defaults={defaults} setSetting={setSetting} setConfirm={setConfirm} showNotice={showNotice} />
+    ),
   };
   const pageProps = { settings, setSetting, runAction, setConfirm, showKeys: setKeys, open };
 
@@ -425,7 +340,7 @@ function App() {
             </button>
           </NavDrawerHeader>
           <NavDrawerBody>
-            {navPages.map((id) => <PageItem key={id} id={id} rail={!listOpen} />)}
+            {navPages.filter((id) => !modePages.includes(id) || on[id]).map((id) => <PageItem key={id} id={id} rail={!listOpen} />)}
           </NavDrawerBody>
           <NavDrawerFooter>
             {footPages.map((id) => <PageItem key={id} id={id} rail={!listOpen} />)}
@@ -446,10 +361,12 @@ function App() {
               <>
                 {current === "home" && <HomePage ctx={ctx} />}
                 {pageGroups[current] && <CatalogPage page={current} ctx={ctx} />}
-                {current === "all" && <AllSettingsPage ctx={ctx} defaults={initialSettings} />}
+                {current === "all" && <AllSettingsPage ctx={ctx} defaults={defaults} />}
                 {current === "dictionary" && <DictionaryPage {...pageProps} japanese={japaneseInstalled} learning={learning} encryption={encryption}
                   dictionary={dictionary} japaneseWords={japaneseWords} setModal={setModal} />}
                 {current === "romaji" && <RomajiTable romaji={romaji} runAction={runAction} setConfirm={setConfirm} back={() => open("keys")} />}
+                {current === "keymap" && <KeymapPage keys={keymap} japaneseKeyboard={japaneseKeyboard} japanese={japaneseInstalled}
+                  runAction={runAction} setConfirm={setConfirm} back={() => open("keys")} />}
                 {current === "about" && <AboutPage {...pageProps} version={version} runtime={runtime} packs={packs} japanese={japaneseInstalled} />}
               </>
             )}
@@ -472,7 +389,7 @@ function App() {
           </div>
         </Dialog>
         <Dialog open={Boolean(keys)} title={t.keysTitle} onClose={() => setKeys(null)}>
-          {keys && <KeyList japaneseKeyboard={japaneseKeyboard} settings={settings} japanese={japanese} />}
+          {keys && <KeymapList keys={keymap} japaneseKeyboard={japaneseKeyboard} japanese={japaneseInstalled} />}
           <div className="dialog-actions"><Button variant="primary" onClick={() => setKeys(null)}>{t.close}</Button></div>
         </Dialog>
         <Toaster toasterId={toaster} />
@@ -482,11 +399,13 @@ function App() {
   );
 }
 
-// A page in the list; folded, its icon alone, named on hover.
+// A page in the list; folded, its icon alone, named on hover. A mode's
+// page has the mode's icon.
 function PageItem({ id, rail }) {
   const t = useText();
+  const icon = modePages.includes(id) ? <ModeIcon id={id} size={20} /> : <Symbol name={navIcons[id]} size={20} />;
   return (
-    <NavItem value={id} icon={<Symbol name={navIcons[id]} size={20} />} aria-label={rail ? t.pages[id] : undefined}
+    <NavItem value={id} icon={icon} aria-label={rail ? t.pages[id] : undefined}
       title={rail ? t.pages[id] : undefined}>
       {rail ? null : t.pages[id]}
     </NavItem>
@@ -568,12 +487,34 @@ function RomajiTable({ romaji, runAction, setConfirm, back }) {
 // from the defaults, as JSON in base64url after a name and a version. Not
 // secret mode (for now only), the AI model (it may not be downloaded there)
 // or the apps TEKITO is off in (their names are this PC's).
-const settingsCodePrefix = "TEKITO-SETTINGS-1.";
-const settingsCodeLeftOut = new Set(["secretMode", "japaneseSentenceModel", "excludedApps"]);
+const settingsCodePrefix = "TEKITO-SETTINGS-2.";
+const settingsCodeLeftOut = new Set(["secretMode", "aiModel", "excludedApps"]);
+// Version 1's codes, from before each mode had its own settings: the names
+// that changed, and the settings each now sets (what modes shared is set
+// for each of them).
+const settingsCodeV1Prefix = "TEKITO-SETTINGS-1.";
+const settingsCodeV1Names = {
+  escStepsBack: ["japaneseEscStepsBack", "mixEscStepsBack"],
+  showTypedKeys: ["japaneseShowTypedKeys", "mixShowTypedKeys"],
+  convertFromEnd: ["japaneseConvertFromEnd", "mixConvertFromEnd"],
+  shiftEnterCommitsToFocus: ["japaneseShiftEnterToFocus", "mixShiftEnterToFocus"],
+  bracketPairs: ["bracketPairs", "japaneseBracketPairs", "mixBracketPairs"],
+  spacelessEnglish: ["spacelessEnglish", "japaneseSpacelessEnglish", "mixSpacelessEnglish"],
+  englishSpelling: ["englishSpelling", "mixEnglishSpelling"],
+  doubledWordCheck: ["doubledWordCheck", "mixDoubledWordCheck"],
+  japaneseLetterDelay: ["japaneseLetterDelay", "mixLetterDelay"],
+  japaneseKanjiDelay: ["japaneseKanjiDelay", "mixKanjiDelay"],
+  japaneseKanjiMarker: ["japaneseKanjiMarker", "mixKanjiMarker"],
+  japaneseIgnoreCapsLock: ["japaneseIgnoreCapsLock", "mixIgnoreCapsLock"],
+  japaneseNumpadDirect: ["japaneseNumpadDirect", "mixNumpadDirect"],
+  japaneseAiDevice: ["aiDevice"],
+  japaneseAiGpu: ["aiGpu"],
+  japaneseSentenceModel: [],
+};
 
-export function makeSettingsCode(settings) {
+export function makeSettingsCode(settings, defaults) {
   const changed = {};
-  for (const [key, initial] of Object.entries(initialSettings)) {
+  for (const [key, initial] of Object.entries(defaults)) {
     if (settingsCodeLeftOut.has(key) || !(key in settings)) continue;
     const value = settings[key];
     if (typeof value !== typeof initial || Array.isArray(value) || value === initial) continue;
@@ -587,19 +528,22 @@ export function makeSettingsCode(settings) {
 
 // The settings a code holds that this version knows, with values of the
 // right kind; null when it is no settings code.
-export function readSettingsCode(code) {
+export function readSettingsCode(code, defaults) {
   const text = String(code || "").trim();
-  if (!text.startsWith(settingsCodePrefix)) return null;
+  const v1 = text.startsWith(settingsCodeV1Prefix);
+  if (!v1 && !text.startsWith(settingsCodePrefix)) return null;
   try {
     const body = text.slice(settingsCodePrefix.length).replace(/-/g, "+").replace(/_/g, "/");
     const binary = atob(body + "=".repeat((4 - (body.length % 4)) % 4));
     const parsed = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0))));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const known = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (settingsCodeLeftOut.has(key) || !(key in initialSettings)) continue;
-      if (typeof value !== typeof initialSettings[key] || Array.isArray(value)) continue;
-      known[key] = value;
+    for (const [name, value] of Object.entries(parsed)) {
+      for (const key of (v1 && settingsCodeV1Names[name]) || [name]) {
+        if (settingsCodeLeftOut.has(key) || !(key in defaults)) continue;
+        if (typeof value !== typeof defaults[key] || Array.isArray(value)) continue;
+        known[key] = value;
+      }
     }
     return known;
   } catch {
@@ -616,12 +560,12 @@ function CodeBox({ onChange }) {
   );
 }
 
-function SettingsCodeRow({ settings, setSetting, setConfirm, showNotice }) {
+function SettingsCodeRow({ settings, defaults, setSetting, setConfirm, showNotice }) {
   const c = useText().settingsCode;
   const pasted = useRef("");
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(makeSettingsCode(settings));
+      await navigator.clipboard.writeText(makeSettingsCode(settings, defaults));
       showNotice(c.copied);
     } catch {
       showNotice(c.notCopied, "negative");
@@ -633,7 +577,7 @@ function SettingsCodeRow({ settings, setSetting, setConfirm, showNotice }) {
       title: c.readTitle, message: c.readMessage, confirmLabel: c.read,
       body: <CodeBox onChange={(value) => { pasted.current = value; }} />,
       action: async () => {
-        const known = readSettingsCode(pasted.current);
+        const known = readSettingsCode(pasted.current, defaults);
         if (!known) {
           showNotice(c.notCode, "negative");
           return;
@@ -815,6 +759,9 @@ function DictionaryPage({ settings, setSetting, runAction, setConfirm, japanese,
         </Row>
       </Card>
       <Details id="dictionary" title={t.details}>
+        <Card label={t.dictionary.liveWords.title}>
+          <LiveWordsRow settings={settings} setSetting={setSetting} runAction={runAction} />
+        </Card>
         <Card label={t.dictionary.encryption.title}>
           <EncryptionRow encryption={encryption} runAction={runAction} setConfirm={setConfirm} />
         </Card>
@@ -945,6 +892,7 @@ function AboutPage({ settings, setSetting, runAction, version, runtime, packs, j
             <Button onClick={() => openNotice("material-symbols-LICENSE.txt", "Material Symbols — Apache License 2.0", true)}>Material Symbols</Button>
             <Button onClick={() => openNotice("OFL.txt", "M PLUS 1 — SIL Open Font License 1.1", true)}>M PLUS 1</Button>
             <Button onClick={() => openNotice("webview2-LICENSE.txt", "Microsoft WebView2", true)}>WebView2</Button>
+            <Button onClick={() => openNotice("mozc-keymap-LICENSE.txt", "Mozc keymaps — BSD 3-Clause License", true)}>Mozc</Button>
             <Button onClick={() => runAction("notices.open", {})}>{a.dataNotices}</Button>
           </div>
         )}

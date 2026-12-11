@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-#include "Core/Utf8.h"
+#include "Foundation/Utf8.h"
 
 #if defined(_WIN32)
 #include <windows.h>

@@ -17,6 +17,7 @@ const files = {
   "windows-ml-LICENSE.txt": "third_party/windows-ml/LICENSE.txt",
   "sqlite3mc-LICENSE.txt": "third_party/sqlite3mc/LICENSE",
   "monocypher-LICENCE.md": "third_party/monocypher/LICENCE.md",
+  "mozc-keymap-LICENSE.txt": "third_party/mozc-keymap/LICENSE",
 };
 mkdirSync(target, { recursive: true });
 for (const [name, source] of Object.entries(files)) copyFileSync(join(root, source), join(target, name));

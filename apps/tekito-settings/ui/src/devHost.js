@@ -1,5 +1,36 @@
 import licenseText from "../../../../installer/TEKITO_LICENSE.md?raw";
 
+// Some of TEKITO's own keys, and the host's key requests (SettingsKeys.cpp)
+// on them, for the page outside TEKITO.
+const devPresetKeys = [
+  ["Any", "HankakuZenkaku", "NextMode", "japanese,mix,auto"], ["Any", "Henkan", "ToJapanese", ""], ["Any", "Muhenkan", "ToEnglish", ""],
+  ["Any", "Hiragana", "InputHiragana", ""], ["Any", "Shift+Hiragana", "InputKatakana", ""],
+  ["Composing", "Enter", "Commit", ""], ["Composing", "Esc", "Cancel", ""], ["Composing", "F6", "ToHiragana", ""],
+  ["Composing", "F7", "ToKatakana", ""], ["Composing", "Ctrl+[", "Cancel", ""], ["Composition", "Space", "Convert", ""],
+  ["Composition", "Left", "CaretLeft", ""], ["Conversion", "Left", "FocusLeft", ""], ["Conversion", "Shift+Left", "Shrink", ""],
+  ["Conversion", "Space", "NextCandidate", ""], ["CandidateList", "PageDown", "NextPage", ""],
+  ["EnglishWord", "Space", "Convert", ""], ["EnglishCandidates", "Shift+Space", "PreviousCandidate", ""],
+].map(([state, key, op, arg]) => ({ state, key, op, arg }));
+const sameRow = (a, b) => a.state === b.state && a.key === b.key;
+function devKeys(keys, type, message) {
+  const preset = (row) => devPresetKeys.find((other) => sameRow(other, row));
+  const mark = (row) => ({ ...row, own: !(preset(row) && preset(row).op === row.op && preset(row).arg === row.arg) });
+  let rows = keys.rows.map(({ own, ...row }) => row);
+  if (type === "keys.reset") rows = devPresetKeys.map((row) => ({ ...row }));
+  if (type === "keys.assign") {
+    rows = rows.filter((row) => !sameRow(row, { state: message.fromState, key: message.fromKey }) && !sameRow(row, message));
+    rows.push({ state: message.state, key: message.key, op: message.op, arg: message.arg || "" });
+  }
+  if (type === "keys.remove") rows = rows.filter((row) => !sameRow(row, message));
+  if (type === "keys.restore") {
+    rows = rows.filter((row) => !sameRow(row, message));
+    if (preset(message)) rows.push({ ...preset(message) });
+  }
+  keys.rows = rows.map(mark);
+  keys.removed = devPresetKeys.filter((row) => !rows.some((other) => sameRow(other, row)));
+}
+
+
 // Development-only stand-in for the native host, so `vite` can render the
 // page in a normal browser. Loaded only when import.meta.env.DEV is true and
 // no WebView2 host is present; production builds drop it entirely.
@@ -21,134 +52,170 @@ const aiInstalled = new URLSearchParams(window.location.search).get("ai") === "1
 // ?update=1: the light model there is an older version.
 const aiUpdate = new URLSearchParams(window.location.search).get("update") === "1";
 
+// The defaults (UserSettings{}), as the host sends them.
+const settingDefaults = {
+  startMode: 0,
+  switchOrder: 1234,
+  japaneseKanjiNames: false,
+  mixCorrection: true,
+  mixRejudgeSettled: true,
+  mixEnglishFirst: false,
+  mixSentenceCandidate: true,
+  correctAtBoundary: true,
+  spacelessEnglish: true,
+  mixSettledMarker: false,
+  mixEnglishUnderline: false,
+  rainbowAccent: false,
+  catSounds: false,
+  desktopCompanion: false,
+  correctionEnabled: true,
+  commonMisspellingsEnabled: true,
+  contextSuggestionsEnabled: true,
+  candidateWindowEnabled: true,
+  learningEnabled: true,
+  socialExpressionRange: 1,
+  socialPersonalization: 1,
+  candidateWindowStyle: 0,
+  candidateRows: 0,
+  mixPunctuation: 0,
+  mixDigitWidth: 0,
+  mixNumberStyle: 1,
+  mixKanjiRange: 0,
+  mixKanjiGrade: 6,
+  mixSymbolWidth: 0,
+  mixLetterWidth: 1,
+  mixSpaceWidth: 0,
+  mixNotationLevel: 3,
+  mixRoughNumbersKanji: true,
+  mixKanjiNames: false,
+  mixKanjiVariants: true,
+  mixSentenceCheck: true,
+  mixSlipAutoApply: true,
+  mixSoundReadings: true,
+  mixTypedForms: true,
+  mixChunkCandidates: true,
+  mixLiveRefine: true,
+  mixEnglishSpacing: false,
+  meaningsEnabled: true,
+  meaningsInUiLanguage: true,
+  switchModes: 7,
+  mixPredictionEnabled: true,
+  mixFirstPageSymbol: true,
+  japaneseEnabled: true,
+  modeIndicatorEnabled: true,
+  modeUnderlineColors: true,
+  modeBadgeOnFocus: true,
+  modePerApp: false,
+  dateConversion: true,
+  numberConversion: true,
+  symbolConversion: true,
+  calculatorEnabled: true,
+  toggleKey: 1,
+  keyboardType: 0,
+  mixedTypingEnabled: false,
+  japaneseEnglishSpacing: false,
+  nextWordPrediction: true,
+  doubledWordCheck: true,
+  wordBeforeCheck: true,
+  englishSpelling: 0,
+  altSwitches: false,
+  altLeftMode: 2,
+  altRightMode: 0,
+  japaneseLetterDelay: 0,
+  candidateWindowScale: 100,
+  japaneseKanjiDelay: 0,
+  japaneseKanjiMarker: true,
+  capitalizedCorrection: false,
+  bracketPairs: false,
+  doubleSpacePeriod: false,
+  smartPunctuation: false,
+  japaneseSpaceWidth: 0,
+  japanesePunctuation: 0,
+  japaneseDigitWidth: 0,
+  japaneseNumberStyle: 1,
+  japaneseRoughNumbersKanji: true,
+  japaneseKanjiRange: 0,
+  japaneseKanjiGrade: 6,
+  japaneseSymbolWidth: 0,
+  japaneseLetterWidth: 1,
+  advancedSettings: false,
+  keepRecentConversions: true,
+  japanesePredictionEnabled: true,
+  japaneseLiveConversion: false,
+  japaneseSentenceCheck: true,
+  aiDevice: 0,
+  aiGpu: 0,
+  japaneseSlipAutoApply: true,
+  japaneseSoundReadings: true,
+  japaneseFirstPageSymbol: true,
+  japaneseTypedForms: true,
+  japaneseChunkCandidates: true,
+  japaneseKanjiVariants: true,
+  japaneseLiveRefine: true,
+  japaneseKanaInput: false,
+  japaneseKanaInputKey: true,
+  mixSingleVowelKana: true,
+  mixLiveConversion: false,
+  noLearningInPrivate: true,
+  secretMode: false,
+  japaneseIgnoreCapsLock: true,
+  japaneseNumpadDirect: true,
+  japaneseCasedWords: true,
+  uiLanguage: 0,
+  aiModel: 0,
+  completionEnabled: true,
+  japanesePhoneticSuggestionsEnabled: true,
+  japaneseEscStepsBack: false,
+  mixEscStepsBack: false,
+  japaneseShowTypedKeys: false,
+  mixShowTypedKeys: false,
+  japaneseConvertFromEnd: false,
+  mixConvertFromEnd: false,
+  japaneseShiftEnterToFocus: false,
+  mixShiftEnterToFocus: false,
+  mixLetterDelay: 0,
+  mixKanjiDelay: 0,
+  mixKanjiMarker: true,
+  mixIgnoreCapsLock: true,
+  mixNumpadDirect: true,
+  japaneseNotationLevel: 3,
+  japaneseSpacelessEnglish: true,
+  mixSpacelessEnglish: true,
+  japaneseBracketPairs: false,
+  mixBracketPairs: false,
+  mixEnglishSpelling: 0,
+  mixDoubledWordCheck: true,
+  mixAi: true,
+  excludedApps: [],
+  keyChanges: "",
+  liveWords: true,
+};
+
 function initialState() {
   return {
     postalCodes: { installed: false },
     encryption: { wanted: false, encrypted: false },
+    // As LookPresets.cpp has them.
+    lookPresets: [
+      { modeUnderlineColors: true, modeIndicatorEnabled: true, mixSettledMarker: false, mixEnglishUnderline: false, candidateWindowScale: 100 },
+      { modeUnderlineColors: false, modeIndicatorEnabled: false, mixSettledMarker: false, mixEnglishUnderline: false, candidateWindowScale: 100 },
+      { modeUnderlineColors: true, modeIndicatorEnabled: true, mixSettledMarker: true, mixEnglishUnderline: true, candidateWindowScale: 120 },
+    ],
     aiModels: { light: { installed: aiInstalled, bytes: 358021668, update: aiInstalled && aiUpdate, updateBytes: 358021668 }, strong: { installed: false, bytes: 1587553900 },
       runtime: { installed: aiInstalled, bytes: 6000000, windowsMl: false, windowsMlBytes: 20000000, windowsMlDownloading: false },
       downloading: 0, error: "",
       gpus: [{ id: 268566271, name: "AMD Radeon RX 7600" }, { id: -2142881189, name: "Intel(R) Arc(TM) Graphics" }],
       npu: true, npuPreparing: false, npuError: "" },
+    defaults: settingDefaults,
     settings: {
-      startMode: 0,
-      switchOrder: 1234,
-      japaneseKanjiNames: false,
-      mixCorrection: true,
-      spacelessEnglish: true,
-      spacelessEnglishAlways: false,
-      mixSettledMarker: false,
-      mixEnglishUnderline: false,
-      rainbowAccent: false,
-      catSounds: false,
-      desktopCompanion: false,
-      correctionEnabled: true,
-      commonMisspellingsEnabled: true,
-      contextSuggestionsEnabled: true,
+      ...settingDefaults,
+      aiModel: aiInstalled ? 1 : 0,
       completionEnabled: false,
-      candidateWindowEnabled: true,
-      learningEnabled: true,
       japanesePhoneticSuggestionsEnabled: false,
-      socialExpressionRange: 1,
-      socialPersonalization: 1,
-      candidateWindowStyle: 0,
-      candidateRows: 0,
-      mixPunctuation: 0,
-      mixDigitWidth: 0,
-      mixNumberStyle: 1,
-      mixKanjiRange: 0,
-      mixKanjiGrade: 6,
-      mixSymbolWidth: 0,
-      mixLetterWidth: 1,
-      mixSpaceWidth: 0,
-      mixNotationLevel: 3,
-      mixRoughNumbersKanji: true,
-      mixKanjiNames: false,
-      mixKanjiVariants: true,
-      mixSentenceCheck: true,
-      mixSlipAutoApply: true,
-      mixTypedForms: true,
-      mixChunkCandidates: true,
-      mixLiveRefine: true,
-      mixEnglishSpacing: false,
-      meaningsEnabled: true,
-      meaningsInUiLanguage: true,
-      japaneseSwitchOrder: 0,
-      switchModes: 7,
-      mixPredictionEnabled: true,
-      mixFirstPageSymbol: true,
-      japaneseEnabled: true,
-      modeIndicatorEnabled: true,
-      modeUnderlineColors: true,
-      modeBadgeOnFocus: true,
-      modePerApp: false,
-      dateConversion: true,
-      numberConversion: true,
-      symbolConversion: true,
-      calculatorEnabled: true,
-      toggleKey: 1,
-      keyboardType: 0,
-      periodOnEnter: false,
-      mixedTypingEnabled: false,
-      japaneseEnglishSpacing: false,
-      nextWordPrediction: true,
-      doubledWordCheck: true,
-      englishSpelling: 0,
-      recheckPreviousWord: true,
-      enterCommitsAsShown: false,
-      escStepsBack: false,
-      showTypedKeys: false,
-      altSwitches: false,
-      altLeftMode: 2,
-      altRightMode: 0,
-      convertFromEnd: false,
-      japaneseLetterDelay: 0,
-      candidateWindowScale: 100,
-      japaneseKanjiDelay: 0,
-      japaneseKanjiMarker: true,
-      shiftEnterCommitsToFocus: false,
-      commitAtPunctuation: false,
-      capitalizedCorrection: false,
-      bracketPairs: false,
-      doubleSpacePeriod: false,
-      smartPunctuation: false,
-      japaneseSpaceWidth: 0,
-      japanesePunctuation: 0,
-      japaneseDigitWidth: 0,
-      japaneseNumberStyle: 1,
-      japaneseRoughNumbersKanji: true,
-      japaneseKanjiRange: 0,
-      japaneseKanjiGrade: 6,
-      japaneseSymbolWidth: 0,
-      japaneseLetterWidth: 1,
-      advancedSettings: false,
-      keepRecentConversions: true,
-      japanesePredictionEnabled: true,
-      japaneseLiveConversion: false,
-      japaneseSentenceCheck: true,
-      japaneseSentenceModel: aiInstalled ? 1 : 0,
-      japaneseAiDevice: 0,
-      japaneseAiGpu: 0,
-      japaneseSlipAutoApply: true,
-      japaneseFirstPageSymbol: true,
-      japaneseTypedForms: true,
-      japaneseChunkCandidates: true,
-      japaneseKanjiVariants: true,
-      japaneseLiveRefine: true,
-      japaneseKanaInput: false,
-      japaneseKanaInputKey: true,
-      mixSingleVowelKana: true,
-      mixLiveConversion: false,
-      noLearningInPrivate: true,
-      secretMode: false,
-      japaneseIgnoreCapsLock: true,
-      japaneseNumpadDirect: true,
-      japaneseCasedWords: true,
-      uiLanguage: 0,
       excludedApps: ["Code.exe"],
       builtInExcludedApps: ["WindowsTerminal.exe", "OpenConsole.exe", "conhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe"],
     },
-    version: "1.1.2",
+    version: "1.2.0",
     mode: japaneseInstalled ? "japanese" : "auto",
     runtime: { tsf: "Loaded", dataPacks: "12 / 13", japaneseData: japaneseInstalled ? "6 / 6" : "0 / 6", japanese: japaneseInstalled,
       // "?keyboard=us": Windows reports a US keyboard.
@@ -161,7 +228,9 @@ function initialState() {
       { kind: "en", key: "teh", value: "the", how: "chosen", count: 5 },
       { kind: "en", key: "github", value: "GitHub", how: "undone", count: 1 },
       { kind: "word", key: "tekito", value: "", how: "kept", count: 2 },
+      { kind: "mix", key: "sake", value: "", how: "english", count: 2 },
     ],
+    keys: { rows: devPresetKeys.map((row) => ({ ...row, own: false })), removed: [] },
     romaji: [
       { input: "la", output: "ら", pending: "", standard: "ぁ" },
       { input: "nn", output: "", pending: "", standard: "ん" },
@@ -240,6 +309,8 @@ export function installMockHost() {
         const data = JSON.stringify({ requestId, ok: true, error: "", state, items: state.learned });
         window.setTimeout(() => listeners.forEach((listener) => listener({ data })), 60);
         return;
+      } else if (type.startsWith("keys.")) {
+        devKeys(state.keys, type, message);
       } else if (type === "romaji.save") {
         const standard = { la: "ぁ", nn: "ん", ka: "か" }[message.input] || "";
         state.romaji = [...state.romaji.filter((row) => row.input !== message.input),
@@ -250,6 +321,8 @@ export function installMockHost() {
         state.romaji = [];
       } else if (type === "japaneseWords.delete") {
         state.japaneseWords = state.japaneseWords.filter((w) => !(w.reading === message.reading && w.surface === message.surface));
+      } else if (type === "settings.lookPreset") {
+        Object.assign(state.settings, state.lookPresets[message.value] || {});
       } else if (type === "settings.set") {
         state.settings[message.key] = message.value;
         if (message.key === "learningEnabled") state.learning.enabled = message.value;
@@ -282,7 +355,7 @@ export function installMockHost() {
           const key = message.model === 1 ? "light" : "strong";
           state.aiModels = { ...state.aiModels, [key]: { ...state.aiModels[key], installed: true, update: false },
             runtime: { ...state.aiModels.runtime, installed: true }, downloading: 0 };
-          state.settings.japaneseSentenceModel = message.model;
+          state.settings.aiModel = message.model;
           const data = JSON.stringify({ type: "state.changed", state });
           listeners.forEach((listener) => listener({ data }));
         }, 2500);
@@ -297,7 +370,7 @@ export function installMockHost() {
         state.aiModels = { ...state.aiModels, runtime: { ...state.aiModels.runtime, windowsMlDownloading: true } };
         window.setTimeout(() => {
           state.aiModels = { ...state.aiModels, runtime: { ...state.aiModels.runtime, windowsMl: true, windowsMlDownloading: false } };
-          state.settings.japaneseAiDevice = message.device;
+          state.settings.aiDevice = message.device;
           const data = JSON.stringify({ type: "state.changed", state });
           listeners.forEach((listener) => listener({ data }));
         }, 2500);
@@ -314,7 +387,7 @@ export function installMockHost() {
         if (!state.aiModels.light.installed && !state.aiModels.strong.installed) {
           state.aiModels = { ...state.aiModels, runtime: { ...state.aiModels.runtime, installed: false } };
         }
-        if (state.settings.japaneseSentenceModel === message.model) state.settings.japaneseSentenceModel = 0;
+        if (state.settings.aiModel === message.model) state.settings.aiModel = 0;
       }
       if (type === "postalCodes.download") {
         window.setTimeout(() => {

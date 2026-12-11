@@ -9,9 +9,10 @@
   "file": "dictionary.bin",
   "entry_count": 2,
   "sha256": {
-    "file": "4D065C3C31656A4119D9F045D749D8DFAB6E765E825BEE424BEE39C976DA0304"
+    "file": "28D46B0B02993D05EAD5E84AFEA6B1A91DA9AD9565EBEC27B159101BEA605980"
   },
   "license": "CC-BY-SA-4.0",
+  "ai_training": false,
   "source": "https://dumps.wikimedia.org/jawiki/ (pages-articles, langlinks), https://kaikki.org/ (English and Japanese Wiktionary), KANJIDIC2",
   "notice_file": "NOTICE"
 }

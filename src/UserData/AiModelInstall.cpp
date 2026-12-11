@@ -1,6 +1,6 @@
 #include "UserData/AiModelInstall.h"
 
-#include "Core/Japanese/AiJudge.h"
+#include "Ai/AiJudge.h"
 #include "UserData/DataPackValidation.h"
 
 #ifndef NOMINMAX

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(TEKITO VERSION 1.1.2 LANGUAGES C CXX)
+project(TEKITO VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,164 +18,29 @@ option(TEKITO_BUILD_BENCHMARKS "Build the engine latency benchmark" OFF)
 option(TEKITO_BUILD_EVAL "Build the offline accuracy evaluation" OFF)
 option(TEKITO_BUILD_AI "Build TekitoAI.exe, which runs the optional AI models (ONNX Runtime, Windows ML)" ON)
 
+include(cmake/TekitoModule.cmake)
+
+if(WIN32)
+    set(TEKITO_WARNINGS /W4 /permissive- /EHsc /utf-8)
+    set(TEKITO_WINDOWS_DEFINES UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    # The candidate window renders with Windows.UI.Composition (C++/WinRT
+    # from the Windows SDK) on Direct3D 11 / Direct2D surfaces.
+    set(TEKITO_CANDIDATE_WINDOW_LIBS d2d1 dwrite dwmapi d3d11 runtimeobject CoreMessaging)
+else()
+    # NFKC comes from ICU here (libicu-dev); Windows has it built in.
+    find_package(ICU REQUIRED COMPONENTS uc)
+    set(TEKITO_WARNINGS -Wall -Wextra)
+endif()
+
+# The engine, and on Windows the user data, dictionary and input method:
+# each directory under src is a module with its own CMakeLists.txt.
+add_subdirectory(src)
+
 # Without Windows only the engine, its tests and the evaluations build.
 if(NOT WIN32)
     include(cmake/NonWindows.cmake)
     return()
 endif()
-
-set(TEKITO_WARNINGS /W4 /permissive- /EHsc /utf-8)
-set(TEKITO_WINDOWS_DEFINES UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-
-# ---------------------------------------------------------------------------
-# Engine and user data (no Windows UI)
-
-add_library(tekito_core STATIC
-    src/Core/AutoApplyPolicy.cpp
-    src/Core/Japanese/AiJudge.cpp
-    src/Core/BuiltinLexicon.cpp
-    src/Core/CandidateEngine.cpp
-    src/Core/EnglishSpelling.cpp
-    src/Core/CandidateGenerator.cpp
-    src/Core/CandidateRanker.cpp
-    src/Core/ConversionEngine.cpp
-    src/Core/ExternalLexiconProvider.cpp
-    src/Core/ExternalRankingProviders.cpp
-    src/Core/ExternalSlangProvider.cpp
-    src/Core/InputStateMachine.cpp
-    src/Core/Japanese/JapaneseComposer.cpp
-    src/Core/Japanese/ComposerTyping.cpp
-    src/Core/Japanese/ComposerLive.cpp
-    src/Core/Japanese/ComposerPredictions.cpp
-    src/Core/Japanese/ComposerConversion.cpp
-    src/Core/Japanese/ComposerCandidates.cpp
-    src/Core/Japanese/ComposerSlips.cpp
-    src/Core/Japanese/ComposerSentenceCheck.cpp
-    src/Core/Japanese/ComposerMix.cpp
-    src/Core/Japanese/JapaneseConverter.cpp
-    src/Core/Japanese/JapaneseData.cpp
-    src/Core/Japanese/JapaneseDictionary.cpp
-    src/Core/Japanese/JapaneseKeys.cpp
-    src/Core/Japanese/JapaneseLearning.cpp
-    src/Core/Japanese/JapaneseUserDictionary.cpp
-    src/Core/Japanese/KanaText.cpp
-    src/Core/Japanese/ChunkJudge.cpp
-    src/Core/Japanese/KanaSlips.cpp
-    src/Core/Japanese/KeyConverter.cpp
-    src/Core/Japanese/LanguageModel.cpp
-    src/Core/Japanese/Collocations.cpp
-    src/Core/Japanese/Compounds.cpp
-    src/Core/Japanese/EnglishTies.cpp
-    src/Core/Japanese/Homophones.cpp
-    src/Core/Japanese/EdgeScorer.cpp
-    src/Core/Japanese/LetterOdds.cpp
-    src/Core/Japanese/Loanwords.cpp
-    src/Core/Japanese/MappedFile.cpp
-    src/Core/Japanese/Notation.cpp
-    src/Core/Japanese/NeuralMath.cpp
-    src/Core/Japanese/PostalCodes.cpp
-    src/Core/Japanese/Meanings.cpp
-    src/Core/Japanese/KanjiSets.cpp
-    src/Core/Japanese/RomajiTable.cpp
-    src/Core/Japanese/SentenceReranker.cpp
-    src/Core/Japanese/SortedTsv.cpp
-    src/Core/Japanese/TopicVectors.cpp
-    src/Core/Japanese/WrittenForms.cpp
-    src/Core/Japanese/UnusualReadings.cpp
-    src/Core/LexiconProvider.cpp
-    src/Core/MisspellingProvider.cpp
-    src/Core/PolicyEngine.cpp
-    src/Core/RunTogether.cpp
-    src/Core/SpaceBoundaryPolicy.cpp
-    src/Core/SpecialConversions.cpp
-    src/Core/SpellingVariants.cpp
-    src/Core/SymSpellIndex.cpp
-    src/Core/TypoModel.cpp
-    src/Core/UserDictionary.cpp
-    src/Core/UserLearning.cpp
-    src/Core/UserLexiconProvider.cpp
-)
-target_include_directories(tekito_core PUBLIC src)
-target_compile_options(tekito_core PRIVATE ${TEKITO_WARNINGS})
-target_link_libraries(tekito_core PUBLIC advapi32)
-
-# SQLite with page encryption (SQLite3 Multiple Ciphers, the same SQLite).
-set(TEKITO_SQLITE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite3mc")
-add_library(tekito_sqlite STATIC "${TEKITO_SQLITE_DIR}/sqlite3mc_amalgamation.c")
-target_include_directories(tekito_sqlite PUBLIC "${TEKITO_SQLITE_DIR}")
-target_compile_definitions(tekito_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION)
-target_compile_options(tekito_sqlite PRIVATE /W0)
-
-add_library(tekito_userdata STATIC
-    src/UserData/AiModelInstall.cpp
-    src/UserData/DataPackValidation.cpp
-    src/UserData/ImeDictionaryImport.cpp
-    src/UserData/PostalCodeImport.cpp
-    src/UserData/RuntimeModeState.cpp
-    src/UserData/SqliteUserDictionaryRepository.cpp
-    src/UserData/UserDataEncryption.cpp
-    src/UserData/UserDictionaryFile.cpp
-    third_party/monocypher/monocypher.c
-)
-# Monocypher (CC0 / BSD-2-Clause): Argon2id and XChaCha20-Poly1305 for the
-# recovery code of the user's encrypted database.
-target_include_directories(tekito_userdata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/monocypher")
-target_link_libraries(tekito_userdata PUBLIC tekito_core tekito_sqlite bcrypt crypt32)
-
-add_library(tekito_dictionary STATIC
-    src/Dictionary/DictionaryService.cpp
-    src/Dictionary/ExternalDictionaryProvider.cpp
-)
-target_link_libraries(tekito_dictionary PUBLIC tekito_core)
-
-# ---------------------------------------------------------------------------
-# The input method
-
-set(TEKITO_TSF_OUTPUT_NAME "Tekito.Tsf" CACHE STRING "File name of the input method DLL")
-
-# The candidate window renders with Windows.UI.Composition (C++/WinRT from
-# the Windows SDK) on Direct3D 11 / Direct2D surfaces.
-set(TEKITO_CANDIDATE_WINDOW_LIBS d2d1 dwrite dwmapi d3d11 runtimeobject CoreMessaging)
-
-add_library(Tekito.Tsf SHARED
-    src/Tsf/CandidateListElement.cpp
-    src/Tsf/CatSounds.cpp
-    src/Tsf/CandidateWindow.cpp
-    src/Tsf/ClassFactory.cpp
-    src/Tsf/DisplayAttributes.cpp
-    src/Tsf/DllMain.cpp
-    src/Tsf/EditSession.cpp
-    src/Tsf/JapaneseKeyPress.cpp
-    src/Tsf/TextServiceJapanese.cpp
-    src/Tsf/ModeLangBarItem.cpp
-    src/Tsf/ModeMenu.cpp
-    src/Tsf/Registration.cpp
-    src/Tsf/TekitoGuids.cpp
-    src/Tsf/TextService.cpp
-    src/Tsf/TextServiceKeys.cpp
-    src/Tsf/TextServiceEnglish.cpp
-    src/Tsf/TextServiceComposition.cpp
-    src/Tsf/TextServiceCandidates.cpp
-    src/Tsf/Tekito.Tsf.def
-    assets/tekito_tsf.rc
-)
-target_include_directories(Tekito.Tsf PRIVATE src ${CMAKE_SOURCE_DIR})
-target_compile_definitions(Tekito.Tsf PRIVATE ${TEKITO_WINDOWS_DEFINES})
-# A DLL named like Tekito.Tsf.Trace writes its diagnostic log without the
-# TEKITO_TSF_TRACE environment variable, which hosts rarely pass through.
-if(TEKITO_TSF_OUTPUT_NAME MATCHES "(^|\\.)Trace[0-9]*$")
-    target_compile_definitions(Tekito.Tsf PRIVATE TEKITO_TSF_TRACE_DEFAULT=1)
-endif()
-target_compile_options(Tekito.Tsf PRIVATE ${TEKITO_WARNINGS})
-target_link_libraries(Tekito.Tsf PRIVATE
-    tekito_core tekito_userdata
-    ole32 oleaut32 advapi32 user32 gdi32 uuid winmm
-    ${TEKITO_CANDIDATE_WINDOW_LIBS} delayimp
-)
-set_target_properties(Tekito.Tsf PROPERTIES OUTPUT_NAME "${TEKITO_TSF_OUTPUT_NAME}")
-# Load the rendering stack only once a candidate list is first shown, and the
-# sound library only once Cat plays.
-target_link_options(Tekito.Tsf PRIVATE /DELAYLOAD:d3d11.dll /DELAYLOAD:CoreMessaging.dll /DELAYLOAD:winmm.dll)
 
 # ---------------------------------------------------------------------------
 # TEKITO.exe: the Settings window
@@ -187,6 +52,7 @@ add_executable(TEKITO WIN32
     apps/tekito-settings/SettingsState.cpp
     apps/tekito-settings/SettingsRequests.cpp
     apps/tekito-settings/SettingsWords.cpp
+    apps/tekito-settings/SettingsKeys.cpp
     apps/tekito-settings/SettingsDownloads.cpp
     apps/tekito-settings/SettingsFiles.cpp
     apps/tekito-settings/Companion.cpp
@@ -233,7 +99,7 @@ if(TEKITO_BUILD_AI)
     add_executable(TekitoAI apps/tekito-ai/main.cpp apps/tekito-ai/ByteBpe.cpp)
     target_compile_definitions(TekitoAI PRIVATE ${TEKITO_WINDOWS_DEFINES})
     target_compile_options(TekitoAI PRIVATE ${TEKITO_WARNINGS})
-    target_link_libraries(TekitoAI PRIVATE tekito_core WindowsML::Api WindowsML::OnnxRuntime icu dxgi delayimp)
+    target_link_libraries(TekitoAI PRIVATE tekito_ai_judge WindowsML::Api WindowsML::OnnxRuntime icu dxgi delayimp)
     # The processor's runtime pack has no Windows ML: its DLL is loaded only
     # when it is there, and DirectML is looked up in ONNX Runtime.
     target_link_options(TekitoAI PRIVATE /DELAYLOAD:Microsoft.Windows.AI.MachineLearning.dll)
@@ -294,7 +160,7 @@ if(TEKITO_BUILD_TESTS)
 
     add_executable(tekito_japanese_tests tests/JapaneseTests.cpp)
     target_compile_options(tekito_japanese_tests PRIVATE ${TEKITO_WARNINGS})
-    target_link_libraries(tekito_japanese_tests PRIVATE tekito_core)
+    target_link_libraries(tekito_japanese_tests PRIVATE tekito_engine)
     # A small dictionary built from Mozc for the conversion tests.
     target_compile_definitions(tekito_japanese_tests PRIVATE
         TEKITO_TEST_DATA_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}/tests/data/ja")
@@ -340,7 +206,7 @@ if(TEKITO_BUILD_TESTS)
         ${TEKITO_WINDOWS_DEFINES} TEKITO_CANDIDATE_WINDOW_PREVIEW)
     target_compile_options(tekito_typing_demo PRIVATE ${TEKITO_WARNINGS})
     target_link_libraries(tekito_typing_demo PRIVATE
-        tekito_core tekito_userdata ole32 oleaut32 advapi32 user32 gdi32 ${TEKITO_CANDIDATE_WINDOW_LIBS})
+        tekito_engine tekito_userdata ole32 oleaut32 advapi32 user32 gdi32 ${TEKITO_CANDIDATE_WINDOW_LIBS})
 
     # A window that draws the input method's candidate list itself, as
     # full-screen games do, and logs what the list UI element holds.
@@ -361,7 +227,7 @@ if(TEKITO_BUILD_TESTS)
         ${TEKITO_WINDOWS_DEFINES} TEKITO_CANDIDATE_WINDOW_PREVIEW)
     target_compile_options(tekito_testbed PRIVATE ${TEKITO_WARNINGS})
     target_link_libraries(tekito_testbed PRIVATE
-        tekito_userdata tekito_core imm32 ole32 oleaut32 advapi32 user32 gdi32 shell32 ${TEKITO_CANDIDATE_WINDOW_LIBS})
+        tekito_userdata tekito_engine imm32 ole32 oleaut32 advapi32 user32 gdi32 shell32 ${TEKITO_CANDIDATE_WINDOW_LIBS})
 
     # Renders one setup screen without elevation and saves a screenshot.
     add_executable(tekito_setup_preview WIN32 installer/TekitoSetup.cpp installer/TekitoSetup.rc)
@@ -378,26 +244,26 @@ endif()
 if(TEKITO_BUILD_BENCHMARKS)
     add_executable(tekito_core_benchmark benchmarks/en/CoreBenchmark.cpp)
     target_compile_definitions(tekito_core_benchmark PRIVATE NOMINMAX)
-    target_link_libraries(tekito_core_benchmark PRIVATE tekito_core psapi)
+    target_link_libraries(tekito_core_benchmark PRIVATE tekito_engine psapi)
 
     add_executable(tekito_ja_benchmark benchmarks/ja/JapaneseBenchmark.cpp)
     target_compile_definitions(tekito_ja_benchmark PRIVATE NOMINMAX UNICODE _UNICODE)
     target_compile_options(tekito_ja_benchmark PRIVATE ${TEKITO_WARNINGS})
-    target_link_libraries(tekito_ja_benchmark PRIVATE tekito_core psapi)
+    target_link_libraries(tekito_ja_benchmark PRIVATE tekito_engine psapi)
 endif()
 
 if(TEKITO_BUILD_EVAL)
     add_executable(tekito_core_eval eval/en/EvalHarness.cpp eval/en/EnglishTypingStudy.cpp)
     target_compile_definitions(tekito_core_eval PRIVATE NOMINMAX)
-    target_link_libraries(tekito_core_eval PRIVATE tekito_core)
+    target_link_libraries(tekito_core_eval PRIVATE tekito_engine)
 
     add_executable(tekito_ja_eval eval/ja/JapaneseEval.cpp eval/ja/JapaneseTypingStudy.cpp)
     target_compile_definitions(tekito_ja_eval PRIVATE NOMINMAX)
     target_compile_options(tekito_ja_eval PRIVATE ${TEKITO_WARNINGS})
-    target_link_libraries(tekito_ja_eval PRIVATE tekito_core)
+    target_link_libraries(tekito_ja_eval PRIVATE tekito_settings)
 
     add_executable(tekito_ja_probe eval/ja/JapaneseProbe.cpp)
     target_compile_definitions(tekito_ja_probe PRIVATE NOMINMAX)
     target_compile_options(tekito_ja_probe PRIVATE ${TEKITO_WARNINGS})
-    target_link_libraries(tekito_ja_probe PRIVATE tekito_core tekito_userdata)
+    target_link_libraries(tekito_ja_probe PRIVATE tekito_settings)
 endif()

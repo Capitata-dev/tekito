@@ -3,95 +3,7 @@
 import React, { useState } from "react";
 import { useText } from "./i18n.js";
 import { Checkbox } from "@fluentui/react-components";
-import { Busy, Button, Check, Dialog, IconButton, Keycaps, ModeIcon, Radios, Row, Segmented, SpinButton, Symbol, Tabs, TextBox, Toggle } from "./ui.jsx";
-
-// The modes a setting applies to, as their icons after its name.
-export function ModeBadges({ ids }) {
-  const t = useText();
-  if (!ids.length) return null;
-  return (
-    <span className="mode-badges" role="img" aria-label={ids.map((id) => t.modeNames[id]).join("・")}>
-      {ids.map((id) => <ModeIcon key={id} id={id} size={14} />)}
-    </span>
-  );
-}
-
-// Two modes' switches for the same thing, linked (one switch sets both)
-// until the chain is opened; values that differ show them apart.
-const unlinkedKey = (id) => `tekito.unlinked.${id}`;
-const readUnlinked = (id) => {
-  try {
-    return window.localStorage.getItem(unlinkedKey(id)) === "1";
-  } catch {
-    return false;
-  }
-};
-const writeUnlinked = (id, value) => {
-  try {
-    window.localStorage.setItem(unlinkedKey(id), value ? "1" : "0");
-  } catch {
-    // Kept apart only while the page is open.
-  }
-};
-
-export function LinkedToggle({ id, icon, title, description, keys, settings, setSetting, on, multi, sub }) {
-  const t = useText();
-  const l = t.linked;
-  const modes = Object.keys(keys).filter((mode) => on[mode]);
-  const [unlinked, setUnlinked] = useState(() => readUnlinked(id));
-  const heading = <>{title}{multi && <ModeBadges ids={modes} />}</>;
-  if (modes.length < 2) {
-    const key = keys[modes[0]];
-    return (
-      <Row icon={icon} title={heading} description={description} sub={sub}>
-        <Toggle label={title} checked={settings[key]} onChange={(value) => setSetting(key, value)} />
-      </Row>
-    );
-  }
-  const [first, second] = modes;
-  const differ = Boolean(settings[keys[first]]) !== Boolean(settings[keys[second]]);
-  const apart = unlinked || differ;
-  const setBoth = async (value) => {
-    await setSetting(keys[first], value);
-    await setSetting(keys[second], value);
-  };
-  const link = async () => {
-    writeUnlinked(id, false);
-    setUnlinked(false);
-    if (differ) await setSetting(keys[second], Boolean(settings[keys[first]]));
-  };
-  const unlink = () => {
-    writeUnlinked(id, true);
-    setUnlinked(true);
-  };
-  // Said in words under the row: set apart for each mode, or the same again.
-  return (
-    <Row icon={icon} title={heading} description={description}
-      sub={(
-        <>
-          {apart && (
-            <div className="per-mode">
-              {modes.map((mode) => (
-                <div key={mode} className="per-mode-row">
-                  <ModeIcon id={mode} size={16} />
-                  <span>{t.modeNames[mode]}</span>
-                  <Toggle label={`${title}（${t.modeNames[mode]}）`} checked={settings[keys[mode]]} onChange={(value) => setSetting(keys[mode], value)} />
-                </div>
-              ))}
-            </div>
-          )}
-          {sub}
-          <div className="linked-action">
-            <Button variant="quiet" size="small" icon={apart ? "link" : "link_off"} onClick={apart ? link : unlink}>
-              {apart ? l.link(t.modeNames[first], t.modeNames[second]) : l.unlink(t.modeNames[first], t.modeNames[second])}
-            </Button>
-          </div>
-        </>
-      )}>
-      {!apart && <Toggle label={title} checked={settings[keys[first]]} onChange={setBoth} />}
-    </Row>
-  );
-}
+import { Busy, Button, Check, Dialog, IconButton, ModeIcon, Radios, Row, Segmented, SpinButton, Symbol, TextBox, Toggle } from "./ui.jsx";
 
 // A row whose choices open below it; `value` names the current ones.
 export function ExpandRow({ icon, title, description, value, children }) {
@@ -110,15 +22,15 @@ export function ExpandRow({ icon, title, description, value, children }) {
 }
 
 // 全角と半角: letters, symbols and the space, in one row.
-export function WidthsRow({ settings, setSetting, badges = null }) {
+export function WidthsRow({ settings, setSetting, prefix }) {
   const t = useText();
   const w = t.widths;
   const half = t.japanese.space.half;
   const full = t.japanese.space.full;
-  const parts = [["japaneseLetterWidth", w.letters], ["japaneseSymbolWidth", w.symbols], ["japaneseSpaceWidth", w.space]];
+  const parts = [[`${prefix}LetterWidth`, w.letters], [`${prefix}SymbolWidth`, w.symbols], [`${prefix}SpaceWidth`, w.space]];
   const isHalf = (key) => settings[key] === 1;
   return (
-    <ExpandRow icon="abc" title={<>{w.title}{badges}</>} description={w.description}
+    <ExpandRow icon="abc" title={w.title} description={w.description}
       value={parts.map(([key, name]) => `${name} ${isHalf(key) ? half : full}`).join("・")}>
       {parts.map(([key, name]) => (
         <div key={key} className="panel-line">
@@ -162,41 +74,15 @@ export const switchKeyCaps = (toggleKey, japaneseKeyboard, t) =>
   : toggleKey === 3 ? ["Ctrl", "Shift", "Space"]
   : null;
 
-// The keys, by mode: [id, name, keycaps].
-export function keyGroups(t, { japaneseKeyboard, settings, japanese }) {
-  const general = [];
-  const switchKey = switchKeyCaps(settings.toggleKey, japaneseKeyboard, t);
-  if (switchKey) general.push(["switch", japanese ? t.modeKeys.switch : t.modeKeys.switchEnglish, switchKey]);
-  if (japanese && japaneseKeyboard) {
-    general.push(["henkan", t.modeKeys.henkan, [t.keyNames.henkan]], ["muhenkan", t.modeKeys.muhenkan, [t.keyNames.muhenkan]],
-      ["hiragana", t.modeKeys.hiragana, [t.keyNames.hiragana]]);
-  }
-  general.push(["taskbar", t.modeKeys.taskbar, [t.modeKeys.taskbarButton]]);
-  const k = t.japanese.keys;
-  const japaneseKeys = [["convert", k.convert, ["Space"]], ["phrases", k.phrases, ["←", "→"]], ["resize", k.resize, ["Shift", "←", "→"]],
-    ["predictions", k.predictions, ["Tab", "↓"]], ["kana", k.kana, ["F6", "F7", "F8"]], ["letters", k.letters, ["F9", "F10"]],
-    ["ctrlForms", k.ctrlForms, ["Ctrl", "U I O P T"]], ["english", k.english, ["Shift", "A-Z"]], ["back", k.back, ["Esc"]],
-    ["undo", k.undo, ["Ctrl", "Backspace"]], ["forget", k.forget, ["Ctrl", "Delete"]]];
-  const a = t.auto.keys;
-  const autoKeys = [["next", a.next, ["Space"]], ["previous", a.previous, ["Shift", "Space"]], ["browse", a.browse, ["Tab", "↑", "↓"]],
-    ["undo", a.undo, ["Backspace"]], ["keep", a.keep, ["Esc"]]];
-  return [
-    ["general", t.pages.general, general],
-    ...(japanese ? [["japanese", t.modeNames.japanese, japaneseKeys]] : []),
-    ["auto", t.modeNames.auto, autoKeys],
-  ];
-}
-
-export function KeyList(props) {
-  const t = useText();
-  return keyGroups(t, props).map(([id, name, rows]) => (
-    <React.Fragment key={id}>
-      <h3 className="key-heading">{name}</h3>
-      <ul className="list key-list">
-        {rows.map(([key, label, caps]) => <li key={key}><span className="text">{label}</span><Keycaps keys={caps} /></li>)}
-      </ul>
-    </React.Fragment>
-  ));
+// ファイルの単語: the user's TSV files as candidates (UserSettings::liveWords).
+export function LiveWordsRow({ settings, setSetting, runAction }) {
+  const w = useText().dictionary.liveWords;
+  return (
+    <Row icon="upload_file" title={w.title} description={w.description}>
+      <Button onClick={() => runAction("liveWords.open", {})}>{w.open}</Button>
+      <Toggle label={w.title} checked={settings.liveWords} onChange={(value) => setSetting("liveWords", value)} />
+    </Row>
+  );
 }
 
 // The modes in UserSettings::switchOrder's digits, and their switchModes bits.
@@ -343,24 +229,26 @@ export function ExcludedApps({ settings, runAction }) {
 
 // The kanji slider's stops and the settings each stands for.
 export const kanjiStops = [1, 2, 3, 4, 5, 6, 7, 8];
-export function kanjiStop(settings) {
-  if (settings.japaneseKanjiRange === 3) return Math.min(Math.max(settings.japaneseKanjiGrade, 1), 6);
-  if (settings.japaneseKanjiRange === 0) return 8;
+// `prefix`: the mode's own keys, japanese or mix.
+export function kanjiStop(settings, prefix) {
+  if (settings[`${prefix}KanjiRange`] === 3) return Math.min(Math.max(settings[`${prefix}KanjiGrade`], 1), 6);
+  if (settings[`${prefix}KanjiRange`] === 0) return 8;
   return 7;
 }
 
 // 数字の変換: the style, and the checks that belong to numbers.
-export function NumbersRow({ settings, setSetting, options, onChange, badges = null }) {
+export function NumbersRow({ settings, setSetting, prefix, options, onChange }) {
   const t = useText();
   const j = t.japanese;
   const [open, setOpen] = useState(false);
-  const style = Math.min(Math.max(settings.japaneseNumberStyle, 1), 5);
+  const rough = `${prefix}RoughNumbersKanji`;
+  const style = Math.min(Math.max(settings[`${prefix}NumberStyle`], 1), 5);
   const current = options[style - 1];
   return (
     <div className="row-block">
       <button type="button" className="row is-link" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="row-icon"><Symbol name="pin" /></span>
-        <span className="row-text"><span className="row-title">{j.numbers.title}{badges}</span><small>{j.numbers.description}</small></span>
+        <span className="row-text"><span className="row-title">{j.numbers.title}</span><small>{j.numbers.description}</small></span>
         <span className="row-value">{current[1]}<small>{current[2]}</small></span>
         <Symbol name={open ? "keyboard_arrow_up" : "keyboard_arrow_down"} size={18} className="row-chevron" />
       </button>
@@ -368,8 +256,8 @@ export function NumbersRow({ settings, setSetting, options, onChange, badges = n
         <div className="row-panel">
           <Radios label={j.numbers.title} value={style} options={options} onChange={onChange} />
           <span className="row-panel-line" />
-          <Check label={j.numbers.rough} example={j.numbers.roughExample} checked={settings.japaneseRoughNumbersKanji}
-            onChange={(value) => setSetting("japaneseRoughNumbersKanji", value)} />
+          <Check label={j.numbers.rough} example={j.numbers.roughExample} checked={settings[rough]}
+            onChange={(value) => setSetting(rough, value)} />
           <Check label={j.numbers.other} example={j.numbers.otherExample} checked={settings.numberConversion}
             onChange={(value) => setSetting("numberConversion", value)} />
         </div>
@@ -381,20 +269,20 @@ export function NumbersRow({ settings, setSetting, options, onChange, badges = n
 // Bytes as the download dialog states them (230 MB, 1.3 GB).
 export const downloadSize = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
 
-export function AiModelRow({ settings, setSetting, runAction, setConfirm, aiModels, badges = null }) {
+export function AiModelRow({ settings, setSetting, runAction, setConfirm, aiModels }) {
   const t = useText();
   const a = t.ai;
   const keys = ["", "light", "strong"];
   const downloading = aiModels.downloading || 0;
   // The model chosen, while it and what runs it are there (an older
   // model's format is not: it is downloaded again).
-  const chosen = settings.japaneseSentenceModel || 0;
+  const chosen = settings.aiModel || 0;
   const current = chosen > 0 && aiModels[keys[chosen]]?.installed && aiModels.runtime?.installed ? chosen : 0;
   // Where it runs: the GPU when the PC has one, the NPU only when it has one.
   const devices = [[0, a.device.auto], [1, "CPU"]];
   if ((aiModels.gpus || []).length > 0) devices.push([2, "GPU"]);
   if (aiModels.npu) devices.push([3, "NPU"]);
-  const saved = settings.japaneseAiDevice || 0;
+  const saved = settings.aiDevice || 0;
   // The GPU or the NPU only once Windows ML is there: a choice saved
   // without it (an older version's GPU) runs on the processor.
   const device = devices.some(([value]) => value === saved) && (saved < 2 || aiModels.runtime?.windowsMl) ? saved : 0;
@@ -413,13 +301,13 @@ export function AiModelRow({ settings, setSetting, runAction, setConfirm, aiMode
       });
       return;
     }
-    setSetting("japaneseAiDevice", value);
+    setSetting("aiDevice", value);
     if (value === 3) runAction("aiNpu.prepare", {});
   };
   const choose = (value) => {
     if (downloading) return;
     if (value === 0 || (aiModels[keys[value]]?.installed && aiModels.runtime?.installed)) {
-      setSetting("japaneseSentenceModel", value);
+      setSetting("aiModel", value);
       return;
     }
     setConfirm({
@@ -440,7 +328,7 @@ export function AiModelRow({ settings, setSetting, runAction, setConfirm, aiMode
   });
   return (
     <>
-    <Row icon="wand_stars" title={<>{a.title}{badges}</>}
+    <Row icon="wand_stars" title={a.title}
       description={(
         <>
           {downloading ? "" : aiModels.error || (update ? a.updateAvailable : a.description)}
@@ -588,62 +476,6 @@ export function EncryptionRow({ encryption, runAction, setConfirm }) {
           <Button variant="primary" onClick={() => setCode(null)}>{e.done}</Button>
         </div>
       </Dialog>
-    </>
-  );
-}
-
-// Mix's own key for each of Japanese mode's ways of writing
-// (UserSettings::kMixStyleNumbers, kMixStyleSwitches).
-export const mixPairs = {
-  japanesePunctuation: "mixPunctuation", japaneseDigitWidth: "mixDigitWidth", japaneseNumberStyle: "mixNumberStyle",
-  japaneseKanjiRange: "mixKanjiRange", japaneseKanjiGrade: "mixKanjiGrade", japaneseSymbolWidth: "mixSymbolWidth",
-  japaneseLetterWidth: "mixLetterWidth", japaneseSpaceWidth: "mixSpaceWidth", japaneseNotationLevel: "mixNotationLevel",
-  japaneseRoughNumbersKanji: "mixRoughNumbersKanji", japaneseKanjiNames: "mixKanjiNames", japaneseKanjiVariants: "mixKanjiVariants",
-  japaneseSentenceCheck: "mixSentenceCheck", japaneseSlipAutoApply: "mixSlipAutoApply", japaneseTypedForms: "mixTypedForms", japaneseChunkCandidates: "mixChunkCandidates",
-  japaneseLiveRefine: "mixLiveRefine", japaneseEnglishSpacing: "mixEnglishSpacing",
-};
-
-// A row of Japanese mode's ways of writing that Mix also has. Linked, its
-// control sets both; set apart, tabs choose whose values it shows and sets.
-// `render(settings, setSetting)` draws the row with the values to show.
-export function LinkedStyle({ id, keys, settings, setSetting, on, render }) {
-  const t = useText();
-  const l = t.linked;
-  const pairs = keys.filter((key) => mixPairs[key]);
-  const both = on.japanese && on.mixed;
-  const [unlinked, setUnlinked] = useState(() => readUnlinked(id));
-  const [mode, setMode] = useState("japanese");
-  const differ = pairs.some((key) => settings[key] !== settings[mixPairs[key]]);
-  const apart = both && (unlinked || differ);
-  const editing = !both ? (on.japanese ? "japanese" : "mixed") : apart ? mode : "japanese";
-  const shown = editing === "mixed" ? { ...settings, ...Object.fromEntries(pairs.map((key) => [key, settings[mixPairs[key]]])) } : settings;
-  const set = async (key, value) => {
-    const mixKey = mixPairs[key];
-    if (!mixKey) return setSetting(key, value);
-    if (both && !apart) return (await setSetting(key, value)) && setSetting(mixKey, value);
-    return setSetting(editing === "mixed" ? mixKey : key, value);
-  };
-  const link = async () => {
-    writeUnlinked(id, false);
-    setUnlinked(false);
-    for (const key of pairs) if (settings[key] !== settings[mixPairs[key]]) await setSetting(mixPairs[key], settings[key]);
-  };
-  const unlink = () => {
-    writeUnlinked(id, true);
-    setUnlinked(true);
-  };
-  const tab = (id2) => <span className="mode-tab"><ModeIcon id={id2} size={16} />{t.modeNames[id2]}</span>;
-  return (
-    <>
-      {render(shown, set)}
-      {both && (
-        <div className="linked-strip">
-          {apart && <Tabs size="small" label={l.whose} value={mode} options={[["japanese", tab("japanese")], ["mixed", tab("mixed")]]} onChange={setMode} />}
-          <Button variant="quiet" size="small" icon={apart ? "link" : "link_off"} onClick={apart ? link : unlink}>
-            {apart ? l.link(t.modeNames.japanese, t.modeNames.mixed) : l.unlink(t.modeNames.japanese, t.modeNames.mixed)}
-          </Button>
-        </div>
-      )}
     </>
   );
 }

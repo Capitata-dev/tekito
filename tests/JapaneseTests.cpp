@@ -1,27 +1,29 @@
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
-#include "Core/Japanese/Notation.h"
-#include "Core/Japanese/JapaneseComposer.h"
-#include "Core/Japanese/JapaneseConverter.h"
-#include "Core/Japanese/JapaneseKeys.h"
-#include "Core/Japanese/JapaneseDictionary.h"
-#include "Core/Japanese/JapaneseLearning.h"
-#include "Core/Japanese/JapaneseUserDictionary.h"
-#include "Core/Japanese/KeyConverter.h"
-#include "Core/Japanese/LanguageModel.h"
-#include "Core/Japanese/Loanwords.h"
-#include "Core/Japanese/AiJudge.h"
-#include "Core/Japanese/ChunkJudge.h"
-#include "Core/RankingData.h"
-#include "Core/Japanese/KanaText.h"
-#include "Core/Japanese/KanjiSets.h"
-#include "Core/Japanese/Meanings.h"
-#include "Core/Japanese/PostalCodes.h"
-#include "Core/Japanese/RomajiTable.h"
-#include "Core/Japanese/SentenceReranker.h"
-#include "Core/Japanese/KanaSlips.h"
-#include "Core/Japanese/SortedTsv.h"
-#include "Core/SpecialConversions.h"
+#include "Foundation/DataPacks.h"
+#include "Japanese/Text/Notation.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Composition/JapaneseKeys.h"
+#include "Modes/Mix/MixComposer.h"
+#include "Japanese/Dictionary/JapaneseDictionary.h"
+#include "Japanese/Learning/JapaneseLearning.h"
+#include "Japanese/Dictionary/JapaneseUserDictionary.h"
+#include "Japanese/Slips/KeyConverter.h"
+#include "Japanese/Conversion/LanguageModel.h"
+#include "Japanese/Conversion/Homophones.h"
+#include "Japanese/Dictionary/Loanwords.h"
+#include "Ai/AiJudge.h"
+#include "Attribution/ChunkJudge.h"
+#include "Japanese/Conversion/EnglishTies.h"
+#include "English/RankingData.h"
+#include "Japanese/Text/KanaText.h"
+#include "Japanese/Text/KanjiSets.h"
+#include "Japanese/Dictionary/Meanings.h"
+#include "Japanese/Dictionary/PostalCodes.h"
+#include "Japanese/Romaji/RomajiTable.h"
+#include "Japanese/Conversion/SentenceReranker.h"
+#include "Japanese/Slips/KanaSlips.h"
+#include "Foundation/SortedTsv.h"
+#include "Special/SpecialConversions.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,12 +37,12 @@
 #include <string>
 #include <string_view>
 
-#include "Core/ConversionEngine.h"
-#include "Core/EnglishSpelling.h"
-#include "Core/ExternalRankingProviders.h"
-#include "Core/Japanese/WrittenForms.h"
-#include "Core/Japanese/UnusualReadings.h"
-#include "Core/Utf8.h"
+#include "English/ConversionEngine.h"
+#include "English/EnglishSpelling.h"
+#include "English/ExternalRankingProviders.h"
+#include "Japanese/Text/WrittenForms.h"
+#include "Japanese/Dictionary/UnusualReadings.h"
+#include "Foundation/Utf8.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -49,6 +51,7 @@
 namespace {
 
 using tekito::japanese::JapaneseComposer;
+using tekito::mix::MixComposer;
 using tekito::japanese::KanaForm;
 using tekito::japanese::PunctuationStyle;
 using tekito::japanese::RomajiTable;
@@ -73,6 +76,38 @@ void Require(bool condition, const char* message) {
     }
 }
 
+// Weights of known values for Mix's judge (ChunkJudge::SetWeights): the
+// fitted ones weigh evidence these tests' small packs do not have, so what
+// the tests expect follows from these instead.
+tekito::japanese::AttributionWeights TestWeights(bool sentence) {
+    tekito::japanese::AttributionWeights w;
+    w.bias = -1;
+    w.readable = -4;
+    w.englishScore = 1;
+    w.noJapanese = 4;
+    w.ownForm = 3;
+    w.englishThenJapanese = -6;
+    w.slipMakesJapanese = -1;
+    w.spelledScore = 1;
+    w.englishBeforeSpelled = 1;
+    w.particle = -6;
+    w.englishRun = 4.5;
+    w.japaneseInSentence = -1;
+    w.grammarBefore = 3;
+    w.englishBeforeScore = 1;
+    if (sentence) {
+        w.nextParticle = 3;
+        w.nextWo = 3;
+        w.japaneseAfter = -1;
+        w.particleBeforeParticle = -6;
+    }
+    return w;
+}
+
+void UseTestWeights(tekito::japanese::ChunkJudge& judge) {
+    judge.SetWeights(TestWeights(false), TestWeights(true));
+}
+
 void RequireText(std::wstring_view actual, std::wstring_view expected, const char* message) {
     if (actual != expected) {
         std::cerr << "FAILED: " << message << "\n  expected: " << Utf8(expected)
@@ -82,7 +117,7 @@ void RequireText(std::wstring_view actual, std::wstring_view expected, const cha
 }
 
 std::unique_ptr<RomajiTable> LoadTable() {
-    auto table = RomajiTable::Load(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-romaji"));
+    auto table = RomajiTable::Load(tekito::PackDirectory(L"japanese-romaji"));
     Require(table != nullptr, "the japanese-romaji pack loads");
     return table;
 }
@@ -511,6 +546,30 @@ void TestDictionary(const MiniPack& pack) {
             "the start of the text is a phrase boundary");
 }
 
+// The homophones pack's words and its counters (counters.tsv: 畳 with 部屋),
+// each looked up apart; a pack without counters.tsv has none.
+void TestHomophoneCounters() {
+    const auto pack = std::filesystem::temp_directory_path() / L"tekito-test-homophones";
+    std::filesystem::create_directories(pack);
+    std::ofstream(pack / L"contexts.tsv", std::ios::binary) << "信任 内閣\t3.50\n";
+    {
+        tekito::japanese::Homophones homophones;
+        Require(homophones.Open(pack) && !homophones.HasCounters(), "a homophones pack without counters opens");
+        Require(homophones.Weight(L"信任", L"内閣") == 3.5 && !homophones.CounterWeight(L"畳", L"部屋"),
+                "its words have weights, counters none");
+    }
+    std::ofstream(pack / L"counters.tsv", std::ios::binary) << "条 憲法\t5.90\n畳 和室\t6.74\n畳 部屋\t4.02\n";
+    {
+        tekito::japanese::Homophones homophones;
+        Require(homophones.Open(pack) && homophones.HasCounters(), "and with counters.tsv");
+        Require(homophones.CounterWeight(L"畳", L"部屋") == 4.02 && !homophones.CounterWeight(L"条", L"部屋") &&
+                    !homophones.Weight(L"畳", L"部屋"),
+                "a counter's words are its own (畳 with 部屋, not 条)");
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(pack, ignored);
+}
+
 void TestDamagedPacks() {
     const auto source = std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-mini" / L"dictionary.bin";
     const auto damaged = std::filesystem::temp_directory_path() / L"tekito-damaged-dictionary.bin";
@@ -568,6 +627,44 @@ void TestConversion(const MiniPack& pack) {
     RequireText(Joined(converter.Convert(L"ＴＥＫＩＴＯです"), false).substr(0, 6), L"ＴＥＫＩＴＯ",
                 "letters the dictionary does not know stay as typed");
     Require(converter.Convert(L"").empty(), "nothing to convert gives no phrases");
+}
+
+void TestReadingAlternationsInConversion(const MiniPack& pack) {
+    tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    converter.SetReadingAlternations(tekito::japanese::ReadingAlternationCosts{});
+    RequireText(Joined(converter.Convert(L"わたしのなまえわなかのです"), true), L"私の|名前は|中野です",
+                "わ typed for the particle は reads as it");
+    RequireText(Joined(converter.Convert(L"わたしのなまえはなかのです"), true), L"私の|名前は|中野です",
+                "kana typed as the dictionary reads them convert as before");
+    converter.UseReadingAlternations(false);
+    Require(Joined(converter.Convert(L"わたしのなまえわなかのです"), true) != L"私の|名前は|中野です",
+            "with them off, わ stays わ");
+}
+
+void TestReadingAlternations() {
+    using tekito::japanese::ReadingAlternationKind;
+    const auto has = [](std::wstring_view reading, std::size_t at, wchar_t with, ReadingAlternationKind kind) {
+        std::vector<tekito::japanese::ReadingAlternation> found;
+        tekito::japanese::ReadingAlternationsAt(reading, at, found);
+        return std::any_of(found.begin(), found.end(), [&](const auto& a) { return a.with == with && a.kind == kind; });
+    };
+    Require(has(L"とうり", 1, L'お', ReadingAlternationKind::LongO) && has(L"がっこお", 3, L'う', ReadingAlternationKind::LongO),
+            "おう and おお for each other");
+    Require(has(L"せんせえ", 3, L'い', ReadingAlternationKind::LongE) && has(L"ねいさん", 1, L'え', ReadingAlternationKind::LongE),
+            "えい and ええ for each other");
+    Require(has(L"きずく", 1, L'づ', ReadingAlternationKind::Voiced) && has(L"てじか", 1, L'ぢ', ReadingAlternationKind::Voiced),
+            "ず and じ for づ and ぢ");
+    Require(has(L"こんいちわ", 2, L'に', ReadingAlternationKind::AfterN), "a vowel after ん for the な row (konnichiwa)");
+    Require(has(L"なまえわ", 3, L'は', ReadingAlternationKind::Particle) && has(L"がっこうえ", 4, L'へ', ReadingAlternationKind::Particle),
+            "わ and え for the particles");
+    Require(!has(L"ほんお", 2, L'を', ReadingAlternationKind::Particle), "not お for を (おめでとう)");
+    Require(!has(L"かう", 1, L'お', ReadingAlternationKind::LongO) && !has(L"う", 0, L'お', ReadingAlternationKind::LongO),
+            "no long vowel without the vowel before");
+    Require(tekito::japanese::KanaVowel(L'ょ') == L'お' && tekito::japanese::KanaVowel(L'ん') == 0, "the vowel a kana ends in");
+
+    tekito::japanese::ReadingAlternationCosts costs;
+    Require(costs.Set("long-o=1234") && costs.Cost(ReadingAlternationKind::LongO) == 1234, "a cost set by name");
+    Require(!costs.Set("long-x=1") && !costs.Set("long-o=") && !costs.Set("long-o"), "unknown names and numbers refused");
 }
 
 std::wstring SegmentsText(const JapaneseComposer& composer) {
@@ -648,80 +745,34 @@ void TestWidthMarks() {
     Require(rows[6].width == Width::None, "another case is no twin");
 }
 
-// Commit at punctuation: the text before the mark commits, the mark stays
-// for its other forms, and goes on with the next key.
-void TestMarkLeft(const RomajiTable& table, const MiniPack& pack) {
+// A punctuation mark is typed like any other key: nothing commits until
+// the user commits (Enter, or typing on after a conversion).
+void TestMarksDoNotCommit(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
-    using Action = KeyCommand::Action;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
-    composer.SetCommitAtPunctuation(true);
     const tekito::japanese::KeyOptions options;
-    const auto press = [](Key key) {
-        KeyPress p;
-        p.key = key;
-        return p;
-    };
-    const auto type = [](wchar_t character) {
-        KeyPress p;
-        p.key = Key::Character;
-        p.character = character;
-        return p;
-    };
     std::wstring committed;
-    const auto hit = [&](const KeyPress& key) -> std::optional<KeyCommand> {
-        const auto command = tekito::japanese::TranslateKey(composer, key, options);
-        if (!command) return command;
+    for (const wchar_t key : std::wstring_view(L"watashinonamaehanakanodesu.")) {
+        const KeyPress p = KeyPress::Typing(key);
+        const auto command = tekito::japanese::TranslateKey(composer, p, options);
+        if (!command) continue;
         const auto outcome = tekito::japanese::ApplyKey(composer, *command);
         if (outcome.committed) committed += *outcome.committed;
-        return command;
-    };
-    const auto typeAll = [&](std::wstring_view keys) {
-        for (const wchar_t key : keys) hit(type(key));
-    };
-
-    typeAll(L"watashinonamaehanakanodesu.");
-    RequireText(committed, L"私の名前は中野です", "the text before the mark commits");
-    Require(composer.MarkLeftUntouched(), "the mark stays");
-    RequireText(SegmentsText(composer), L"*。", "converted on its own");
-    typeAll(L"a");
-    RequireText(committed, L"私の名前は中野です。", "the next key commits it first");
-    RequireText(composer.Preedit(), L"あ", "and types on");
-    Require(hit(press(Key::Escape)) && !composer.IsComposing(), "Esc drops what was typed");
-
-    committed.clear();
-    typeAll(L"nakano.");
-    const auto enter = hit(press(Key::Enter));
-    Require(enter && enter->action == Action::Commit && enter->letKeyThrough && !composer.IsComposing(),
-            "Enter commits the mark and goes on to the application");
-    Require(committed.size() > 1 && committed.back() == L'\x3002', "with the mark");
-
-    committed.clear();
-    typeAll(L"nakano.");
-    const auto left = hit(press(Key::Left));
-    Require(left && left->letKeyThrough && !composer.IsComposing(), "so do the arrows");
-
-    committed.clear();
-    typeAll(L"nakano.");
-    Require(hit(press(Key::Backspace)) && !composer.IsComposing(), "Backspace drops the mark in one press");
-    Require(!committed.empty() && committed.back() != L'\x3002', "the text before it stays committed");
-
-    committed.clear();
-    typeAll(L"nakano.");
-    hit(press(Key::Space));
-    Require(composer.IsComposing() && !composer.MarkLeftUntouched(), "Space goes into the mark's forms");
-
-    composer.Clear();
-    composer.SetLiveConversion(true);
-    committed.clear();
-    typeAll(L"nakano.");
-    Require(composer.MarkLeftUntouched() && !committed.empty() && committed.back() != L'\x3002',
-            "with live conversion the mark stays too");
-    typeAll(L"a");
-    Require(!committed.empty() && committed.back() == L'\x3002', "and goes before what is typed next");
+    }
+    Require(committed.empty() && composer.IsComposing() && composer.Preedit().ends_with(L"\x3002"),
+            "。 is typed on; nothing is committed");
+    for (const bool live : {false, true}) {
+        JapaneseComposer typed(&table);
+        typed.SetConverter(&converter);
+        typed.SetLiveConversion(live);
+        Type(typed, L"watashi.ha");
+        Require(typed.IsComposing() && typed.Preedit().find(L'\x3002') != std::wstring::npos,
+                "typing on after 。 keeps it in the text");
+    }
 }
 
 // The list's pages: the first in one column, numbered; the pages after it
@@ -729,7 +780,7 @@ void TestMarkLeft(const RomajiTable& table, const MiniPack& pack) {
 void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyPress;
     using tekito::japanese::ListPageOf;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const auto first = ListPageOf(3, 50, 12);
     Require(first.start == 0 && first.count == 12 && !first.columns, "the first page: twelve in one column");
     const auto second = ListPageOf(12, 50, 12);
@@ -743,10 +794,7 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     tekito::japanese::KeyOptions options;
     options.pageSize = 2;
     const auto press = [](Key key, bool shift = false) {
-        KeyPress p;
-        p.key = key;
-        p.shift = shift;
-        return p;
+        return KeyPress::Of(key, shift ? tekito::keys::kShift : 0);
     };
     const auto hit = [&](const KeyPress& key) {
         const auto command = tekito::japanese::TranslateKey(composer, key, options);
@@ -755,9 +803,7 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
         return true;
     };
     for (const wchar_t key : std::wstring_view(L"nakano")) {
-        KeyPress p;
-        p.key = Key::Character;
-        p.character = key;
+        const KeyPress p = KeyPress::Typing(key);
         hit(p);
     }
     hit(press(Key::Space));
@@ -770,19 +816,18 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     Require(list.pageStart == 2 && list.columnRows == 2 && list.count == std::min<std::size_t>(6, size - 2) &&
                 list.rows[2].number == 0 && list.rows[0].number == 1,
             "the columns unnumbered, the first page numbered");
-    Require(hit(press(Key::Right)) && composer.FocusedSelection() == 4, "Right goes a column across");
-    Require(hit(press(Key::Left)) && composer.FocusedSelection() == 2, "Left a column back");
-    Require(hit(press(Key::Left)) && composer.FocusedSelection() == 0, "and from the first column, the first page");
-    Require(hit(press(Key::Left)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == 0,
-            "Left on the first page stays in the list");
-    Require(hit(press(Key::Down)) && hit(press(Key::Right)) && composer.IsCandidateListOpen() &&
-                composer.FocusedSelection() == 3,
-            "Right from the first page: the first column, the same row");
-    Require(hit(press(Key::Left)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "and back");
-    KeyPress digit;
-    digit.key = Key::Character;
-    digit.character = L'2';
-    digit.digit = 2;
+    // Left and Right are the phrases' even with the list open (Shift
+    // resizes); the columns are Tab's and PageDown's.
+    const auto actionOf = [&](const KeyPress& key) {
+        const auto command = tekito::japanese::TranslateKey(composer, key, options);
+        return command ? command->action : tekito::japanese::KeyCommand::Action::Nothing;
+    };
+    using Action = tekito::japanese::KeyCommand::Action;
+    Require(actionOf(press(Key::Right)) == Action::MoveFocus && actionOf(press(Key::Left)) == Action::MoveFocus &&
+                actionOf(press(Key::Right, true)) == Action::Resize,
+            "with the list open, Left and Right move between the phrases and Shift resizes");
+    Require(hit(press(Key::Up)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "Up back to the top");
+    const KeyPress digit = KeyPress::Typing(L'2');
     Require(hit(press(Key::Tab)) && composer.FocusedSelection() == 2, "Tab again");
     Require(hit(press(Key::Tab, true)) && composer.FocusedSelection() == 0, "Shift+Tab back to the top");
     Require(hit(press(Key::PageDown)) && composer.FocusedSelection() == 2, "PageDown: the columns");
@@ -795,8 +840,8 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     // The ends of the list go round, as Space does, and the text stays.
     Require(hit(press(Key::End)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == size - 1,
             "End: the last candidate");
-    Require(hit(press(Key::Right)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == 0,
-            "Right with no column on the right: round to the first page, not down the column");
+    Require(hit(press(Key::Tab)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == 0,
+            "Tab from the last candidate: round to the first");
     Require(hit(press(Key::Home)) && composer.IsCandidateListOpen() && composer.FocusedSelection() == 0,
             "Home: the first candidate");
     const auto lastPage = tekito::japanese::ListPageOf(size - 1, size, options.pageSize);
@@ -812,23 +857,16 @@ void TestKeys(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
     using Action = KeyCommand::Action;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
     const tekito::japanese::KeyOptions options;
     const auto press = [](Key key, bool shift = false) {
-        KeyPress p;
-        p.key = key;
-        p.shift = shift;
-        return p;
+        return KeyPress::Of(key, shift ? tekito::keys::kShift : 0);
     };
     const auto type = [](wchar_t character) {
-        KeyPress p;
-        p.key = Key::Character;
-        p.character = character;
-        if (character >= L'1' && character <= L'9') p.digit = character - L'0';
-        return p;
+        return KeyPress::Typing(character);
     };
     // Carries out what `key` does; whether it did anything.
     const auto hit = [&](const KeyPress& key, tekito::japanese::KeyOutcome* outcome = nullptr) {
@@ -862,7 +900,7 @@ void TestKeys(const RomajiTable& table, const MiniPack& pack) {
     RequireText(composer.Preedit(), L"わたしのなまえはなかのです", "letters become kana");
     Require(action(press(Key::Left)) == Action::MoveCaret, "Left moves the caret before conversion");
     KeyPress shortcut = type(L'c');
-    shortcut.command = true;
+    shortcut.chord.modifiers |= tekito::keys::kCtrl;
     const auto commitAndPass = tekito::japanese::TranslateKey(composer, shortcut, options);
     Require(commitAndPass && commitAndPass->action == Action::Commit && commitAndPass->letKeyThrough,
             "a shortcut commits the text and goes on to the application");
@@ -908,6 +946,34 @@ void TestKeys(const RomajiTable& table, const MiniPack& pack) {
     outcome = tekito::japanese::ApplyKey(composer, click);
     Require(outcome.committed == predictions.rows.front().text && !composer.IsComposing(),
             "a click on a prediction commits it");
+
+    // The keys' table decides: Ctrl+U to Ctrl+T as F6 to F10 while typing,
+    // the application's otherwise; a changed table changes what they do.
+    const auto ctrl = [](wchar_t letter) { return KeyPress::Of(tekito::keys::KeyTyping(letter), tekito::keys::kCtrl); };
+    Require(!action(ctrl(L'i')), "Ctrl+I with nothing typed is the application's");
+    Type(composer, L"kana");
+    const auto katakana = tekito::japanese::TranslateKey(composer, ctrl(L'i'), options);
+    Require(katakana && katakana->action == Action::Transliterate &&
+                katakana->form == tekito::japanese::KanaForm::Katakana,
+            "Ctrl+I makes it katakana, as F7");
+    const auto changed = tekito::keys::WithChanges(tekito::keys::DefaultKeymap(),
+                                                   L"+ Composing Ctrl+J ToKatakana\n"
+                                                   L"- Composing Ctrl+I\n"
+                                                   L"+ Composition Enter Convert\n");
+    auto remapped = options;
+    remapped.keymap = &changed;
+    const auto with = [&](const KeyPress& key) {
+        const auto command = tekito::japanese::TranslateKey(composer, key, remapped);
+        return command ? std::optional<Action>(command->action) : std::nullopt;
+    };
+    Require(with(ctrl(L'j')) == Action::Transliterate, "a key given an operation does it");
+    const auto passed = tekito::japanese::TranslateKey(composer, ctrl(L'i'), remapped);
+    Require(passed && passed->action == Action::Commit && passed->letKeyThrough,
+            "a key taken out is a shortcut again: the text is committed");
+    Require(with(press(Key::Enter)) == Action::Convert, "a row in a particular state comes first");
+    hit(press(Key::Space));
+    Require(with(press(Key::Enter)) == Action::Commit, "and holds only in that state");
+    composer.Clear();
 }
 
 // Live conversion (Settings): the text is shown converted while typing.
@@ -915,16 +981,14 @@ void TestLiveConversion(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
     using Action = KeyCommand::Action;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
     composer.SetLiveConversion(true);
     const tekito::japanese::KeyOptions options;
     const auto press = [](Key key) {
-        KeyPress p;
-        p.key = key;
-        return p;
+        return KeyPress::Of(key);
     };
     const auto action = [&](const KeyPress& key) {
         const auto command = tekito::japanese::TranslateKey(composer, key, options);
@@ -979,9 +1043,7 @@ void TestLiveConversion(const RomajiTable& table, const MiniPack& pack) {
     RequireText(composer.Preedit(), picked, "back to the picked one");
     Require(action(press(Key::Escape)) == Action::Cancel, "Esc while picking");
 
-    KeyPress letter;
-    letter.key = Key::Character;
-    letter.character = L'n';
+    const KeyPress letter = KeyPress::Typing(L'n');
     const auto typed = tekito::japanese::ApplyKey(composer, *tekito::japanese::TranslateKey(composer, letter, options));
     Require(!typed.committed, "typing after Space does not commit");
     Type(composer, L"o");
@@ -1052,12 +1114,11 @@ void TestAddresses(const RomajiTable& table, const MiniPack& pack) {
         Require(Type(codes, L"1/2") == L"1\x30FB" L"2", "1/2 is no date: 1・2");
         codes.Clear();
     }
-    // Enter as shown: live conversion commits what it shows.
+    // Enter commits what is shown: live conversion as it shows.
     {
         JapaneseComposer shown(&table);
         shown.SetConverter(&converter);
         shown.SetLiveConversion(true);
-        shown.SetEnterAsShown(true);
         for (const wchar_t* keys : {L"watashinonamaehanakanodesu", L"kyouhaamedesu", L"nihongo"}) {
             const std::wstring before = Type(shown, keys);
             RequireText(shown.Commit(), before, "Enter as shown commits the live conversion as it shows");
@@ -1160,22 +1221,6 @@ void TestAddresses(const RomajiTable& table, const MiniPack& pack) {
         typed.Convert();
         RequireText(typed.Commit(), keys, "a version or an ordinal as typed");
     }
-    // A punctuation mark commits the text up to it, converted.
-    {
-        JapaneseComposer marks(&table);
-        marks.SetConverter(&converter);
-        marks.SetCommitAtPunctuation(true);
-        Type(marks, L"watashi.");
-        Require(marks.EndsAtPunctuation(), "。 ends the text");
-        marks.Clear();
-        Type(marks, L"1.");
-        Require(!marks.EndsAtPunctuation(), "not after a digit (1.5)");
-        marks.Clear();
-        marks.SetCommitAtPunctuation(false);
-        Type(marks, L"watashi.");
-        Require(!marks.EndsAtPunctuation(), "off: it waits");
-        marks.Clear();
-    }
     // Shift+Enter: up to the focused phrase; the rest stays as converted.
     for (const bool live : {false, true}) {
         JapaneseComposer part(&table);
@@ -1253,15 +1298,12 @@ void TestCapitals(const RomajiTable& table, const MiniPack& pack) {
 void TestUndoCommit(const RomajiTable& table, const MiniPack& pack) {
     using tekito::japanese::KeyCommand;
     using tekito::japanese::KeyPress;
-    using Key = KeyPress::Key;
+    using Key = tekito::keys::Key;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     JapaneseComposer composer(&table);
     composer.SetConverter(&converter);
     const tekito::japanese::KeyOptions options;
-    KeyPress undo;
-    undo.key = Key::Backspace;
-    undo.command = true;
-    undo.control = true;
+    const KeyPress undo = KeyPress::Of(Key::Backspace, tekito::keys::kCtrl);
 
     Require(!tekito::japanese::TranslateKey(composer, undo, options), "nothing to take back at first");
     Type(composer, L"watashinonamaehanakanodesu");
@@ -1305,8 +1347,7 @@ void TestReconvert(const RomajiTable& table, const MiniPack& pack) {
     composer.Clear();
     Require(composer.Reconvert(L"なかの") && composer.IsConverted(), "kana reconvert too");
     composer.Clear();
-    tekito::japanese::KeyPress henkan;
-    henkan.key = tekito::japanese::KeyPress::Key::Convert;
+    const auto henkan = tekito::japanese::KeyPress::Of(tekito::keys::Key::Henkan);
     const auto command = tekito::japanese::TranslateKey(composer, henkan, {});
     Require(command && command->action == tekito::japanese::KeyCommand::Action::Reconvert,
             "Henkan with nothing typed asks for reconversion");
@@ -1354,7 +1395,7 @@ void TestLoanwords(const RomajiTable& table, const MiniPack& pack) {
     RequireText(LoanwordKey(L"ファイル"), L"ふあいる", "small vowels are full size");
 
     tekito::japanese::Loanwords loanwords;
-    Require(loanwords.Open(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-loanwords")),
+    Require(loanwords.Open(tekito::PackDirectory(L"japanese-loanwords")),
             "the loanwords pack opens");
     const auto meeting = loanwords.Words(L"ミーティング", 2);
     Require(!meeting.empty() && meeting.front() == L"meeting", "ミーティング is meeting");
@@ -1389,14 +1430,15 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         double Score(std::wstring_view word) const noexcept override {
             for (const auto& [listed, score] : {std::pair<std::wstring_view, double>{L"github", 2.7},
                                                 {L"push", 4.2}, {L"to", 6.7}, {L"take", 5.1}, {L"is", 6.3}, {L"i", 7.5},
-                                                {L"don't", 4.6}, {L"home", 4.5}}) {
+                                                {L"don't", 4.6}, {L"home", 4.5}, {L"sake", 3.4}}) {
                 if (word == listed) return score;
             }
             return 0.0;
         }
     } scores;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
-    const tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
+    tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
+    UseTestWeights(judge);
     Require(judge.Judge(L"github", 0).english, "keys that make no kana and are a word are English");
     Require(judge.Judge(L"push", 0).english, "push is English");
     Require(judge.Judge(L"chatgpt", 0).english, "keys that make no kana and no Japanese are English");
@@ -1416,6 +1458,171 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     Require(judge.Judge(L"ggithub", 0).english, "a first letter typed twice is a slip of the English word");
     Require(judge.Judge(L"don't", 0).english, "a contraction is English");
     {
+        // Keys that read as either language: Japanese first by default,
+        // English with englishFirst (MixSettings::englishFirst).
+        const auto japaneseFirst = judge.Judge(L"sake", 0);
+        Require(japaneseFirst.Either() && !japaneseFirst.english, "sake reads either way and is Japanese first");
+        const auto englishFirst = judge.Judge(L"sake", 0, true, nullptr, {}, true, true);
+        Require(englishFirst.Either() && englishFirst.english && englishFirst.written == L"sake", "and English with English first");
+    }
+    {
+        // A word English took from Japanese (its meanings have the keys): the
+        // Japanese word, also with English first; English only after English.
+        const auto root = std::filesystem::temp_directory_path() / L"tekito-taken-test";
+        std::filesystem::create_directories(root / L"pairs");
+        std::filesystem::create_directories(root / L"senses");
+        std::ofstream(root / L"pairs" / L"pairs.tsv", std::ios::binary) << "drink\tsake\t1\n";
+        std::ofstream(root / L"senses" / L"senses.tsv", std::ios::binary) << "\xE9\x85\x92\talcohol,sake,drink\n";  // 酒
+        tekito::japanese::EnglishTies ties;
+        Require(ties.Open(root / L"pairs", root / L"senses"), "the test English ties open");
+        tekito::japanese::JapaneseConverter withTies(pack.dictionary, pack.matrix);
+        withTies.SetEnglishTies(&ties);
+        tekito::japanese::ChunkJudge takenJudge(table, withTies, nullptr, scores, nullptr);
+        UseTestWeights(takenJudge);
+        const auto taken = takenJudge.Judge(L"sake", 0, true, nullptr, {}, true, true);
+        Require(!taken.english && taken.taken == L"酒" && taken.verdict == tekito::japanese::ChunkJudge::Verdict::Japanese,
+                "a word English took from Japanese is that Japanese word");
+        Require(takenJudge.Judge(L"sake", 1).taken.empty(), "but not right after English");
+        Require(takenJudge.Judge(L"push", 0).taken.empty(), "an English word no Japanese word means stays English");
+    }
+    {
+        // A particle that is an English word too, after an English word
+        // English seldom puts it after, is the particle in a sentence with
+        // Japanese (github to slack wo tsunagu: と); after a word English
+        // often puts it after (want to), it is left as weighed, and so is a
+        // sentence with no Japanese.
+        struct Counted final : tekito::IFrequencyProvider {
+            const tekito::IFrequencyProvider& words;
+            explicit Counted(const tekito::IFrequencyProvider& w) : words(w) {}
+            double Score(std::wstring_view word) const noexcept override { return words.Score(word); }
+            double TotalCount() const noexcept override { return 1e8; }  // to: 10^6.7 of it, 5%
+        } counted(scores);
+        struct Phrases final : tekito::IPhraseContextProvider {
+            double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0; }
+            tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+                if (word != L"to") return {};
+                if (context == L"github") return {1, 100, 50};
+                if (context == L"push") return {60, 100, 20};
+                return {};
+            }
+        } phrases;
+        tekito::japanese::ChunkJudge plain(table, converter, nullptr, counted, nullptr);
+        UseTestWeights(plain);
+        tekito::japanese::ChunkJudge withPhrases(table, converter, nullptr, counted, nullptr);
+        UseTestWeights(withPhrases);
+        withPhrases.SetEnglishPhrases([&] { return &phrases; });
+        const std::vector<std::wstring> joined{L"github", L"to", L"push", L"wo", L"kikaini"};
+        const auto taken = withPhrases.JudgeSentence(joined);
+        Require(taken.size() == 5 && taken[0].english && !taken[1].english,
+                "to after a name in a Japanese sentence is と");
+        const std::vector<std::wstring> governed{L"push", L"to", L"github", L"wo", L"kikaini"};
+        Require(withPhrases.JudgeSentence(governed)[1].english == plain.JudgeSentence(governed)[1].english,
+                "after a word English puts to after, it is as weighed");
+        // Before a particle a word is a noun: one English seldom writes
+        // after "the" (me) is not one; UI is; a rare word tells nothing.
+        struct Nouns final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return word == L"me" ? 5.17 : word == L"ui" ? 3.12 : word == L"how" ? 5.34 : word == L"to" ? 6.7 : 1.0;
+            }
+            double TotalCount() const noexcept override { return 1e8; }
+        } nouns;
+        struct AfterThe final : tekito::IPhraseContextProvider {
+            double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0; }
+            tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+                if (context == L"how" && word == L"to") return {4000, 20000, 500};
+                if (context != L"the") return {};
+                return {word == L"me" ? 12.0 : word == L"ui" ? 22.0 : word == L"how" ? 21.0 : 0.0, 1e6, 1e4};
+            }
+        } afterThe;
+        tekito::japanese::ChunkJudge nounJudge(table, converter, nullptr, nouns, nullptr);
+        nounJudge.SetEnglishPhrases([&] { return &afterThe; });
+        Require(nounJudge.SeldomNoun(L"me") && !nounJudge.SeldomNoun(L"ui") && !nounJudge.SeldomNoun(L"zq"),
+                "me is seldom a noun; UI is one; a rare word tells nothing");
+        UseTestWeights(nounJudge);
+        const auto howTo = nounJudge.JudgeSentence({L"kore", L"ha", L"how", L"to", L"douga", L"desu"});
+        Require(!howTo[2].english || howTo[3].english, "to after how, no noun, often English: How to, not と");
+        const std::vector<std::wstring> english{L"github", L"to", L"push"};
+        Require(withPhrases.JudgeSentence(english)[1].english == plain.JudgeSentence(english)[1].english,
+                "without Japanese in the sentence, it is as weighed");
+        // Across to: a word English writes after to far more than after
+        // "the" (go), after one written more as a noun (coffee), is English
+        // (coffee to go); two nouns are joined by と (tea to coffee).
+        struct AcrossWords final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return word == L"go" ? 5.0 : word == L"coffee" || word == L"tea" ? 4.0 : word == L"to" ? 6.7 : 1.0;
+            }
+            double TotalCount() const noexcept override { return 1e8; }
+        } acrossWords;
+        struct AcrossPhrases final : tekito::IPhraseContextProvider {
+            double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0; }
+            tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+                if (context == L"to") return {word == L"go" ? 10000.0 : word == L"coffee" || word == L"tea" ? 10.0 : 0.0, 1e6, 1e4};
+                if (context == L"the") return {word == L"go" ? 300.0 : word == L"coffee" || word == L"tea" ? 150.0 : 0.0, 1e6, 1e4};
+                return {};
+            }
+        } acrossPhrases;
+        tekito::japanese::ChunkJudge acrossJudge(table, converter, nullptr, acrossWords, nullptr);
+        UseTestWeights(acrossJudge);
+        tekito::japanese::ChunkJudge acrossPlain(table, converter, nullptr, acrossWords, nullptr);
+        UseTestWeights(acrossPlain);
+        acrossJudge.SetEnglishPhrases([&] { return &acrossPhrases; });
+        const auto toGo = acrossJudge.JudgeSentence({L"kyou", L"ha", L"coffee", L"to", L"go", L"wo", L"katta"});
+        Require(!toGo[2].english || (toGo[3].english && toGo[4].english), "coffee to go is English across to");
+        const std::vector<std::wstring> nounsJoined{L"kyou", L"ha", L"tea", L"to", L"coffee", L"wo", L"nonda"};
+        Require(acrossJudge.JudgeSentence(nounsJoined)[3].english == acrossPlain.JudgeSentence(nounsJoined)[3].english,
+                "to between two nouns is as weighed");
+    }
+    {
+        // A sentence does not start with a particle: no, a common English
+        // word, starting one surely is English (no code); not to, which may
+        // start one (と思ったら), nor ha (歯), and not where the start is
+        // not sure.
+        struct Openers final : tekito::IFrequencyProvider {
+            const tekito::IFrequencyProvider& words;
+            explicit Openers(const tekito::IFrequencyProvider& w) : words(w) {}
+            double Score(std::wstring_view word) const noexcept override {
+                if (word == L"no") return 5.4;
+                if (word == L"code") return 4.5;
+                if (word == L"ha") return 2.7;
+                return words.Score(word);
+            }
+        } openers(scores);
+        tekito::japanese::ChunkJudge opening(table, converter, nullptr, openers, nullptr);
+        UseTestWeights(opening);
+        Require(opening.NoSentenceOpener(L"no") && !opening.NoSentenceOpener(L"to") && !opening.NoSentenceOpener(L"ha"),
+                "no starts no sentence as の; to may, and ha is a word (歯)");
+        const std::vector<std::wstring> chunks{L"no", L"code", L"wo", L"kikaini"};
+        const auto started = opening.JudgeSentence(chunks, nullptr, true, {true, false, false, false});
+        Require(started[0].english && started[0].written == L"no" && started[0].Either(),
+                "no starting a sentence is English, the Japanese offered");
+        const auto noun = opening.JudgeSentence({L"no", L"ni", L"kikaini"}, nullptr, true, {true, false, false});
+        const auto nounPlain = opening.JudgeSentence({L"no", L"ni", L"kikaini"});
+        Require(noun[0].english == nounPlain[0].english, "before a particle it may be a word (野に): as weighed");
+        const auto inside = opening.JudgeSentence({L"github", L"no", L"kikaini"}, nullptr, true, {false, true, false});
+        Require(inside[1].english, "and so after a sentence ended inside the chunks");
+        const auto unsure = opening.JudgeSentence(chunks);
+        const auto plainStart = opening.JudgeSentence(chunks, nullptr, true, {false, false, false, false});
+        Require(unsure[0].english == plainStart[0].english, "where no start is given, it is as weighed");
+
+        MixComposer typing(&table);
+        typing.SetConverter(&converter);
+        typing.SetChunkJudge(&opening);
+        const auto first = [&](bool sure) {
+            typing.ForgetContext();
+            typing.SetSentenceStart(true);
+            if (!sure) typing.SetSentenceStartUnsure();
+            Type(typing, L"no");
+            typing.Convert();
+            const auto shown = typing.Segments();
+            typing.Clear();
+            return shown.empty() ? std::wstring() : shown.front().text;
+        };
+        RequireText(first(true), L"No", "Space on no starting a sentence leaves it English, with a capital");
+        const auto unsureText = first(false);
+        Require(unsureText != L"No" && unsureText != L"no",
+                "not when the text before the caret could not be read (it may be the middle of a sentence)");
+    }
+    {
         const auto english = judge.JudgeSentence({L"i", L"push", L"to", L"home"});
         Require(std::all_of(english.begin(), english.end(), [](const auto& j) { return j.english; }),
                 "an English sentence is English throughout (to, home: not と, 褒め)");
@@ -1434,9 +1641,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     Require(!judge.Split(L"pushin"), "two keys after it that are no particle are not Japanese");
     {
         // Mix live conversion shows English run into Japanese as Space splits it.
-        JapaneseComposer live(&table);
+        MixComposer live(&table);
         live.SetConverter(&converter);
-        live.SetMixedTyping(&judge);
+        live.SetChunkJudge(&judge);
         live.SetMixLiveConversion(true);
         Type(live, L"pushsimasita");
         std::wstring shown;
@@ -1456,9 +1663,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         // will split it, with the Japanese as kana, not all of it as letters;
         // each run between punctuation on its own, and an English word still
         // being typed at the end as typed.
-        JapaneseComposer typing(&table);
+        MixComposer typing(&table);
         typing.SetConverter(&converter);
-        typing.SetMixedTyping(&judge);
+        typing.SetChunkJudge(&judge);
         const auto shown = [&] {
             std::wstring text;
             for (const auto& segment : typing.Segments()) text += segment.text;
@@ -1479,21 +1686,32 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     }
     {
         const auto sentence = judge.Judge(L"ipushtohome", 0);
-        Require(sentence.english && sentence.written == L"I push to home",
-                "an English sentence typed without spaces gets its spaces");
-        Require(judge.Judge(L"ipushtohome", 0, true, nullptr, {}, false).written != L"I push to home",
-                "not with the setting off");
+        Require(sentence.english && sentence.written == L"ipushtohome" && sentence.spaced == L"I push to home",
+                "an English sentence typed without spaces stays as typed, its spaces offered");
+        Require(judge.Judge(L"ipushtohome", 0, true, nullptr, {}, false).spaced.empty(), "not with the setting off");
     }
     {
         JapaneseComposer brackets(&table);
         const auto pair = brackets.BracketPair(L'[');
         Require(pair && pair->first == L"「" && pair->second == L"」", "[ opens 「 and is closed by 」");
         Require(!brackets.BracketPair(L'a'), "a letter opens no bracket");
+        // While typing, the pair goes into the text: nothing is committed.
+        for (const int way : {0, 1, 2}) {
+            MixComposer typing(&table);
+            typing.SetConverter(&converter);
+            typing.SetLiveConversion(way == 1);
+            if (way == 2) typing.SetChunkJudge(&judge);
+            Type(typing, L"kaigi");
+            Require(typing.InsertBracketPair(L'['), "the pair goes in while typing");
+            Type(typing, L"naiyou");
+            RequireText(typing.ReportReading(), L"かいぎ「ないよう」", "typed between the brackets, still in the text");
+            Require(typing.IsComposing(), "nothing committed");
+        }
     }
 
-    JapaneseComposer composer(&table);
+    MixComposer composer(&table);
     composer.SetConverter(&converter);
-    composer.SetMixedTyping(&judge);
+    composer.SetChunkJudge(&judge);
     Type(composer, L"push");
     composer.Convert();
     RequireText(composer.Commit(), L"Push", "English that starts a sentence gets a capital, and no space after");
@@ -1511,7 +1729,7 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     composer.Convert();
     RequireText(composer.Commit(), L" push.", "punctuation after English stays English; English after English is spaced");
     Type(composer, L"push.");
-    RequireText(composer.Commit(), L" Push.", "and so on Enter (a new sentence)");
+    RequireText(composer.Commit(), L" push.", "Enter commits it as shown, spaced after English");
     composer.ForgetContext();
     composer.SetSentenceStart(true);
     Type(composer, L"push");
@@ -1523,8 +1741,9 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     Require(converted.front().english && !converted.back().english, "the English phrase is marked English, its space not");
     Type(composer, L"kikai");
     const auto held = composer.Segments();
-    Require(held.size() == 2 && held.front().settled && held.front().text == L"Push",
-            "Mix holds the chunks before the one typed until Enter");
+    Require(held.size() == 2 && held.front().settled && held.front().text == L"push",
+            "Mix holds the chunks before the one typed until Enter; with Japanese after it, the sentence's first "
+            "English shows in lower case, as it is committed");
     RequireText(held.back().text, L"きかい",
                 "keys that read clearly as Japanese show as Japanese after English, with no space before them");
     Require(held.front().english && !held.back().english, "the held English chunk is English, the kana typed after it not");
@@ -1550,30 +1769,24 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     }
     composer.Clear();
     {
-        // Mix AI: on Enter, a model trained for conversion chooses among the
-        // sentence's texts, reading the keys and only what came before it.
+        // Mix AI on: Enter still commits the sentence as shown; the model
+        // does not choose another text for it.
         struct PickSecond final : tekito::japanese::AiJudge {
             std::size_t Top() const noexcept override { return 10; }
             double Margin() const noexcept override { return 2.0; }
             bool Writes() const noexcept override { return true; }
-            std::optional<tekito::japanese::AiConversion> Convert(std::wstring_view reading,
-                                                                 std::span<const std::wstring> sentences,
-                                                                 std::wstring_view context, bool write) const override {
-                keys = reading;
-                before = context;
+            std::optional<tekito::japanese::AiConversion> Convert(std::wstring_view, std::span<const std::wstring> sentences,
+                                                                 std::wstring_view, bool) const override {
                 asked.assign(sentences.begin(), sentences.end());
-                wrote = write;
                 tekito::japanese::AiConversion answer;
                 for (std::size_t i = 0; i < sentences.size(); ++i) answer.scores.push_back(i == 1 ? 0.0 : -10.0);
                 return answer;
             }
-            mutable std::wstring keys, before;
             mutable std::vector<std::wstring> asked;
-            mutable bool wrote{true};
         } picker;
-        JapaneseComposer mixed(&table);
+        MixComposer mixed(&table);
         mixed.SetConverter(&converter);
-        mixed.SetMixedTyping(&judge);
+        mixed.SetChunkJudge(&judge);
         mixed.SetRecentText(L"前の文。");
         mixed.SetAiJudge(&picker, false);
         mixed.SetMixAi(true, 2.0);
@@ -1581,18 +1794,11 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         mixed.Convert();
         Type(mixed, L"wo");
         mixed.Convert();
-        const auto chosen = mixed.Commit();
-        Require(picker.asked.size() >= 2 && chosen == picker.asked[1], "Mix commits the text the model chose on Enter");
-        Require(picker.before == L"前の文。", "the model reads what came before the sentence, not its own chunks");
-        Require(picker.keys == L"take wo" && !picker.wrote, "it reads the keys typed and is asked only for scores");
-        mixed.SetMixAi(false);
-        picker.asked.clear();
-        Type(mixed, L"take");
-        mixed.Convert();
-        Type(mixed, L"wo");
-        mixed.Convert();
-        (void)mixed.Commit();
-        Require(picker.asked.empty(), "with the setting off the model is not asked");
+        std::wstring shown;
+        for (const auto& segment : mixed.Segments()) shown += segment.text;
+        const auto committed = mixed.Commit();
+        Require(picker.asked.empty(), "Enter does not ask the model to judge the sentence again");
+        RequireText(committed, shown, "Mix commits the sentence as shown on Enter");
     }
     composer.ForgetContext();
     composer.SetSentenceStart(false);
@@ -1698,16 +1904,17 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     RequireText(JapaneseComposer::SpacedEnglish(L"", L"I want to go"), L"I want to go", "English stays");
     {
         // A chunk that reads both ways, Japanese in a Japanese sentence
-        // (kikai, here an English word too): the English picked once is
-        // first the next time, and Japanese again once that is picked.
+        // (kikai, here an English word too): the English picked is first the
+        // next time (picked twice for an everyday Japanese word), and
+        // Japanese again once that is picked.
         struct BothWays final : tekito::IFrequencyProvider {
             double Score(std::wstring_view word) const noexcept override { return word == L"kikai" ? 3.0 : 0.0; }
         } both;
         const tekito::japanese::ChunkJudge bothJudge(table, converter, nullptr, both, nullptr);
         tekito::japanese::JapaneseLearningStore learning;
-        JapaneseComposer learner(&table);
+        MixComposer learner(&table);
         learner.SetConverter(&converter);
-        learner.SetMixedTyping(&bothJudge);
+        learner.SetChunkJudge(&bothJudge);
         learner.SetLearning(&learning);
         const auto typed = [&] {
             learner.ForgetContext();
@@ -1720,18 +1927,26 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
             for (const auto& s : learner.Segments()) text += s.text;
             return text;
         };
+        const auto pickEnglish = [&] {
+            bool picked = false;
+            for (int i = 0; i < 12 && !picked; ++i) {
+                learner.NextCandidate();
+                std::wstring text;
+                for (const auto& s : learner.Segments()) text += s.text;
+                picked = text.find(L"kikai") != std::wstring::npos;
+            }
+            learner.Commit();
+            return picked;
+        };
         const auto first = typed();
         Require(first.find(L"kikai") == std::wstring::npos, "the second kikai is Japanese at first");
-        bool picked = false;
-        for (int i = 0; i < 12 && !picked; ++i) {
-            learner.NextCandidate();
-            std::wstring text;
-            for (const auto& s : learner.Segments()) text += s.text;
-            picked = text.find(L"kikai") != std::wstring::npos;
+        Require(pickEnglish(), "and its English is among the choices");
+        Require(learning.Language(L"kikai") && learning.Language(L"kikai")->toEnglish == 1, "the pick is learned");
+        if (bothJudge.EverydayJapanese(L"kikai")) {
+            Require(typed().find(L"kikai") == std::wstring::npos, "everyday Japanese stays first after one pick");
+            Require(pickEnglish(), "and is picked again");
         }
-        Require(picked, "and its English is among the choices");
-        learner.Commit();
-        Require(typed().find(L"kikai") != std::wstring::npos, "once picked, the English comes first");
+        Require(typed().find(L"kikai") != std::wstring::npos, "then the English comes first");
         learner.Clear();
         for (int round = 0; round < 2; ++round) {
             const bool english = typed().find(L"kikai") != std::wstring::npos;
@@ -1747,7 +1962,7 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         Require(typed().find(L"kikai") == std::wstring::npos, "and Japanese again once Japanese is picked over it");
         learner.Clear();
     }
-    composer.SetMixedTyping(nullptr);
+    composer.SetChunkJudge(nullptr);
     Type(composer, L"push");
     composer.Convert();
     Require(composer.Preedit() != L"push", "without mixed typing the keys are romaji");
@@ -1903,7 +2118,7 @@ void TestPrediction(const RomajiTable& table, const MiniPack& pack) {
             "words that start with ありが are predicted");
 
     tekito::japanese::JapaneseLearningStore learning;
-    JapaneseComposer composer(&table);
+    MixComposer composer(&table);
     composer.SetConverter(&converter);
     composer.SetLearning(&learning);
     Type(composer, L"a");
@@ -1951,7 +2166,7 @@ void TestPrediction(const RomajiTable& table, const MiniPack& pack) {
         double Score(std::wstring_view) const noexcept override { return 0.0; }
     } noWords;
     const tekito::japanese::ChunkJudge judge(table, converter, nullptr, noWords, nullptr);
-    composer.SetMixedTyping(&judge, 0);
+    composer.SetChunkJudge(&judge, 0);
     Type(composer, L"ariga");
     composer.NextPrediction();
     const auto picked = composer.Predictions()[*composer.ChosenPrediction()].text;
@@ -1963,7 +2178,7 @@ void TestPrediction(const RomajiTable& table, const MiniPack& pack) {
     const auto second = composer.Predictions()[*composer.ChosenPrediction()].text;
     const auto sentence = composer.Commit();
     Require(sentence.ends_with(second), "after another chunk too");
-    composer.SetMixedTyping(nullptr, 0);
+    composer.SetChunkJudge(nullptr, 0);
 }
 
 void TestUserWords(const RomajiTable& table, const MiniPack& pack) {
@@ -2193,10 +2408,7 @@ void TestComposerLearning(const RomajiTable& table, const MiniPack& pack) {
     composer.Convert();
     composer.PreviousCandidate();
     Require(composer.CanForgetChosen(), "a learned candidate can be forgotten");
-    tekito::japanese::KeyPress forget;
-    forget.key = tekito::japanese::KeyPress::Key::Delete;
-    forget.command = true;
-    forget.control = true;
+    const auto forget = tekito::japanese::KeyPress::Of(tekito::keys::Key::Delete, tekito::keys::kCtrl);
     const auto command = tekito::japanese::TranslateKey(composer, forget, {});
     Require(command && command->action == tekito::japanese::KeyCommand::Action::ForgetChosen, "with Ctrl+Delete");
     (void)tekito::japanese::ApplyKey(composer, *command);
@@ -2410,7 +2622,7 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
     using tekito::SpecialConversions;
     using Language = SpecialConversions::Language;
     SpecialConversions special;
-    Require(special.Load(tekito::ExternalLexiconProvider::PackDirectory(L"special-conversions") / L"rules.tsv"),
+    Require(special.Load(tekito::PackDirectory(L"special-conversions") / L"rules.tsv"),
             "the special-conversions pack loads");
 
     const LocalTime morning{2026, 9, 29, 6, 5};  // a Tuesday
@@ -2500,7 +2712,7 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
             "emoticons by reading, and all of them for かおもじ");
     // The kaomoji pack adds to them, after Mozc's, each face once.
     const auto mozcSmiles = special.Emoticons(L"にこにこ");
-    Require(special.Load(tekito::ExternalLexiconProvider::PackDirectory(L"kaomoji") / L"rules.tsv"),
+    Require(special.Load(tekito::PackDirectory(L"kaomoji") / L"rules.tsv"),
             "the kaomoji pack loads after it");
     const auto smiles = special.Emoticons(L"にこにこ");
     Require(smiles.size() > mozcSmiles.size() && std::equal(mozcSmiles.begin(), mozcSmiles.end(), smiles.begin()) &&
@@ -2682,6 +2894,19 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
         Require(kana && std::any_of(kana->begin(), kana->end(), [](const auto& c) { return c.text == L"\x2169\x2164"; }) &&
                     std::any_of(kana->begin(), kana->end(), [](const auto& c) { return c.text == L"\x246E"; }),
                 "a number read in kana has its Roman and circled forms");
+        half.Clear();
+        // 兆 is a unit as 万 and 億 are, larger first (さんちょうごせんおく).
+        const auto readsAs = [&](const wchar_t* keys, std::wstring_view text) {
+            Type(half, keys);
+            half.Convert();
+            const auto* list = half.FocusedCandidates();
+            const bool found = list && std::any_of(list->begin(), list->end(), [&](const auto& c) { return c.text == text; });
+            half.Clear();
+            return found;
+        };
+        Require(readsAs(L"ittyou", L"一兆") && readsAs(L"zyuttyou", L"十兆") &&
+                    readsAs(L"santyougosennoku", L"三兆五千億") && readsAs(L"ittyou", L"1000000000000"),
+                "兆 reads as a number unit");
     }
     {
         // Letters read by their names are offered as the letters.
@@ -2739,6 +2964,60 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
         Require(!phrases.empty() && std::any_of(phrases[0].candidates.begin(), phrases[0].candidates.end(),
                                                 [](const auto& c) { return c.text.starts_with(L"一切"); }),
                 "一切 is offered");
+    }
+
+    // Counters from the dictionary (the pack's counter-ids.txt and
+    // number-ids.txt): a number read in kana before any of them is a number
+    // (にけん: 2件, にひき: 2匹), but a word written as a number and a counter
+    // that the dictionary does not have as a number stays (十分, 九州).
+    {
+        auto numbered = converter;
+        const auto miniPack = std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-mini";
+        const auto parts = tekito::japanese::UserPartsOfSpeech::Load(miniPack / L"pos.tsv");
+        numbered.SetNumberWord(tekito::japanese::JapaneseConverter::NumberWord{parts.Number()->left, parts.Number()->right,
+                                                                              parts.Number()->cost});
+        const auto first = [&](const auto& with, std::wstring_view reading) {
+            const auto phrases = with.Convert(reading);
+            return phrases.empty() || phrases[0].candidates.empty() ? std::wstring() : phrases[0].candidates[0].text;
+        };
+        Require(first(numbered, L"にけん") != L"2件", "without the lists only the fixed counters count (件 is not one)");
+        Require(numbered.LoadCounterParts(miniPack), "the test pack's counter lists load");
+        RequireText(first(numbered, L"にけん"), L"2件", "にけん is 2件");
+        RequireText(first(numbered, L"にひき"), L"2匹", "にひき is 2匹");
+        {
+            const auto typed = numbered.Convert(L"2けん");
+            Require(typed.size() == 1 && !typed[0].candidates.empty() && typed[0].candidates[0].text == L"2件",
+                    "digits typed and their counter are one phrase (2件)");
+        }
+        RequireText(first(numbered, L"じゅうぶん"), L"十分", "じゅうぶん stays 十分 (enough)");
+        {
+            // 九州 is a place: the number style leaves it (9州 is only 9 and
+            // the counter 州, after it).
+            const auto phrases = numbered.Convert(L"きゅうしゅう");
+            Require(!phrases.empty(), "きゅうしゅう converts");
+            const auto& list = phrases[0].candidates;
+            const auto at = [&](std::wstring_view text) {
+                return std::find_if(list.begin(), list.end(), [&](const auto& c) { return c.text == text; }) - list.begin();
+            };
+            Require(at(L"九州") < at(L"9州"), "九州 stays 九州");
+        }
+        auto missing = converter;
+        Require(!missing.LoadCounterParts(miniPack / L"missing"), "a pack without the lists keeps the fixed counters");
+    }
+
+    // A word typed alone: with a cost for each phrase growing with its
+    // length, fewer phrases come first; a sentence keeps its phrases.
+    {
+        auto alone = converter;
+        const auto parts = tekito::japanese::UserPartsOfSpeech::Load(std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-mini" / L"pos.tsv");
+        alone.SetJoinedStart(parts.For(tekito::japanese::UserWordKind::Noun)->right, 1000);
+        auto plain = alone;
+        alone.SetPhraseCost(0, 1000);
+        Require(plain.Convert(L"じまる").size() == 2 && alone.Convert(L"じまる").size() == 1,
+                "two words typed alone become one phrase");
+        Require(alone.Convert(L"がお").size() == plain.Convert(L"がお").size(), "a particle first is no word alone");
+        Require(alone.Convert(L"きかいがとまる").size() == plain.Convert(L"きかいがとまる").size(),
+                "a sentence keeps its phrases");
     }
 
     // Postal codes: the addresses they cover, from the japanese-zipcode pack.
@@ -2811,7 +3090,7 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
     std::size_t rows = 0;
     for (std::string line; std::getline(expected, line); ++rows) {
         const std::size_t tab = line.find('\t'), second = line.find('\t', tab + 1);
-        const std::wstring text = tekito::japanese::FromUtf8(std::string_view(line).substr(0, tab));
+        const std::wstring text = tekito::FromUtf8(std::string_view(line).substr(0, tab));
         std::vector<std::uint32_t> ids;
         std::istringstream pieces(line.substr(tab + 1, second - tab - 1));
         for (std::uint32_t id = 0; pieces >> id;) ids.push_back(id);
@@ -2883,6 +3162,56 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
     Require(!converter.Align(L"きかいがとまる", L"機械が止まった").has_value(), "a text that is not the reading lines up with nothing");
 }
 
+// The one list of romaji slips the three slip finders share: each slip
+// undone and its kind, the Japanese kinds (ん, っ, long vowels) apart.
+void TestKeySlips() {
+    using tekito::japanese::ClassifyKeySlip;
+    using tekito::japanese::KeySlipKind;
+    const auto kind = [](std::wstring_view typed, std::size_t begin, std::size_t end, std::wstring_view with) {
+        return ClassifyKeySlip(typed, begin, end, with);
+    };
+    Require(kind(L"jaze", 0, 1, L"k") == KeySlipKind::NearKey, "a neighboring key");
+    Require(kind(L"miro", 3, 4, L"u") == KeySlipKind::OtherVowel, "a vowel for another");
+    Require(kind(L"kaze", 0, 1, L"w") == KeySlipKind::OtherKey, "a key far away");
+    Require(kind(L"kta", 1, 1, L"i") == KeySlipKind::DroppedVowel, "a vowel left out");
+    Require(kind(L"katan", 2, 2, L"n") == KeySlipKind::DroppedN, "the n of ん left out before a consonant");
+    Require(kind(L"kakunino", 7, 7, L"n") == KeySlipKind::DroppedNn, "the second n of nn left out before a vowel");
+    Require(kind(L"nomiai", 4, 4, L"t") == KeySlipKind::DroppedConsonant, "a consonant left out");
+    Require(kind(L"mota", 2, 2, L"t") == KeySlipKind::DroppedDouble && kind(L"mota", 3, 3, L"t") == KeySlipKind::DroppedDouble,
+            "the doubled consonant of っ left out, either side of the key");
+    Require(kind(L"kyo", 3, 3, L"u") == KeySlipKind::DroppedLong, "the u of a long vowel left out");
+    Require(kind(L"ookuru", 1, 2, L"") == KeySlipKind::Repeated && kind(L"ookuru", 0, 1, L"") == KeySlipKind::Repeated,
+            "a key typed twice, either of the two");
+    Require(kind(L"kaiser", 4, 5, L"") == KeySlipKind::ExtraNear, "an extra key beside its neighbor");
+    Require(kind(L"kaper", 2, 3, L"") == KeySlipKind::ExtraOther, "any other extra key");
+    Require(kind(L"kaer", 2, 4, L"re") == KeySlipKind::Swapped, "two keys swapped");
+    Require(!kind(L"kare", 0, 2, L"xy").has_value(), "two keys changed is no one slip");
+
+    // Every slip at a key, undone: what the lattice and the list look for,
+    // and the far keys only when asked for.
+    tekito::japanese::KeySlipCosts costs;
+    std::vector<tekito::japanese::KeySlipEdit> edits;
+    tekito::japanese::KeySlipsAt(L"miro", 3, costs, false, edits);
+    const auto has = [&](std::wstring_view with, KeySlipKind k) {
+        return std::any_of(edits.begin(), edits.end(), [&](const auto& e) { return e.with == with && e.kind == k; });
+    };
+    Require(has(L"u", KeySlipKind::OtherVowel) && has(L"p", KeySlipKind::NearKey) && !has(L"z", KeySlipKind::OtherKey),
+            "a vowel or a neighbor for the key, no far key");
+    Require(has(L"", KeySlipKind::ExtraOther) && has(L"n", KeySlipKind::DroppedConsonant), "the key extra, a key left out");
+    edits.clear();
+    tekito::japanese::KeySlipsAt(L"miro", 3, costs, true, edits);
+    Require(has(L"z", KeySlipKind::OtherKey), "far keys when asked for");
+    costs.vowelsReplaced = false;
+    costs.consonantsDropped = false;
+    edits.clear();
+    tekito::japanese::KeySlipsAt(L"miro", 3, costs, false, edits);
+    Require(!has(L"a", KeySlipKind::OtherVowel) && has(L"i", KeySlipKind::NearKey) && !has(L"k", KeySlipKind::DroppedConsonant),
+            "vowels and consonants left alone when turned off");
+
+    Require(costs.Set("near-key=4.5") && costs.Cost(KeySlipKind::NearKey) == 4.5, "a kind's cost set by name");
+    Require(!costs.Set("near=4.5") && !costs.Set("near-key=x"), "an unknown kind or a bad number is refused");
+}
+
 // The slip finder (japanese-slips): ln p of kana by the n-grams and the
 // LSTM as tests/data/ja/make-japanese-slips-mini.py worked them out, the
 // readings it offers, and the composer going back to what was typed.
@@ -2896,7 +3225,7 @@ void TestKanaSlips(const RomajiTable& table, const MiniPack& pack) {
     for (std::string line; std::getline(expected, line); ++rows) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const std::size_t tab = line.find('\t'), second = line.find('\t', tab + 1);
-        const std::wstring kana = tekito::japanese::FromUtf8(std::string_view(line).substr(0, tab));
+        const std::wstring kana = tekito::FromUtf8(std::string_view(line).substr(0, tab));
         const double ngram = std::stod(line.substr(tab + 1, second - tab - 1));
         const double neural = std::stod(line.substr(second + 1));
         Require(std::abs(slips.NgramLogProbability(kana) - ngram) < 0.01, ("n-gram ln p of " + Utf8(kana)).c_str());
@@ -2909,7 +3238,7 @@ void TestKanaSlips(const RomajiTable& table, const MiniPack& pack) {
     // its edits made.
     const std::wstring typed = L"kyouhaiitenkideune.";
     const auto found = slips.Find(typed, table, 5);
-    Require(!found.empty() && found.front().keys == typed && found.front().edits.empty(), "the typed keys come first");
+    Require(!found.empty() && found.front().keys == typed && found.front().edits.empty() && found.front().cost == 0, "the typed keys come first");
     for (std::size_t i = 1; i < found.size(); ++i) {
         std::wstring keys;
         std::size_t at = 0;
@@ -2920,6 +3249,7 @@ void TestKanaSlips(const RomajiTable& table, const MiniPack& pack) {
         keys += typed.substr(at);
         Require(keys == found[i].keys && keys != typed, "a reading is the typed keys with its edits");
         Require(found[i].edits.size() <= 2, "at most two slips are undone");
+        Require(found[i].cost > 0, "a reading says what its slips cost");
         Require(i == 1 || found[i].score <= found[i - 1].score, "readings come best first");
     }
     Require(slips.Find(std::wstring(400, L'a'), table, 5).empty(), "very long input is left alone");
@@ -2974,7 +3304,8 @@ void TestMixEnglishSlips(const RomajiTable& table, const MiniPack& pack) {
     const tekito::ExternalFrequencyProvider scores(tekito::ExternalFrequencyProvider::DefaultPath());
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
     const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);
-    const tekito::japanese::ChunkJudge judge(table, converter, &keys, scores, nullptr);
+    tekito::japanese::ChunkJudge judge(table, converter, &keys, scores, nullptr);
+    UseTestWeights(judge);
     const auto channel = judge.Judge(L"chaannel", 0, true, &spelling);
     Require(channel.english && channel.written == L"channel", "chaannel in Japanese is channel with a key typed twice");
     const auto review = judge.Judge(L"reviw", 1, true, &spelling, L"code ");
@@ -2985,7 +3316,7 @@ void TestMixEnglishSlips(const RomajiTable& table, const MiniPack& pack) {
 // everywhere, or, for a word that is plain English too, only in Japanese.
 void TestWrittenForms(const RomajiTable& table, const MiniPack& pack) {
     tekito::japanese::WrittenForms forms;
-    Require(forms.Open(tekito::ExternalLexiconProvider::PackDirectory(L"written-forms")), "the written-forms pack opens");
+    Require(forms.Open(tekito::PackDirectory(L"written-forms")), "the written-forms pack opens");
     const auto nvidia = forms.Find(L"nvidia");
     Require(nvidia && nvidia->written == L"NVIDIA" && !nvidia->japaneseOnly, "nvidia is NVIDIA everywhere");
     const auto wifi = forms.Find(L"wifi");
@@ -3001,8 +3332,8 @@ void TestWrittenForms(const RomajiTable& table, const MiniPack& pack) {
     Require(asrock.english && asrock.written == L"ASRock", "asrock is ASRock");
     const auto uefi = judge.Judge(L"uefi", 0, true);
     Require(uefi.english && uefi.written == L"UEFI", "an acronym that reads as romaji is English (uefi: UEFI, not 上フィ)");
-    RequireText(judge.Judge(L"line", 0, true).written, L"LINE", "line in Japanese is LINE");
-    RequireText(judge.Judge(L"line", 2, false).written, L"line", "and line in an English sentence stays line");
+    RequireText(judge.SpelledEnglish(L"line", 0, true, nullptr, {}), L"LINE", "line in Japanese is LINE");
+    RequireText(judge.SpelledEnglish(L"line", 2, false, nullptr, {}), L"line", "and line in an English sentence stays line");
 
     // A word English writes with a hyphen, typed without it, stays as typed
     // (either is right) and is offered with it, as written (usbc: USB-C).
@@ -3059,10 +3390,11 @@ void TestWrittenForms(const RomajiTable& table, const MiniPack& pack) {
     std::filesystem::remove(unusualFile, ignored);
 }
 
-// A loanword written in katakana as its romaji spells it (anime: アニメ)
-// is Japanese in Mix, unless Japanese text writes it in Latin letters
-// (amazon: Amazon). The counts come from a japanese-english pack written
-// here; the words from the mini dictionary (あにめをみた, あまぞんでかった).
+// How often Japanese text writes a word in Latin letters tells a loanword
+// (anime: アニメ) from a name Mix writes as English (amazon: Amazon), by
+// weights of known values. The counts come from a japanese-english pack
+// written here; the words from the mini dictionary (あにめをみた,
+// あまぞんでかった).
 void TestOwnKatakana(const RomajiTable& table, const MiniPack& pack) {
     const auto dir = std::filesystem::temp_directory_path() / L"tekito-test-japanese-english";
     std::filesystem::create_directories(dir);
@@ -3082,13 +3414,19 @@ void TestOwnKatakana(const RomajiTable& table, const MiniPack& pack) {
         }
     } scores;
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
-    const tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, &names);
+    auto weights = TestWeights(false);
+    weights.writtenInJapanese = -3;
+    weights.inJapaneseText = 3;
+    tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, &names);
+    judge.SetWeights(weights, weights);
     const auto anime = judge.Judge(L"anime", 0, true);
     Require(!anime.english, "anime, which Japanese writes アニメ, is Japanese in a Japanese sentence");
     const auto amazon = judge.Judge(L"amazon", 0, true);
     Require(amazon.english, "amazon, which Japanese text writes in Latin letters, is English");
-    const tekito::japanese::ChunkJudge noCounts(table, converter, nullptr, scores, nullptr);
-    Require(noCounts.Judge(L"anime", 0, true).english, "without the counts a katakana loanword is English, as before");
+    tekito::japanese::ChunkJudge noCounts(table, converter, nullptr, scores, nullptr);
+    noCounts.SetWeights(weights, weights);
+    Require(noCounts.Judge(L"anime", 0, true).english == noCounts.Judge(L"amazon", 0, true).english,
+            "without the counts nothing tells them apart");
     std::error_code ignored;
     std::filesystem::remove_all(dir, ignored);
 }
@@ -3191,17 +3529,35 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
             return 0.0;
         }
     } scores;
-    const tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
+    tekito::japanese::ChunkJudge judge(table, converter, nullptr, scores, nullptr);
+    UseTestWeights(judge);
     const auto sake = judge.Judge(L"sake", 0);
-    Require(!sake.english && sake.either, "sake reads both ways and is taken as Japanese");
+    Require(!sake.english && sake.Either(), "sake reads both ways and is taken as Japanese");
+    {
+        using Verdict = tekito::japanese::ChunkJudge::Verdict;
+        Require(sake.verdict == Verdict::Undecided && std::abs(sake.margin) < 4.0,
+                "a chunk close to both languages is undecided, by its margin");
+        const auto unknown = judge.Judge(L"qzxv", 0);
+        Require(unknown.verdict == Verdict::Unknown && unknown.Either(),
+                "keys neither language reads, with no English word, are unknown: both offered");
+        const auto push = judge.Judge(L"push", 0);
+        Require(push.english && push.verdict == Verdict::English && push.margin >= 4.0,
+                "a common English word that makes no Japanese is sure English");
+        const auto start = judge.Judge(L"sake", 0, false);
+        const auto alone = judge.JudgeSentence({L"sake"});
+        Require(alone.size() == 1 && alone[0].verdict == start.verdict && std::abs(alone[0].margin - start.margin) < 1e-9,
+                "a sentence of one chunk is as sure as Space makes it");
+    }
     const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);
     {
-        JapaneseComposer composer(&table);
+        MixComposer composer(&table);
         composer.SetConverter(&converter);
         composer.SetKeyConverter(&keys);
-        composer.SetMixedTyping(&judge);
+        composer.SetChunkJudge(&judge);
         Type(composer, L"sake");
         composer.Convert();
+        Require(!composer.Segments().empty() && composer.Segments().front().undecided,
+                "a converted chunk not sure of its language is marked so");
         composer.ShowCandidates();
         const auto* list = composer.FocusedCandidates();
         Require(list && list->size() >= 2 && (*list)[1].otherLanguage &&
@@ -3252,6 +3608,85 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
         RequireText(composer.Commit(), together, "Japanese chunks read as one sentence on Enter");
         composer.ForgetContext();
 
+        // The sentence checked again as a whole is offered in the last
+        // chunk's list, when it reads otherwise than shown; picked, it is
+        // what shows and what Enter commits.
+        const auto typeChunks = [&](std::initializer_list<const wchar_t*> chunks) {
+            for (const auto* chunk : chunks) {
+                Type(composer, chunk);
+                composer.Convert();
+            }
+            composer.ShowCandidates();
+        };
+        const auto sentenceAt = [&]() -> std::optional<std::size_t> {
+            const auto* candidates = composer.FocusedCandidates();
+            for (std::size_t c = 0; candidates && c < candidates->size(); ++c) {
+                if ((*candidates)[c].sentence) return c;
+            }
+            return std::nullopt;
+        };
+        const auto shownText = [&] {
+            std::wstring text;
+            for (const auto& segment : composer.Segments()) text += segment.text;
+            return text;
+        };
+        // Not with the chunks shown read again as they go on
+        // (SetRejudgeSettled): those already read as the sentence does.
+        composer.SetRejudgeSettled(false);
+        std::vector<std::wstring> offeredSentences;
+        bool anyOffered = false;
+        // hashi alone is はし; read with wataru, 橋.
+        for (const auto chunks : {std::initializer_list<const wchar_t*>{L"hashi", L"wo", L"wataru"},
+                                  std::initializer_list<const wchar_t*>{L"kami", L"wo", L"kiru"}}) {
+            typeChunks(chunks);
+            const std::wstring shown = shownText();
+            const auto offered = sentenceAt();
+            if (offered) {
+                anyOffered = true;
+                const std::wstring sentence = (*composer.FocusedCandidates())[*offered].text;
+                Require(sentence != shown, "a sentence is offered only when it reads otherwise than shown");
+                offeredSentences.push_back(sentence);
+                composer.SelectCandidate(*offered);
+                RequireText(shownText(), sentence, "the sentence picked shows whole");
+                RequireText(composer.Commit(), sentence, "the sentence picked is committed");
+                // Typed on, the sentence picked stays as it is.
+                composer.ForgetContext();
+                typeChunks(chunks);
+                composer.SelectCandidate(*sentenceAt());
+                Type(composer, L"yo");
+                RequireText(composer.Commit(), sentence + L"よ", "a chunk typed after it joins the sentence picked");
+            } else {
+                RequireText(composer.Commit(), shown, "Enter commits the chunks as shown");
+            }
+            composer.Clear();
+            composer.ForgetContext();
+        }
+        Require(anyOffered, "the sentence read as a whole is offered where the chunks read it otherwise");
+        composer.SetRejudgeSettled(true);
+        for (const auto chunks : {std::initializer_list<const wchar_t*>{L"hashi", L"wo", L"wataru"},
+                                  std::initializer_list<const wchar_t*>{L"kami", L"wo", L"kiru"}}) {
+            typeChunks(chunks);
+            std::erase(offeredSentences, composer.Commit());
+            composer.ForgetContext();
+        }
+        Require(offeredSentences.empty(), "with the chunks shown read again, they show as the sentence reads them");
+        // A lone kana shows as kana until enough follows to tell its word:
+        // with only a particle after it, it stays; then it is read with them.
+        typeChunks({L"ha", L"ga"});
+        RequireText(shownText(), L"はが", "a lone kana before a particle alone stays kana");
+        Type(composer, L"itai");
+        composer.Convert();
+        const std::wstring told = composer.Commit();
+        Require(!told.empty() && told.front() != L'は' && told.substr(1, 1) == L"が",
+                "read again as a word with what follows (歯が痛い with the sentence check)");
+        composer.ForgetContext();
+        composer.SetSentenceCandidate(false);
+        typeChunks({L"hashi", L"wo", L"wataru"});
+        Require(!sentenceAt(), "no sentence is offered with the setting off");
+        composer.Clear();
+        composer.ForgetContext();
+        composer.SetSentenceCandidate(true);
+
         Type(composer, L"push");
         composer.Convert();
         composer.ShowCandidates();
@@ -3277,11 +3712,13 @@ int main(int argc, char** argv) {
     TestDictionary(*pack);
     TestAddedWords(*pack);
     TestDamagedPacks();
+    TestHomophoneCounters();
     TestConversion(*pack);
+    TestReadingAlternationsInConversion(*pack);
     TestComposerConversion(*table, *pack);
     TestKeys(*table, *pack);
     TestListColumns(*table, *pack);
-    TestMarkLeft(*table, *pack);
+    TestMarksDoNotCommit(*table, *pack);
     TestWidthMarks();
     TestLiveConversion(*table, *pack);
     TestAddresses(*table, *pack);
@@ -3299,6 +3736,8 @@ int main(int argc, char** argv) {
     TestUserWords(*table, *pack);
     TestSpecialConversions(*table, *pack);
     TestSentenceReranker(*table, *pack);
+    TestReadingAlternations();
+    TestKeySlips();
     TestKanaSlips(*table, *pack);
     TestCandidateOrder(*table, *pack);
     TestMixEnglishSlips(*table, *pack);

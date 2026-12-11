@@ -68,6 +68,9 @@ one (or Ctrl+Space, Ctrl+Shift+Space, or none). It goes round the modes
 checked under **Settings → General → Switch order**, in that order. On a
 Japanese keyboard, Henkan switches to Japanese, Muhenkan to English, and
 Hiragana to Japanese in hiragana (katakana with Shift).
+**Settings → Keys & typing → Key settings** makes the keys work like the
+Japanese input you know (AT style, MS style), and each key can be changed
+under **Advanced → Change the keys**.
 
 Japanese input is optional. Without it, TEKITO has Auto and Direct only.
 TEKITO stays off in terminals, in apps running as administrator, and in the
@@ -151,6 +154,10 @@ list for the phrase in focus.
 - **Your words and your way.** The conversion you pick comes first next
   time. Add your own words under **Settings → Dictionary & learning**, and
   import words exported from Microsoft IME, Google Japanese Input or ATOK.
+- **Words from files.** Words in TSV files (reading, tab, word) show as
+  candidates as soon as a file changes, so a script of yours can keep words
+  such as the weather up to date. **Settings → Dictionary & learning →
+  Advanced**.
 - **Numbers, dates and symbols.** 3こ becomes 3個 and 100えん 100円, in the
   style set under **Settings → Formatting**, where the kanji used (by
   school year, 常用, 人名用) are set too. きょう and いま offer the date and
@@ -224,7 +231,7 @@ NPU. See [the privacy notice](PRIVACY.md).
 
 ## Install
 
-Download `TEKITO-1.1.2-full-installer.exe` from
+Download `TEKITO-1.2.0-full-installer.exe` from
 [Releases](https://github.com/Capitata-dev/tekito/releases/latest) and run it.
 
 - **Add Japanese input** (on when Windows shows Japanese) downloads the
@@ -273,8 +280,12 @@ making a release.
 
 | Path | Contents |
 | --- | --- |
-| `src/Core` | English candidates, ranking and the typing state machine. No Windows code. |
-| `src/Core/Japanese` | Romaji, kana-kanji conversion, slips, predictions and meanings. No Windows code. |
+| `src/Foundation` | UTF-8, Data Pack lookup, data files and keyboard geometry. |
+| `src/English` | English candidates, spelling, typos and ranking. |
+| `src/Japanese` | Japanese text, romaji, dictionaries, conversion, slips, learning and composition. |
+| `src/Special` | Dates, numbers, symbols and sums, for both languages. |
+| `src/Attribution` | Mix: whether each chunk is Japanese or English. |
+| `src/Ai`, `src/Modes` | The optional AI judge; the English Auto state machine. |
 | `src/Tsf` | The TSF text service, the candidate window and the taskbar menu. |
 | `src/UserData` | Settings, the user dictionary and learning, in SQLite. |
 | `apps/tekito-settings` | The Settings window: a Win32 host and a React page in WebView2. |

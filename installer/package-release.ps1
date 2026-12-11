@@ -84,6 +84,7 @@ $documents = [ordered]@{
     "third_party\material-symbols\LICENSE" = Join-Path $repoRoot "third_party\material-symbols\LICENSE"
     "third_party\sqlite3mc\LICENSE" = Join-Path $repoRoot "third_party\sqlite3mc\LICENSE"
     "third_party\monocypher\LICENCE.md" = Join-Path $repoRoot "third_party\monocypher\LICENCE.md"
+    "third_party\mozc-keymap\LICENSE" = Join-Path $repoRoot "third_party\mozc-keymap\LICENSE"
 }
 $scripts = [ordered]@{
     "install.ps1" = Join-Path $PSScriptRoot "install.ps1"

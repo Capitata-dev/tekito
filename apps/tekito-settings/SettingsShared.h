@@ -16,13 +16,14 @@
 #define NOMINMAX
 #endif
 
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
-#include "Core/Japanese/AiJudge.h"
-#include "Core/Japanese/JapaneseData.h"
-#include "Core/Japanese/RomajiTable.h"
+#include "Foundation/DataPacks.h"
+#include "Ai/AiJudge.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Romaji/RomajiTable.h"
 #include "Dictionary/ExternalDictionaryProvider.h"
 #include "apps/tekito-settings/Companion.h"
+#include "Settings/ModeSettings.h"
+#include "Settings/SettingsSchema.h"
 #include "UserData/AiModelInstall.h"
 #include "UserData/DataPackValidation.h"
 #include "UserData/KeyboardLayout.h"

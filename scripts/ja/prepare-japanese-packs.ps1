@@ -65,11 +65,6 @@ python (Join-Path $PSScriptRoot "build-japanese-packs.py") --mozc $mozc --commit
 if ($LASTEXITCODE -ne 0) { throw "build-japanese-packs.py failed with exit code $LASTEXITCODE" }
 Write-Host "Built $Output"
 
-# The parts of speech of suffixes and dependent nouns (Mozc's id.def), so that
-# conversion does not start with one (かに: カニ, not 化に).
-python (Join-Path $PSScriptRoot "build-japanese-dependent-ids.py") --mozc $mozc --pack $Output
-if ($LASTEXITCODE -ne 0) { throw "build-japanese-dependent-ids.py failed with exit code $LASTEXITCODE" }
-
 # Words read in a way they are hardly or only formerly read (天 read あめ), for
 # japanese-jmdict, from JMdict, JMnedict and KANJIDIC2 when they are there.
 $jmdictPack = Join-Path (Split-Path $Output -Parent) "japanese-jmdict"

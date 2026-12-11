@@ -4,12 +4,12 @@
 // TextService*.cpp files); private to them.
 
 #include "Tsf/TextService.h"
-#include "Core/Japanese/JapaneseData.h"
+#include "Japanese/Composition/JapaneseData.h"
 #include "Tsf/ComPtr.h"
 #include "Tsf/Compartments.h"
 #include "Tsf/DisplayAttributes.h"
 #include "Tsf/Diagnostics.h"
-#include "Tsf/EnglishText.h"
+#include "Tsf/JapaneseKeyPress.h"
 #include "Tsf/Globals.h"
 #include "Tsf/TekitoGuids.h"
 #include "UserData/KeyboardLayout.h"
@@ -34,13 +34,6 @@ constexpr GUID kGuidPropInputScope = {0x1713dd5a,
                                       0x68e7,
                                       0x4a5b,
                                       {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
-
-inline bool HasBlockedModifier() {
-    return (GetKeyState(VK_CONTROL) & 0x8000) != 0 ||
-           (GetKeyState(VK_MENU) & 0x8000) != 0 ||
-           (GetKeyState(VK_LWIN) & 0x8000) != 0 ||
-           (GetKeyState(VK_RWIN) & 0x8000) != 0;
-}
 
 // Fields where correcting words would be wrong or unsafe: secrets, and
 // fields that hold addresses, numbers, paths or code rather than prose.
@@ -124,7 +117,10 @@ inline bool ReadCompositionContext(ITfComposition* composition, TfEditCookie edi
     return read;
 }
 
-inline std::wstring ReadSelectionContext(ITfContext* context, TfEditCookie editCookie) {
+// `read`: whether the text could be read (the document's start counts as
+// read; an app that gives no text does not).
+inline std::wstring ReadSelectionContext(ITfContext* context, TfEditCookie editCookie, bool* read = nullptr) {
+    if (read) *read = false;
     if (!context) return {};
     TF_SELECTION selection{};
     ULONG fetched = 0;
@@ -137,7 +133,9 @@ inline std::wstring ReadSelectionContext(ITfContext* context, TfEditCookie editC
     if (FAILED(range->Collapse(editCookie, TF_ANCHOR_START))) return {};
     LONG moved = 0;
     if (FAILED(range->ShiftStart(editCookie, -256, &moved, nullptr))) return {};
-    return ReadRangeText(range.Get(), editCookie);
+    std::wstring text = ReadRangeText(range.Get(), editCookie);
+    if (read) *read = moved == 0 || !text.empty();
+    return text;
 }
 
 inline HRESULT ReplaceTrailingWhitespaceAtSelection(ITfContext* context, TfEditCookie editCookie,
@@ -294,21 +292,17 @@ inline bool IsBuiltInPassThroughProcess(const std::wstring& name) {
     });
 }
 
-inline bool ToggleKeyFor(int key, TF_PRESERVEDKEY& preserved) {
-    switch (key) {
-    case 1:
-        // A US keyboard's stand-in for Hankaku/Zenkaku.
-        preserved = {VK_OEM_3, TF_MOD_ALT};
-        return true;
-    case 2:
-        preserved = {VK_SPACE, TF_MOD_CONTROL};
-        return true;
-    case 3:
-        preserved = {VK_SPACE, TF_MOD_CONTROL | TF_MOD_SHIFT};
-        return true;
-    default:
-        return false;
-    }
+// The preserved key for `chord`: a key with Ctrl or Alt (and Shift); the
+// Japanese keyboard's own keys and Alt alone reach the text service as
+// they are.
+inline bool PreservedKeyFor(keys::KeyChord chord, TF_PRESERVEDKEY& preserved) {
+    if (!chord.Has(keys::kCtrl) && !chord.Has(keys::kAlt)) return false;
+    if (chord.Has(keys::kWin)) return false;
+    const UINT virtualKey = VirtualKeyFor(chord.key);
+    if (!virtualKey) return false;
+    preserved = {virtualKey, (chord.Has(keys::kCtrl) ? TF_MOD_CONTROL : 0u) | (chord.Has(keys::kAlt) ? TF_MOD_ALT : 0u) |
+                                 (chord.Has(keys::kShift) ? TF_MOD_SHIFT : 0u)};
+    return true;
 }
 
 inline ComPtr<ITfCompartment> OpenCloseCompartment(ITfThreadMgr* threadManager) {
@@ -364,24 +358,6 @@ inline void StartEngineDataPreload() {
     } else {
         FreeLibrary(module);
         started = false;
-    }
-}
-
-inline bool IsNavigationKey(WPARAM key) {
-    switch (key) {
-    case VK_LEFT:
-    case VK_RIGHT:
-    case VK_UP:
-    case VK_DOWN:
-    case VK_HOME:
-    case VK_END:
-    case VK_PRIOR:
-    case VK_NEXT:
-    case VK_DELETE:
-    case VK_INSERT:
-        return true;
-    default:
-        return false;
     }
 }
 

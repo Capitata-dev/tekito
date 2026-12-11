@@ -6,7 +6,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Mascot } from "./mascot.jsx";
 import { catalog, navPages, visible } from "./catalog.jsx";
 import { revealHidden } from "./rows.jsx";
-import { settingTags, tagOrder } from "./tags.js";
+import { tagOrder, tagsOf } from "./tags.js";
 import { Button, Card, Heading, LinkRow, Symbol, Tabs, TextBox } from "./ui.jsx";
 
 // Pages outside the catalog that Home also finds: [id, page, icon, name, the
@@ -29,7 +29,6 @@ function otherEntries(t, japaneseInstalled) {
 // egg only by its own names, typed whole.
 function findSettings(ctx, needle, picked) {
   const t = ctx.t;
-  const tagsOf = (entry) => settingTags[entry.id] || [];
   const matches = (entry) => !needle ||
     [entry.title, entry.about, ...(entry.find || []), ...tagsOf(entry).map((tag) => t.tags[tag])]
       .some((name) => typeof name === "string" && name.toLowerCase().includes(needle));

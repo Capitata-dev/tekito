@@ -13,8 +13,8 @@
 //   TekitoAI.exe --convert <model> <device> <file>
 //                       for each line "reading<TAB>sentence...": the model's
 //                       scores and writings, and how long they took
-#include "Core/ExternalLexiconProvider.h"
-#include "Core/Japanese/AiJudge.h"
+#include "Foundation/DataPacks.h"
+#include "Ai/AiJudge.h"
 
 #include "ByteBpe.h"
 
@@ -415,7 +415,7 @@ public:
     bool Load(AiModel which, AiDevice device, std::uint32_t gpu = 0) {
         if (which == loaded_ && device == device_ && gpu == gpu_ && cpu_.session) return true;
         Unload();
-        const auto directory = tekito::ExternalLexiconProvider::PackDirectory(AiModelPack(which));
+        const auto directory = tekito::PackDirectory(AiModelPack(which));
         std::error_code error;
         if (directory.empty() || !std::filesystem::is_regular_file(directory / L"model.onnx", error) ||
             !tokenizer_.Load(directory)) {

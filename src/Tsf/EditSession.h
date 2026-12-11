@@ -1,7 +1,7 @@
 #pragma once
 
-#include "Core/InputStateMachine.h"
-#include "Core/Japanese/JapaneseKeys.h"
+#include "Modes/Auto/InputStateMachine.h"
+#include "Japanese/Composition/JapaneseKeys.h"
 
 #include <msctf.h>
 #include <windows.h>
@@ -17,11 +17,8 @@ struct KeyInput {
     enum class Type {
         Printable,
         Space,
-        ShiftSpace,
-        Tab,
-        ShiftTab,
-        UpArrow,
-        DownArrow,
+        NextCandidate,
+        PreviousCandidate,
         CandidateSelection,
         Backspace,
         Punctuation,
@@ -61,9 +58,6 @@ struct KeyInput {
         // English: `character` opens a bracket that comes with its closing
         // one (UserSettings::bracketPairs).
         BracketPair,
-        // Mix: Enter after an English sentence with the period on Enter on:
-        // the period goes in place of its space, and Enter goes on.
-        MixedEnterPeriod,
     } type;
     wchar_t character{0};
     japanese::KeyCommand japaneseKey;

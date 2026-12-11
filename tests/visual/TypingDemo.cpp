@@ -14,23 +14,24 @@
 // TEKITO_PREVIEW_LANGUAGE=ja shows the Japanese tags.
 //
 // Needs the Data Packs (TEKITO_DATA_PACK_DIR) and a visible desktop.
-#include "Core/ConversionEngine.h"
-#include "Core/DataPackPath.h"
-#include "Core/EnglishSpelling.h"
-#include "Core/InputStateMachine.h"
-#include "Core/Japanese/JapaneseComposer.h"
-#include "Core/Japanese/JapaneseConverter.h"
-#include "Core/Japanese/JapaneseData.h"
-#include "Core/Japanese/JapaneseDictionary.h"
-#include "Core/Japanese/KeyConverter.h"
-#include "Core/Japanese/LanguageModel.h"
-#include "Core/Japanese/Loanwords.h"
-#include "Core/Japanese/Meanings.h"
-#include "Core/Japanese/RomajiTable.h"
-#include "Core/UserDictionary.h"
+#include "English/ConversionEngine.h"
+#include "Foundation/DataPacks.h"
+#include "English/EnglishSpelling.h"
+#include "Modes/Auto/InputStateMachine.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Modes/Mix/MixComposer.h"
+#include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Dictionary/JapaneseDictionary.h"
+#include "Japanese/Slips/KeyConverter.h"
+#include "Japanese/Conversion/LanguageModel.h"
+#include "Japanese/Dictionary/Loanwords.h"
+#include "Japanese/Dictionary/Meanings.h"
+#include "Japanese/Romaji/RomajiTable.h"
+#include "English/UserDictionary.h"
 #include "Tsf/CandidateWindow.h"
-#include "UserData/JapaneseSettings.h"
-#include "UserData/UserSettings.h"
+#include "Settings/ModeSettings.h"
+#include "Settings/UserSettings.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -336,26 +337,30 @@ int wmain(int argc, wchar_t** argv) {
         const auto root = DataRoot();
         // As the input method sets it up: the installed data, the default
         // settings, Mix's when it is Mix.
-        ja::JapaneseComposer composer(ja::ProcessRomajiTable());
-        ja::AttachJapaneseData(composer);
-        if (!composer.Converter()) return 1;
+        ja::JapaneseComposer japaneseComposer(ja::ProcessRomajiTable());
+        tekito::mix::MixComposer mixComposer(ja::ProcessRomajiTable());
+        ja::AttachJapaneseData(japaneseComposer);
+        ja::AttachJapaneseData(mixComposer);
+        tekito::mix::AttachMixData(mixComposer);
+        if (!japaneseComposer.Converter()) return 1;
         tekito::userdata::UserSettings settings;
-        settings.japaneseLiveConversion = live;
-        settings.mixLiveConversion = mixLive;
-        tekito::userdata::ApplyJapaneseSettings(composer, settings, nullptr, mix);
-        ja::AttachMixedTyping(composer, mix);
+        settings.japanese.liveConversion = live;
+        settings.mix.liveConversion = mixLive;
+        tekito::userdata::ApplyJapaneseSettings(japaneseComposer, settings, nullptr);
+        tekito::userdata::ApplyMixSettings(mixComposer, settings, nullptr);
+        ja::JapaneseComposer& composer = mix ? static_cast<ja::JapaneseComposer&>(mixComposer) : japaneseComposer;
         // English Auto's spelling for Mix's English, as the text service gives it.
         tekito::UserDictionary englishWords;
         const auto englishEngine = tekito::CreateDefaultConversionEngine(englishWords);
         std::unique_ptr<tekito::EnglishSpelling> englishSpelling;
         if (englishEngine) {
             englishSpelling = std::make_unique<tekito::EnglishSpelling>(*englishEngine);
-            composer.SetEnglishSpelling(englishSpelling.get());
+            mixComposer.SetEnglishSpelling(englishSpelling.get());
         }
         ja::MeaningDictionary meanings;
         meanings.Open(root);
         g_page.mix = mix;
-        g_page.marker = tekito::userdata::UserSettings{}.mixSettledMarker;
+        g_page.marker = tekito::userdata::UserSettings{}.mix.settledMarker;
 
         constexpr std::size_t kPage = 9;
         const auto render = [&] {

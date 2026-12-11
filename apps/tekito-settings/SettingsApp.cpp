@@ -327,6 +327,7 @@ void SettingsApp::HandleRequest(std::wstring_view json) {
     // SettingsWords.cpp, SettingsDownloads.cpp).
     if (HandleSettingsRequest(type, requestId, message)) return;
     if (HandleWordsRequest(type, requestId, message)) return;
+    if (HandleKeysRequest(type, requestId, message)) return;
     (void)HandleDownloadsRequest(type, requestId, message);
 }
 
@@ -417,7 +418,7 @@ LRESULT CALLBACK SettingsApp::WindowProc(HWND hwnd, UINT message, WPARAM wParam,
 // Plain-text report for bug reports. It names components, versions and
 // paths only; nothing the user typed is in it.
 std::wstring SettingsApp::Diagnostics() const {
-    const auto root = tekito::ExternalLexiconProvider::DataPackRoot();
+    const auto root = tekito::DataPackRoot();
     const auto registeredDll = RegisteredTsfDll();
     const bool registered = !registeredDll.empty() && std::filesystem::exists(registeredDll);
     std::wstring text = L"TEKITO\r\nVersion " + std::wstring(kVersion) + L"\r\n\r\n";

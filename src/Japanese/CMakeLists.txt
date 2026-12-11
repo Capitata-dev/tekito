@@ -1,0 +1,7 @@
+add_subdirectory(Text)
+add_subdirectory(Romaji)
+add_subdirectory(Dictionary)
+add_subdirectory(Conversion)
+add_subdirectory(Slips)
+add_subdirectory(Learning)
+add_subdirectory(Composition)

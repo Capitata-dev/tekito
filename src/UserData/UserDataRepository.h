@@ -1,10 +1,10 @@
 #pragma once
 
-#include "Core/Japanese/JapaneseLearning.h"
-#include "Core/Japanese/JapaneseUserDictionary.h"
-#include "Core/UserDictionary.h"
-#include "Core/UserLearning.h"
-#include "UserData/UserSettings.h"
+#include "Japanese/Learning/JapaneseLearning.h"
+#include "Japanese/Dictionary/JapaneseUserDictionary.h"
+#include "English/UserDictionary.h"
+#include "English/UserLearning.h"
+#include "Settings/UserSettings.h"
 
 #include <cstdint>
 #include <filesystem>

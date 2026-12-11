@@ -13,6 +13,7 @@ data, the AI models, and what runs them on a GPU or an NPU.
 | `%LOCALAPPDATA%\TEKITO\user.db` (and `user.db-wal`, `user.db-shm` beside it) | Your settings, your dictionary, what TEKITO has learned from your choices, and your last 30 Japanese conversions while that is on |
 | `%LOCALAPPDATA%\TEKITO\user.key` | Only when you turn on **Encrypt your dictionary and learning**: the key that encrypts `user.db`, protected by Windows for your account and by your recovery code. The recovery code itself is not kept |
 | `%LOCALAPPDATA%\TEKITO\data` | The language data packs, and the AI models when you download them |
+| `%LOCALAPPDATA%\TEKITO\live-words` | Only when you open it from **Words from files**: TSV files you or your scripts put there. TEKITO only reads them |
 | `%LOCALAPPDATA%\TEKITO\settings-webview` | The Settings window's browser cache, and which pages you folded or opened |
 | `HKEY_CURRENT_USER\Software\TEKITO\Companion`, and `TEKITO Companion` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | Only when you turn on **Desktop companion**: where you put it on the desktop, and that it starts when you sign in |
 | `%TEMP%\TekitoTsf.log` | A diagnostic log, written only by trace builds or when `TEKITO_TSF_TRACE=1` is set |

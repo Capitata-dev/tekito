@@ -11,10 +11,10 @@ namespace tekito::tsf {
 bool TextService::LetsKeyThrough(const KeyInput& input) const noexcept {
     // In Japanese, Enter only commits the text, as in Microsoft IME.
     if (TypesJapanese(mode_)) {
-        return input.type == KeyInput::Type::EndComposition || input.type == KeyInput::Type::MixedEnterPeriod;
+        return input.type == KeyInput::Type::EndComposition;
     }
     return input.type == KeyInput::Type::EndComposition ||
-           (input.type == KeyInput::Type::Enter && !state_.IsCandidateNavigationActive());
+           (input.type == KeyInput::Type::Enter && !english_.Machine().UserChose());
 }
 
 bool TextService::ProcessPassesThrough() const noexcept {
@@ -26,13 +26,12 @@ bool TextService::ProcessPassesThrough() const noexcept {
 void TextService::FinishCompositionLater() {
     candidateWindow_.Hide();
     if (!compositionContext_) {
-        state_.Reset();
-        rawText_.clear();
-        japanese_.Clear();
+        english_.Reset();
+        ForEachComposer([](auto& composer) { composer.Clear(); });
         return;
     }
     KeyInput input{};
-    input.type = japanese_.IsComposing() ? KeyInput::Type::JapaneseCommit
+    input.type = Composer().IsComposing() ? KeyInput::Type::JapaneseCommit
                                          : KeyInput::Type::EndComposition;
     auto* session = new (std::nothrow) KeyEditSession(this, compositionContext_, input);
     HRESULT sessionResult = E_FAIL;
@@ -43,9 +42,8 @@ void TextService::FinishCompositionLater() {
     if (session) session->Release();
     if (FAILED(hr)) {
         TraceHr(L"FinishCompositionLater RequestEditSession failed", hr);
-        state_.Reset();
-        rawText_.clear();
-        japanese_.Clear();
+        english_.Reset();
+        ForEachComposer([](auto& composer) { composer.Clear(); });
     }
 }
 
@@ -53,6 +51,12 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM wParam, LPARAM lP
     if (!eaten) return E_INVALIDARG;
     SyncRuntimeState();
     if (IsReadOnly(context)) {
+        *eaten = FALSE;
+        return S_OK;
+    }
+    // The key held back and sent again after the word: to the application.
+    if (keyResent_ && *keyResent_ == wParam) {
+        keyResent_.reset();
         *eaten = FALSE;
         return S_OK;
     }
@@ -71,17 +75,20 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM wParam, LPARAM lP
         // An application that asks about the key again, or calls OnKeyDown
         // for it anyway, does not get the word written twice.
         if (keyFinishedInTest_ && keyFinishedInTest_->first == wParam && keyFinishedInTest_->second == lParam) {
-            *eaten = FALSE;
+            *eaten = keyFinishedInTestResent_ ? TRUE : FALSE;
             return S_OK;
         }
         // Only a word finished here is passed over in OnKeyDown; when the
         // edit session failed, OnKeyDown finishes it.
+        const bool word = composition_ != nullptr;
         if (context && RequestKeyEditSession(context, input) == S_OK) {
             keyFinishedInTest_ = std::pair{wParam, lParam};
+            keyFinishedInTestResent_ = word && SendKeyAfterWord(context, wParam, lParam);
         } else {
             keyFinishedInTest_.reset();
+            keyFinishedInTestResent_ = false;
         }
-        *eaten = FALSE;
+        *eaten = keyFinishedInTest_ && keyFinishedInTestResent_ ? TRUE : FALSE;
         return S_OK;
     }
     keyFinishedInTest_.reset();
@@ -126,12 +133,18 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM wParam, LPARAM lParam
     if (passThrough && keyFinishedInTest_ && keyFinishedInTest_->first == wParam &&
         keyFinishedInTest_->second == lParam) {
         keyFinishedInTest_.reset();
-        NotePassedKey(wParam);
-        *eaten = FALSE;
+        *eaten = std::exchange(keyFinishedInTestResent_, false) ? TRUE : FALSE;
+        if (!*eaten) NotePassedKey(wParam);
         return S_OK;
     }
     keyFinishedInTest_.reset();
+    keyFinishedInTestResent_ = false;
+    const bool word = composition_ != nullptr;
     const HRESULT hr = RequestKeyEditSession(context, input);
+    if (passThrough && hr == S_OK && word && SendKeyAfterWord(context, wParam, lParam)) {
+        *eaten = TRUE;
+        return S_OK;
+    }
     *eaten = hr == S_OK && !passThrough ? TRUE : FALSE;
     // The first key typed after focus moved: the mode by the caret, so typing
     // in the wrong one is seen at once.
@@ -165,12 +178,13 @@ HRESULT TextService::OnPreservedKey(ITfContext* context, REFGUID guid, BOOL* eat
         *eaten = TRUE;
         return S_OK;
     }
-    if (guid != GUID_TekitoToggleKey) return S_OK;
-    SyncRuntimeState();
-    ModeKey key;
-    key.mode = ToggledMode();
-    ApplyModeKey(context, key);
-    *eaten = TRUE;
+    for (std::size_t i = 0; i < preservedChords_.size(); ++i) {
+        if (guid != kModeKeyGuids[i]) continue;
+        SyncRuntimeState();
+        if (const auto key = ModeKeyFor(preservedChords_[i])) ApplyModeKey(context, *key);
+        *eaten = TRUE;
+        return S_OK;
+    }
     return S_OK;
 }
 
@@ -180,7 +194,7 @@ bool TextService::TranslateKey(WPARAM wParam, LPARAM, KeyInput& input) {
         if (TranslateEnglishSegmentKey(wParam, input)) return true;
         return TranslateJapaneseKey(wParam, input);
     }
-    if (state_.Mode() == InputMode::Direct) return false;
+    if (english_.Machine().Mode() == InputMode::Direct) return false;
     return TranslateEnglishKey(wParam, input);
 }
 
@@ -218,23 +232,40 @@ HRESULT TextService::RequestKeyEditSession(ITfContext* context, const KeyInput& 
     return sessionResult;
 }
 
+bool TextService::SendKeyAfterWord(ITfContext* context, WPARAM wParam, LPARAM lParam) {
+    TF_STATUS status{};
+    if (!context || FAILED(context->GetStatus(&status)) || (status.dwStaticFlags & TF_SS_TRANSITORY) == 0) {
+        return false;
+    }
+    INPUT key{};
+    key.type = INPUT_KEYBOARD;
+    key.ki.wVk = static_cast<WORD>(wParam);
+    key.ki.wScan = static_cast<WORD>((lParam >> 16) & 0xFF);
+    if ((lParam & (1 << 24)) != 0) key.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    // The key the user pressed, once more (scripts/verify.ps1 allows it by this mark): verify-allow
+    if (SendInput(1, &key, sizeof(INPUT)) != 1) return false;
+    keyResent_ = wParam;
+    Trace(L"Key sent again after the word");
+    return true;
+}
+
 HRESULT TextService::HandleKeyInEditSession(ITfContext* context, TfEditCookie editCookie,
                                             const KeyInput& input) {
     const HRESULT hr = HandleKeyInEditSessionCore(context, editCookie, input);
     if (input.type != KeyInput::Type::JapaneseRefine && input.type != KeyInput::Type::JapaneseAiAnswer) {
-        if (japanese_.RefinesOnPause()) {
+        if (Composer().RefinesOnPause()) {
             ScheduleJapaneseRefine();
         } else {
             CancelJapaneseRefine();
         }
     }
-    if (japanese_.IsComposing() && japanese_.WaitsForAi()) {
+    if (Composer().IsComposing() && Composer().WaitsForAi()) {
         WatchAiAnswer();
     } else {
         StopWatchingAiAnswer();
     }
     // An English word typed with Shift in Japanese ends once it is committed.
-    if (englishSegment_ && !state_.IsActive()) EndEnglishSegment();
+    if (englishSegment_ && !english_.Machine().IsActive()) EndEnglishSegment();
     return hr;
 }
 

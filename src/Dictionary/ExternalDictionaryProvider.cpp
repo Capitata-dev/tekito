@@ -1,7 +1,6 @@
 #include "Dictionary/ExternalDictionaryProvider.h"
 
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "Foundation/DataPacks.h"
 
 #include <algorithm>
 #include <cctype>
@@ -42,15 +41,6 @@ std::wstring ToWide(std::string_view value) {
     return result;
 }
 
-std::filesystem::path Absolute(std::filesystem::path path,
-                               const std::filesystem::path& base = {}) {
-    if (path.empty()) return {};
-    if (path.is_relative() && !base.empty()) path = base / path;
-    std::error_code error;
-    const auto absolute = std::filesystem::absolute(path, error);
-    return error ? std::filesystem::path{} : absolute;
-}
-
 bool Parse(std::string_view line, DictionaryEntry& entry, std::string& key) {
     if (line.empty() || line.front() == '#') return false;
     std::string_view fields[6];
@@ -70,15 +60,11 @@ bool Parse(std::string_view line, DictionaryEntry& entry, std::string& key) {
 }  // namespace
 
 ExternalDictionaryProvider::ExternalDictionaryProvider(std::filesystem::path path)
-    : path_(Absolute(std::move(path), DataPackRoot())), indexPath_(IndexPath(path_)) {
+    : path_(AbsolutePath(std::move(path), DataPackRoot())), indexPath_(IndexPath(path_)) {
     if (!path_.empty() && !indexPath_.empty()) {
         std::ifstream input(path_, std::ios::binary);
         loaded_ = static_cast<bool>(input) && LoadIndex();
     }
-}
-
-std::filesystem::path ExternalDictionaryProvider::DataPackRoot() {
-    return ExternalLexiconProvider::DataPackRoot();
 }
 
 std::filesystem::path ExternalDictionaryProvider::DefaultPath() {
@@ -99,9 +85,9 @@ bool ExternalDictionaryProvider::BuildIndex(const std::filesystem::path& dataPat
                                             std::size_t stride) noexcept {
     if (dataPath.empty() || stride == 0) return false;
     try {
-        const auto absoluteData = Absolute(dataPath);
+        const auto absoluteData = AbsolutePath(dataPath);
         const auto indexPath = requestedIndexPath.empty() ? IndexPath(absoluteData)
-                                                           : Absolute(requestedIndexPath);
+                                                           : AbsolutePath(requestedIndexPath);
         std::ifstream input(absoluteData, std::ios::binary);
         if (!input || indexPath.empty()) return false;
         if (indexPath.has_parent_path()) std::filesystem::create_directories(indexPath.parent_path());
@@ -189,7 +175,7 @@ std::optional<DictionaryEntry> ExternalDictionaryProvider::Find(
 }
 
 ExternalPronunciationProvider::ExternalPronunciationProvider(std::filesystem::path path)
-    : path_(Absolute(std::move(path), ExternalDictionaryProvider::DataPackRoot())) {
+    : path_(AbsolutePath(std::move(path), DataPackRoot())) {
     if (path_.empty()) return;
     indexPath_ = path_;
     indexPath_ += L".idx";
@@ -198,7 +184,7 @@ ExternalPronunciationProvider::ExternalPronunciationProvider(std::filesystem::pa
 }
 
 std::filesystem::path ExternalPronunciationProvider::DefaultPath() {
-    const auto root = ExternalDictionaryProvider::DataPackRoot();
+    const auto root = DataPackRoot();
     return root.empty() ? std::filesystem::path{}
                         : FindDataPack(root, L"pronunciation") / L"pronunciations.tsv";
 }

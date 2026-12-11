@@ -1,7 +1,8 @@
 // Home's tags: what each setting is about, so a few presses find it. A
 // setting has the tags of the modes it works in (a setting for every mode
 // has all three), and of what it is about. Every setting in the catalog
-// (catalog.jsx) and the other pages Home finds is listed here, by id;
+// (catalog.jsx) and the other pages Home finds is listed here, by id (a
+// mode's own setting by the `tag` it shares with the other modes' one);
 // the tags are named in i18n.js (tags).
 
 // The tags in the order Home shows them.
@@ -17,6 +18,14 @@ const ALL = [J, E, M];
 const JM = [J, M];
 const EM = [E, M];
 
+// A setting's tags; one on a mode's page has that mode's tag alone.
+const modeTags = { japanese: J, mixed: M, auto: E };
+export function tagsOf(entry) {
+  const tags = settingTags[entry.tag || entry.id] || [];
+  if (!entry.mode) return tags;
+  return [modeTags[entry.mode], ...tags.filter((tag) => !ALL.includes(tag))];
+}
+
 export const settingTags = {
   // 一般: switching
   switchKey: [...ALL, "switching", "keys"],
@@ -29,6 +38,7 @@ export const settingTags = {
   // 一般: display
   indicator: [...ALL, "look", "switching"],
   underline: [...ALL, "look"],
+  lookPreset: [...ALL, "look"],
   mixMarker: [M, "look"],
   mixEnglishUnderline: [M, "look"],
   // 一般: apps and the rest
@@ -43,6 +53,9 @@ export const settingTags = {
   letterDelay: [...JM, "convert", "look"],
   kanjiDelay: [...JM, "convert", "look"],
   singleVowel: [M, "convert"],
+  either: [M, "convert"],
+  rejudge: [M, "convert"],
+  sentenceCandidate: [M, "convert", "list"],
   aiModel: [...JM, "convert", "ai"],
   aiGpu: [...JM, "ai"],
   prediction: [...JM, "predict", "list"],
@@ -52,12 +65,13 @@ export const settingTags = {
   phonetic: [E, "list", "convert"],
   // 入力ミスの修正
   slipAutoApply: [...JM, "slips"],
+  soundReadings: [...JM, "slips", "convert"],
   englishCorrection: [...EM, "slips"],
+  atBoundary: [E, "slips"],
   spelling: [...EM, "slips", "notation"],
   spaceless: [...EM, "slips"],
-  doubled: [E, "slips"],
-  recheck: [E, "slips"],
-  enterAsShown: [...ALL, "slips", "convert", "keys"],
+  doubled: [...EM, "slips"],
+  wordBefore: [E, "slips", "list"],
   // 表記
   punctuation: [...JM, "notation"],
   numbers: [...JM, "notation"],
@@ -65,7 +79,6 @@ export const settingTags = {
   kanji: [...JM, "notation", "convert"],
   spacing: [...JM, "notation"],
   kanjiVariants: [...JM, "notation", "list"],
-  period: [...EM, "notation", "keys"],
   doubleSpace: [E, "notation", "keys"],
   smart: [E, "notation"],
   // 候補一覧
@@ -83,6 +96,7 @@ export const settingTags = {
   learn: [...ALL, "dictionary"],
   secret: [...ALL, "dictionary", "privacy"],
   private: [...ALL, "dictionary", "privacy", "apps"],
+  liveWords: [...ALL, "dictionary"],
   encryption: [...ALL, "dictionary", "privacy"],
   // キーと入力
   keyboard: [...ALL, "keys"],
@@ -94,8 +108,9 @@ export const settingTags = {
   brackets: [...ALL, "keys"],
   escStepsBack: [...JM, "keys", "convert"],
   shiftEnter: [...JM, "keys", "convert"],
-  punctuationCommit: [...JM, "keys", "convert"],
   keyList: [...ALL, "keys"],
+  keyPreset: [...ALL, "keys"],
+  keymap: [...ALL, "keys"],
   // Pages Home finds besides the settings.
   japaneseWords: [...JM, "dictionary"],
   englishWords: [...EM, "dictionary"],

@@ -1,5 +1,7 @@
 #include "UserData/SqliteUserDictionaryRepository.h"
 #include "UserData/UserDataEncryption.h"
+#include "Foundation/DataPacks.h"
+#include "Settings/SettingsSchema.h"
 
 #include "sqlite3mc_amalgamation.h"
 
@@ -7,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <string>
 #include <string_view>
 #include <filesystem>
@@ -35,6 +38,11 @@ constexpr const char* kCreateSchema =
     "CREATE TABLE IF NOT EXISTS settings ("
     "key TEXT PRIMARY KEY NOT NULL,"
     "value INTEGER NOT NULL"
+    ");"
+    // Settings kept as text (UserSettings::keyChanges).
+    "CREATE TABLE IF NOT EXISTS text_settings ("
+    "key TEXT PRIMARY KEY NOT NULL,"
+    "value TEXT NOT NULL"
     ");"
     "CREATE TABLE IF NOT EXISTS user_learning ("
     "word TEXT PRIMARY KEY NOT NULL,"
@@ -72,6 +80,13 @@ constexpr const char* kCreateSchema =
     "changed_at INTEGER NOT NULL DEFAULT 0,"
     "PRIMARY KEY (reading, surface)"
     ");"
+    "CREATE TABLE IF NOT EXISTS mix_language ("
+    "typed TEXT PRIMARY KEY NOT NULL,"
+    "to_english REAL NOT NULL DEFAULT 0,"
+    "to_japanese REAL NOT NULL DEFAULT 0,"
+    "last_used INTEGER NOT NULL DEFAULT 0,"
+    "changed_at INTEGER NOT NULL DEFAULT 0"
+    ");"
     "CREATE TABLE IF NOT EXISTS japanese_user_words ("
     "reading TEXT NOT NULL,"
     "surface TEXT NOT NULL,"
@@ -103,6 +118,7 @@ constexpr ChangeColumns kLearningTables[] = {
     {"user_learning_preferences", {"raw_text", "candidate"}, {"alpha", "beta", "direct_event_mass", nullptr}},
     {"social_learning", {"trigger", "candidate"}, {"alpha", "beta", "direct_event_mass", nullptr}},
     {"japanese_learning", {"reading", "surface"}, {"selections", "rejections", nullptr, nullptr}},
+    {"mix_language", {"typed", nullptr}, {"to_english", "to_japanese", nullptr, nullptr}},
 };
 
 const ChangeColumns* LearningTable(std::string_view table) noexcept {
@@ -321,13 +337,6 @@ bool SqliteUserDictionaryRepository::Save(const UserDictionary& dictionary) noex
 
 bool SqliteUserDictionaryRepository::LoadSettings(UserSettings& settings) const noexcept {
     try {
-    // switch_modes, once saved, wins over the older japanese_switch_order;
-    // start_mode over restore_last_input_mode.
-    bool switchModesSaved = false;
-    bool startModeSaved = false;
-    // Mix's ways of writing saved apart from Japanese mode's.
-    bool mixStyleSaved = false;
-    bool restoreLast = true;
     if (!database_) return false;
 
     sqlite3_stmt* statement = nullptr;
@@ -336,7 +345,8 @@ bool SqliteUserDictionaryRepository::LoadSettings(UserSettings& settings) const 
         return false;
     }
 
-    UserSettings loaded;
+    // Every key as saved; SettingsFromStored reads them (SettingsSchema).
+    std::map<std::string, int, std::less<>> stored;
     bool success = true;
     int stepResult = SQLITE_OK;
     while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
@@ -345,265 +355,11 @@ bool SqliteUserDictionaryRepository::LoadSettings(UserSettings& settings) const 
             success = false;
             break;
         }
-        const int value = sqlite3_column_int(statement, 1);
-        bool mixStyle = false;
-        for (const auto& number : kMixStyleNumbers) {
-            if (std::strcmp(key, number.stored) == 0) {
-                loaded.*(number.mix) = std::clamp(value, number.min, number.max);
-                mixStyle = true;
-            }
-        }
-        for (const auto& on : kMixStyleSwitches) {
-            if (std::strcmp(key, on.stored) == 0) {
-                loaded.*(on.mix) = value != 0;
-                mixStyle = true;
-            }
-        }
-        if (mixStyle) {
-            mixStyleSaved = true;
-            continue;
-        }
-        if (std::strcmp(key, "default_input_mode") == 0) {
-            loaded.defaultInputMode = value == static_cast<int>(InputMode::Direct)
-                                          ? InputMode::Direct
-                                          : InputMode::Convert;
-        } else if (std::strcmp(key, "last_input_mode") == 0) {
-            loaded.lastInputMode = value == static_cast<int>(InputMode::Direct)
-                                       ? InputMode::Direct
-                                       : InputMode::Convert;
-        } else if (std::strcmp(key, "restore_last_input_mode") == 0) {
-            restoreLast = value != 0;
-        } else if (std::strcmp(key, "start_mode") == 0) {
-            loaded.startMode = std::clamp(value, 0, 4);
-            startModeSaved = true;
-        } else if (std::strcmp(key, "switch_order") == 0) {
-            loaded.switchOrder = ValidSwitchOrder(value) ? value : 1234;
-        } else if (std::strcmp(key, "japanese_kanji_names") == 0) {
-            loaded.japaneseKanjiNames = value != 0;
-        } else if (std::strcmp(key, "mix_correction") == 0) {
-            loaded.mixCorrection = value != 0;
-        } else if (std::strcmp(key, "spaceless_english") == 0) {
-            loaded.spacelessEnglish = value != 0;
-        } else if (std::strcmp(key, "spaceless_english_always") == 0) {
-            loaded.spacelessEnglishAlways = value != 0;
-        } else if (std::strcmp(key, "mix_settled_marker") == 0) {
-            loaded.mixSettledMarker = value != 0;
-        } else if (std::strcmp(key, "mix_english_underline") == 0) {
-            loaded.mixEnglishUnderline = value != 0;
-        } else if (std::strcmp(key, "learning_enabled") == 0) {
-            loaded.learningEnabled = value != 0;
-        } else if (std::strcmp(key, "correction_enabled") == 0) {
-            loaded.correctionEnabled = value != 0;
-        } else if (std::strcmp(key, "common_misspellings_enabled") == 0) {
-            loaded.commonMisspellingsEnabled = value != 0;
-        } else if (std::strcmp(key, "context_suggestions_enabled") == 0) {
-            loaded.contextSuggestionsEnabled = value != 0;
-        } else if (std::strcmp(key, "completion_enabled") == 0) {
-            loaded.completionEnabled = value != 0;
-        } else if (std::strcmp(key, "candidate_window_enabled") == 0) {
-            loaded.candidateWindowEnabled = value != 0;
-        } else if (std::strcmp(key, "japanese_phonetic_suggestions_enabled") == 0) {
-            loaded.japanesePhoneticSuggestionsEnabled = value != 0;
-        } else if (std::strcmp(key, "social_expression_range") == 0) {
-            loaded.socialExpressionRange = std::clamp(value, 0, 4);
-        } else if (std::strcmp(key, "social_personalization") == 0) {
-            loaded.socialPersonalization = std::clamp(value, 0, 2);
-        } else if (std::strcmp(key, "candidate_window_style") == 0) {
-            loaded.candidateWindowStyle = std::clamp(value, 0, 1);
-        } else if (std::strcmp(key, "candidate_window_scale") == 0) {
-            loaded.candidateWindowScale = std::clamp(value, 50, 200);
-        } else if (std::strcmp(key, "mode_indicator_enabled") == 0) {
-            loaded.modeIndicatorEnabled = value != 0;
-        } else if (std::strcmp(key, "mode_underline_colors") == 0) {
-            loaded.modeUnderlineColors = value != 0;
-        } else if (std::strcmp(key, "mode_badge_on_focus") == 0) {
-            loaded.modeBadgeOnFocus = value != 0;
-        } else if (std::strcmp(key, "mode_per_app") == 0) {
-            loaded.modePerApp = value != 0;
-        } else if (std::strcmp(key, "date_conversion") == 0) {
-            loaded.dateConversion = value != 0;
-        } else if (std::strcmp(key, "number_conversion") == 0) {
-            loaded.numberConversion = value != 0;
-        } else if (std::strcmp(key, "symbol_conversion") == 0) {
-            loaded.symbolConversion = value != 0;
-        } else if (std::strcmp(key, "calculator_enabled") == 0) {
-            loaded.calculatorEnabled = value != 0;
-        } else if (std::strcmp(key, "japanese_enabled") == 0) {
-            loaded.japaneseEnabled = value != 0;
-        } else if (std::strcmp(key, "japanese_switch_order") == 0) {
-            loaded.japaneseSwitchOrder = std::clamp(value, 0, 2);
-            if (!switchModesSaved) {
-                constexpr int kOrders[] = {1 | 2 | 4, 1 | 2 | 8, 1 | 2 | 4 | 8};
-                loaded.switchModes = kOrders[loaded.japaneseSwitchOrder];
-            }
-        } else if (std::strcmp(key, "switch_modes") == 0) {
-            loaded.switchModes = std::clamp(value, 0, 15);
-            switchModesSaved = true;
-        } else if (std::strcmp(key, "mix_prediction") == 0) {
-            loaded.mixPredictionEnabled = value != 0;
-        } else if (std::strcmp(key, "mix_first_page_symbol") == 0) {
-            loaded.mixFirstPageSymbol = value != 0;
-        } else if (std::strcmp(key, "candidate_rows") == 0) {
-            loaded.candidateRows = UserSettings::ValidCandidateRows(value);
-        } else if (std::strcmp(key, "meanings_enabled") == 0) {
-            loaded.meaningsEnabled = value != 0;
-        } else if (std::strcmp(key, "meanings_in_ui_language") == 0) {
-            loaded.meaningsInUiLanguage = value != 0;
-        } else if (std::strcmp(key, "toggle_key") == 0) {
-            loaded.toggleKey = std::clamp(value, 0, 3);
-        } else if (std::strcmp(key, "alt_left_mode") == 0) {
-            loaded.altLeftMode = std::clamp(value, 0, 4);
-        } else if (std::strcmp(key, "alt_right_mode") == 0) {
-            loaded.altRightMode = std::clamp(value, 0, 4);
-        } else if (std::strcmp(key, "period_on_enter") == 0) {
-            loaded.periodOnEnter = value != 0;
-        } else if (std::strcmp(key, "next_word_prediction") == 0) {
-            loaded.nextWordPrediction = value != 0;
-        } else if (std::strcmp(key, "doubled_word_check") == 0) {
-            loaded.doubledWordCheck = value != 0;
-        } else if (std::strcmp(key, "recheck_previous_word") == 0) {
-            loaded.recheckPreviousWord = value != 0;
-        } else if (std::strcmp(key, "enter_commits_as_shown") == 0) {
-            loaded.enterCommitsAsShown = value != 0;
-        } else if (std::strcmp(key, "esc_steps_back") == 0) {
-            loaded.escStepsBack = value != 0;
-        } else if (std::strcmp(key, "show_typed_keys") == 0) {
-            loaded.showTypedKeys = value != 0;
-        } else if (std::strcmp(key, "alt_switches") == 0) {
-            loaded.altSwitches = value != 0;
-        } else if (std::strcmp(key, "convert_from_end") == 0) {
-            loaded.convertFromEnd = value != 0;
-        } else if (std::strcmp(key, "japanese_letter_delay") == 0) {
-            loaded.japaneseLetterDelay = std::clamp(value, 0, 2000);
-        } else if (std::strcmp(key, "japanese_kanji_delay") == 0) {
-            loaded.japaneseKanjiDelay = std::clamp(value, 0, 3000);
-        } else if (std::strcmp(key, "japanese_kanji_marker") == 0) {
-            loaded.japaneseKanjiMarker = value != 0;
-        } else if (std::strcmp(key, "shift_enter_commits_to_focus") == 0) {
-            loaded.shiftEnterCommitsToFocus = value != 0;
-        } else if (std::strcmp(key, "commit_at_punctuation") == 0) {
-            loaded.commitAtPunctuation = value != 0;
-        } else if (std::strcmp(key, "capitalized_correction") == 0) {
-            loaded.capitalizedCorrection = value != 0;
-        } else if (std::strcmp(key, "double_space_period") == 0) {
-            loaded.doubleSpacePeriod = value != 0;
-        } else if (std::strcmp(key, "smart_punctuation") == 0) {
-            loaded.smartPunctuation = value != 0;
-        } else if (std::strcmp(key, "bracket_pairs") == 0) {
-            loaded.bracketPairs = value != 0;
-        } else if (std::strcmp(key, "ui_language") == 0) {
-            loaded.uiLanguage = std::clamp(value, 0, 2);
-        } else if (std::strcmp(key, "keyboard_type") == 0) {
-            loaded.keyboardType = std::clamp(value, 0, 2);
-        } else if (std::strcmp(key, "last_japanese_profile_mode") == 0) {
-            loaded.lastJapaneseProfileMode =
-                value == static_cast<int>(InputMode::Direct)    ? InputMode::Direct
-                : value == static_cast<int>(InputMode::Convert) ? InputMode::Convert
-                : value == static_cast<int>(InputMode::Mixed)   ? InputMode::Mixed
-                                                                : InputMode::Japanese;
-        } else if (std::strcmp(key, "japanese_profile_english_mode") == 0) {
-            loaded.japaneseProfileEnglishMode = value == static_cast<int>(InputMode::Direct)
-                                                    ? InputMode::Direct
-                                                    : InputMode::Convert;
-        } else if (std::strcmp(key, "japanese_space_width") == 0) {
-            loaded.japaneseSpaceWidth = std::clamp(value, 0, 2);
-        } else if (std::strcmp(key, "japanese_punctuation") == 0) {
-            loaded.japanesePunctuation = std::clamp(value, 0, 3);
-        } else if (std::strcmp(key, "japanese_digit_width") == 0) {
-            loaded.japaneseDigitWidth = std::clamp(value, 0, 2);
-        } else if (std::strcmp(key, "japanese_kanji_grade") == 0) {
-            loaded.japaneseKanjiGrade = std::clamp(static_cast<int>(value), 1, 6);
-        } else if (std::strcmp(key, "japanese_kanji_range") == 0) {
-            loaded.japaneseKanjiRange = std::clamp(static_cast<int>(value), 0, 3);
-        } else if (std::strcmp(key, "japanese_rough_numbers_kanji") == 0) {
-            loaded.japaneseRoughNumbersKanji = value != 0;
-        } else if (std::strcmp(key, "japanese_number_style") == 0) {
-            loaded.japaneseNumberStyle = std::clamp(static_cast<int>(value), 0, 5);
-        } else if (std::strcmp(key, "japanese_symbol_width") == 0) {
-            loaded.japaneseSymbolWidth = std::clamp(value, 0, 1);
-        } else if (std::strcmp(key, "japanese_letter_width") == 0) {
-            loaded.japaneseLetterWidth = std::clamp(value, 0, 1);
-        } else if (std::strcmp(key, "advanced_settings") == 0) {
-            loaded.advancedSettings = value != 0;
-        } else if (std::strcmp(key, "rainbow_accent") == 0) {
-            loaded.rainbowAccent = value != 0;
-        } else if (std::strcmp(key, "cat_sounds") == 0) {
-            loaded.catSounds = value != 0;
-        } else if (std::strcmp(key, "desktop_companion") == 0) {
-            loaded.desktopCompanion = value != 0;
-        } else if (std::strcmp(key, "keep_recent_conversions") == 0) {
-            loaded.keepRecentConversions = value != 0;
-        } else if (std::strcmp(key, "japanese_prediction_enabled") == 0) {
-            loaded.japanesePredictionEnabled = value != 0;
-        } else if (std::strcmp(key, "japanese_live_conversion") == 0) {
-            loaded.japaneseLiveConversion = value != 0;
-        } else if (std::strcmp(key, "japanese_sentence_check") == 0) {
-            loaded.japaneseSentenceCheck = value != 0;
-        } else if (std::strcmp(key, "japanese_sentence_model") == 0) {
-            loaded.japaneseSentenceModel = std::clamp(static_cast<int>(value), 0, 2);
-        } else if (std::strcmp(key, "japanese_ai_device") == 0) {
-            loaded.japaneseAiDevice = std::clamp(static_cast<int>(value), 0, 3);
-        } else if (std::strcmp(key, "japanese_ai_gpu") == 0) {
-            loaded.japaneseAiGpu = value;
-        } else if (std::strcmp(key, "japanese_slip_auto_apply") == 0) {
-            loaded.japaneseSlipAutoApply = value != 0;
-        } else if (std::strcmp(key, "japanese_first_page_symbol") == 0) {
-            loaded.japaneseFirstPageSymbol = value != 0;
-        } else if (std::strcmp(key, "japanese_typed_forms") == 0) {
-            loaded.japaneseTypedForms = value != 0;
-        } else if (std::strcmp(key, "japanese_chunk_candidates") == 0) {
-            loaded.japaneseChunkCandidates = value != 0;
-        } else if (std::strcmp(key, "japanese_kanji_variants") == 0) {
-            loaded.japaneseKanjiVariants = value != 0;
-        } else if (std::strcmp(key, "japanese_notation_level") == 0) {
-            loaded.japaneseNotationLevel = std::clamp(static_cast<int>(value), 1, 5);
-        } else if (std::strcmp(key, "japanese_live_refine") == 0) {
-            loaded.japaneseLiveRefine = value != 0;
-        } else if (std::strcmp(key, "japanese_kana_input") == 0) {
-            loaded.japaneseKanaInput = value != 0;
-        } else if (std::strcmp(key, "japanese_kana_input_key") == 0) {
-            loaded.japaneseKanaInputKey = value != 0;
-        } else if (std::strcmp(key, "mix_single_vowel_kana") == 0) {
-            loaded.mixSingleVowelKana = value != 0;
-        } else if (std::strcmp(key, "mix_live_conversion") == 0) {
-            loaded.mixLiveConversion = value != 0;
-        } else if (std::strcmp(key, "mix_ai") == 0) {
-            loaded.mixAi = value != 0;
-        } else if (std::strcmp(key, "english_spelling") == 0) {
-            loaded.englishSpelling = std::clamp(static_cast<int>(value), 0, 2);
-        } else if (std::strcmp(key, "no_learning_in_private") == 0) {
-            loaded.noLearningInPrivate = value != 0;
-        } else if (std::strcmp(key, "japanese_ignore_caps_lock") == 0) {
-            loaded.japaneseIgnoreCapsLock = value != 0;
-        } else if (std::strcmp(key, "japanese_numpad_direct") == 0) {
-            loaded.japaneseNumpadDirect = value != 0;
-        } else if (std::strcmp(key, "japanese_cased_words") == 0) {
-            loaded.japaneseCasedWords = value != 0;
-        } else if (std::strcmp(key, "mixed_typing_enabled") == 0) {
-            loaded.mixedTypingEnabled = value != 0;
-        } else if (std::strcmp(key, "japanese_english_spacing") == 0) {
-            loaded.japaneseEnglishSpacing = value != 0;
-        }
+        stored[key] = sqlite3_column_int(statement, 1);
     }
     success = success && stepResult == SQLITE_DONE;
     sqlite3_finalize(statement);
-    // Older settings: off meant Japanese mode (Auto in the English profile).
-    if (!startModeSaved && !restoreLast) loaded.startMode = 1;
-    // 常用 and 人名用 is 常用 with the 人名用 kanji.
-    if (loaded.japaneseKanjiRange == 1) {
-        loaded.japaneseKanjiRange = 2;
-        loaded.japaneseKanjiNames = true;
-    }
-    // As typed is the style the digit width gives.
-    if (loaded.japaneseNumberStyle == 0) loaded.japaneseNumberStyle = loaded.japaneseDigitWidth + 1;
-    // Mix wrote as Japanese mode did until it had its own.
-    if (!mixStyleSaved) CopyJapaneseStyleToMix(loaded);
-    // Digits are typed as the number style writes them, as Settings sets the
-    // two together: a width saved before with another style (full-width,
-    // then official documents' numbers) follows the style.
-    const auto widthFor = [](int style) { return style >= 1 && style <= 3 ? style - 1 : 0; };
-    loaded.japaneseDigitWidth = widthFor(loaded.japaneseNumberStyle);
-    if (loaded.mixNumberStyle != 0) loaded.mixDigitWidth = widthFor(loaded.mixNumberStyle);
+    UserSettings loaded = SettingsFromStored(stored);
 
     if (success) {
         statement = nullptr;
@@ -618,6 +374,20 @@ bool SqliteUserDictionaryRepository::LoadSettings(UserSettings& settings) const 
             }
         } catch (...) {
             stepResult = SQLITE_NOMEM;
+        }
+        success = stepResult == SQLITE_DONE;
+        sqlite3_finalize(statement);
+    }
+    if (success) {
+        statement = nullptr;
+        constexpr const char* textQuery = "SELECT value FROM text_settings WHERE key = 'key_changes';";
+        if (sqlite3_prepare_v2(database_, textQuery, -1, &statement, nullptr) != SQLITE_OK) return false;
+        stepResult = sqlite3_step(statement);
+        if (stepResult == SQLITE_ROW) {
+            if (const auto* text = static_cast<const wchar_t*>(sqlite3_column_text16(statement, 0))) {
+                loaded.keyChanges = text;
+            }
+            stepResult = sqlite3_step(statement);
         }
         success = stepResult == SQLITE_DONE;
         sqlite3_finalize(statement);
@@ -654,115 +424,7 @@ bool SqliteUserDictionaryRepository::SaveSettings(const UserSettings& settings) 
         sqlite3_reset(statement);
         sqlite3_clear_bindings(statement);
     };
-    saveValue("default_input_mode", static_cast<int>(settings.defaultInputMode));
-    saveValue("last_input_mode", static_cast<int>(settings.lastInputMode));
-    saveValue("start_mode", std::clamp(settings.startMode, 0, 4));
-    saveValue("switch_order", ValidSwitchOrder(settings.switchOrder) ? settings.switchOrder : 1234);
-    saveValue("learning_enabled", settings.learningEnabled ? 1 : 0);
-    saveValue("correction_enabled", settings.correctionEnabled ? 1 : 0);
-    saveValue("common_misspellings_enabled", settings.commonMisspellingsEnabled ? 1 : 0);
-    saveValue("context_suggestions_enabled", settings.contextSuggestionsEnabled ? 1 : 0);
-    saveValue("completion_enabled", settings.completionEnabled ? 1 : 0);
-    saveValue("candidate_window_enabled", settings.candidateWindowEnabled ? 1 : 0);
-    saveValue("japanese_phonetic_suggestions_enabled",
-              settings.japanesePhoneticSuggestionsEnabled ? 1 : 0);
-    saveValue("social_expression_range", std::clamp(settings.socialExpressionRange, 0, 4));
-    saveValue("social_personalization", std::clamp(settings.socialPersonalization, 0, 2));
-    saveValue("candidate_window_style", std::clamp(settings.candidateWindowStyle, 0, 1));
-    saveValue("candidate_window_scale", std::clamp(settings.candidateWindowScale, 50, 200));
-    saveValue("candidate_rows", settings.candidateRows);
-    saveValue("mode_indicator_enabled", settings.modeIndicatorEnabled ? 1 : 0);
-    saveValue("mode_underline_colors", settings.modeUnderlineColors ? 1 : 0);
-    saveValue("mode_badge_on_focus", settings.modeBadgeOnFocus ? 1 : 0);
-    saveValue("mode_per_app", settings.modePerApp ? 1 : 0);
-    saveValue("date_conversion", settings.dateConversion ? 1 : 0);
-    saveValue("number_conversion", settings.numberConversion ? 1 : 0);
-    saveValue("symbol_conversion", settings.symbolConversion ? 1 : 0);
-    saveValue("calculator_enabled", settings.calculatorEnabled ? 1 : 0);
-    saveValue("japanese_enabled", settings.japaneseEnabled ? 1 : 0);
-    saveValue("japanese_switch_order", std::clamp(settings.japaneseSwitchOrder, 0, 2));
-    saveValue("switch_modes", std::clamp(settings.switchModes, 0, 15));
-    saveValue("mix_prediction", settings.mixPredictionEnabled ? 1 : 0);
-    saveValue("mix_first_page_symbol", settings.mixFirstPageSymbol ? 1 : 0);
-    saveValue("meanings_enabled", settings.meaningsEnabled ? 1 : 0);
-    saveValue("meanings_in_ui_language", settings.meaningsInUiLanguage ? 1 : 0);
-    saveValue("toggle_key", std::clamp(settings.toggleKey, 0, 3));
-    saveValue("alt_left_mode", std::clamp(settings.altLeftMode, 0, 4));
-    saveValue("alt_right_mode", std::clamp(settings.altRightMode, 0, 4));
-    saveValue("period_on_enter", settings.periodOnEnter ? 1 : 0);
-    saveValue("next_word_prediction", settings.nextWordPrediction ? 1 : 0);
-    saveValue("doubled_word_check", settings.doubledWordCheck ? 1 : 0);
-    saveValue("recheck_previous_word", settings.recheckPreviousWord ? 1 : 0);
-    saveValue("enter_commits_as_shown", settings.enterCommitsAsShown ? 1 : 0);
-    saveValue("esc_steps_back", settings.escStepsBack ? 1 : 0);
-    saveValue("show_typed_keys", settings.showTypedKeys ? 1 : 0);
-    saveValue("alt_switches", settings.altSwitches ? 1 : 0);
-    saveValue("convert_from_end", settings.convertFromEnd ? 1 : 0);
-    saveValue("japanese_letter_delay", std::clamp(settings.japaneseLetterDelay, 0, 2000));
-    saveValue("japanese_kanji_delay", std::clamp(settings.japaneseKanjiDelay, 0, 3000));
-    saveValue("japanese_kanji_marker", settings.japaneseKanjiMarker ? 1 : 0);
-    saveValue("shift_enter_commits_to_focus", settings.shiftEnterCommitsToFocus ? 1 : 0);
-    saveValue("commit_at_punctuation", settings.commitAtPunctuation ? 1 : 0);
-    saveValue("capitalized_correction", settings.capitalizedCorrection ? 1 : 0);
-    saveValue("double_space_period", settings.doubleSpacePeriod ? 1 : 0);
-    saveValue("smart_punctuation", settings.smartPunctuation ? 1 : 0);
-    saveValue("bracket_pairs", settings.bracketPairs ? 1 : 0);
-    saveValue("ui_language", std::clamp(settings.uiLanguage, 0, 2));
-    saveValue("keyboard_type", std::clamp(settings.keyboardType, 0, 2));
-    saveValue("last_japanese_profile_mode", static_cast<int>(settings.lastJapaneseProfileMode));
-    saveValue("japanese_profile_english_mode",
-              settings.japaneseProfileEnglishMode == InputMode::Direct
-                  ? static_cast<int>(InputMode::Direct)
-                  : static_cast<int>(InputMode::Convert));
-    saveValue("japanese_space_width", std::clamp(settings.japaneseSpaceWidth, 0, 2));
-    saveValue("japanese_punctuation", std::clamp(settings.japanesePunctuation, 0, 3));
-    saveValue("japanese_digit_width", std::clamp(settings.japaneseDigitWidth, 0, 2));
-    saveValue("japanese_number_style", std::clamp(settings.japaneseNumberStyle, 0, 5));
-    saveValue("japanese_rough_numbers_kanji", settings.japaneseRoughNumbersKanji ? 1 : 0);
-    saveValue("japanese_kanji_range", std::clamp(settings.japaneseKanjiRange, 0, 3));
-    saveValue("japanese_kanji_grade", std::clamp(settings.japaneseKanjiGrade, 1, 6));
-    saveValue("japanese_kanji_names", settings.japaneseKanjiNames ? 1 : 0);
-    saveValue("japanese_symbol_width", std::clamp(settings.japaneseSymbolWidth, 0, 1));
-    saveValue("japanese_letter_width", std::clamp(settings.japaneseLetterWidth, 0, 1));
-    saveValue("advanced_settings", settings.advancedSettings ? 1 : 0);
-    saveValue("keep_recent_conversions", settings.keepRecentConversions ? 1 : 0);
-    saveValue("japanese_prediction_enabled", settings.japanesePredictionEnabled ? 1 : 0);
-    saveValue("japanese_live_conversion", settings.japaneseLiveConversion ? 1 : 0);
-    saveValue("japanese_sentence_check", settings.japaneseSentenceCheck ? 1 : 0);
-    saveValue("japanese_sentence_model", std::clamp(settings.japaneseSentenceModel, 0, 2));
-    saveValue("japanese_ai_device", std::clamp(settings.japaneseAiDevice, 0, 3));
-    saveValue("japanese_ai_gpu", settings.japaneseAiGpu);
-    saveValue("japanese_slip_auto_apply", settings.japaneseSlipAutoApply ? 1 : 0);
-    saveValue("japanese_first_page_symbol", settings.japaneseFirstPageSymbol ? 1 : 0);
-    saveValue("japanese_typed_forms", settings.japaneseTypedForms ? 1 : 0);
-    saveValue("japanese_chunk_candidates", settings.japaneseChunkCandidates ? 1 : 0);
-    saveValue("japanese_kanji_variants", settings.japaneseKanjiVariants ? 1 : 0);
-    saveValue("japanese_notation_level", std::clamp(settings.japaneseNotationLevel, 1, 5));
-    saveValue("japanese_live_refine", settings.japaneseLiveRefine ? 1 : 0);
-    saveValue("japanese_kana_input", settings.japaneseKanaInput ? 1 : 0);
-    saveValue("japanese_kana_input_key", settings.japaneseKanaInputKey ? 1 : 0);
-    saveValue("mix_single_vowel_kana", settings.mixSingleVowelKana ? 1 : 0);
-    saveValue("mix_correction", settings.mixCorrection ? 1 : 0);
-    saveValue("spaceless_english", settings.spacelessEnglish ? 1 : 0);
-    saveValue("spaceless_english_always", settings.spacelessEnglishAlways ? 1 : 0);
-    saveValue("mix_settled_marker", settings.mixSettledMarker ? 1 : 0);
-    saveValue("rainbow_accent", settings.rainbowAccent ? 1 : 0);
-    saveValue("cat_sounds", settings.catSounds ? 1 : 0);
-    saveValue("desktop_companion", settings.desktopCompanion ? 1 : 0);
-    saveValue("mix_english_underline", settings.mixEnglishUnderline ? 1 : 0);
-    saveValue("mix_live_conversion", settings.mixLiveConversion ? 1 : 0);
-    saveValue("mix_ai", settings.mixAi ? 1 : 0);
-    saveValue("english_spelling", std::clamp(settings.englishSpelling, 0, 2));
-    saveValue("no_learning_in_private", settings.noLearningInPrivate ? 1 : 0);
-    saveValue("japanese_ignore_caps_lock", settings.japaneseIgnoreCapsLock ? 1 : 0);
-    saveValue("japanese_numpad_direct", settings.japaneseNumpadDirect ? 1 : 0);
-    saveValue("japanese_cased_words", settings.japaneseCasedWords ? 1 : 0);
-    saveValue("mixed_typing_enabled", settings.mixedTypingEnabled ? 1 : 0);
-    saveValue("japanese_english_spacing", settings.japaneseEnglishSpacing ? 1 : 0);
-    for (const auto& number : kMixStyleNumbers) {
-        saveValue(number.stored, std::clamp(settings.*(number.mix), number.min, number.max));
-    }
-    for (const auto& on : kMixStyleSwitches) saveValue(on.stored, settings.*(on.mix) ? 1 : 0);
+    for (const auto& setting : AllSettings()) saveValue(setting.stored, setting.get(settings));
     if (statement) sqlite3_finalize(statement);
     statement = nullptr;
 
@@ -781,6 +443,15 @@ bool SqliteUserDictionaryRepository::SaveSettings(const UserSettings& settings) 
             sqlite3_reset(statement);
             sqlite3_clear_bindings(statement);
         }
+        if (statement) sqlite3_finalize(statement);
+        statement = nullptr;
+    }
+    if (success) {
+        constexpr const char* textQuery =
+            "INSERT INTO text_settings (key, value) VALUES ('key_changes', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+        success = sqlite3_prepare_v2(database_, textQuery, -1, &statement, nullptr) == SQLITE_OK &&
+                  BindText16(statement, 1, settings.keyChanges) && sqlite3_step(statement) == SQLITE_DONE;
         if (statement) sqlite3_finalize(statement);
     }
 
@@ -814,7 +485,7 @@ bool SqliteUserDictionaryRepository::LoadLearning(UserLearningStore& learning) c
     statement = nullptr;
     if (success) {
         constexpr const char* preferenceQuery =
-            "SELECT raw_text, candidate, alpha, beta, exposure, direct_event_mass "
+            "SELECT raw_text, candidate, alpha, beta, exposure, direct_event_mass, changed_at "
             "FROM user_learning_preferences ORDER BY raw_text, candidate;";
         if (sqlite3_prepare_v2(database_, preferenceQuery, -1, &statement, nullptr) != SQLITE_OK) {
             return false;
@@ -827,7 +498,8 @@ bool SqliteUserDictionaryRepository::LoadLearning(UserLearningStore& learning) c
                                        sqlite3_column_double(statement, 2),
                                        sqlite3_column_double(statement, 3),
                                        static_cast<std::uint64_t>(sqlite3_column_int64(statement, 4)),
-                                       sqlite3_column_double(statement, 5)})) {
+                                       sqlite3_column_double(statement, 5),
+                                       sqlite3_column_int64(statement, 6)})) {
                 success = false;
                 break;
             }
@@ -917,7 +589,7 @@ bool SqliteUserDictionaryRepository::LoadSocialLearning(
     if (!database_) return false;
     sqlite3_stmt* statement = nullptr;
     constexpr const char* query =
-        "SELECT trigger, candidate, alpha, beta, exposure, direct_event_mass "
+        "SELECT trigger, candidate, alpha, beta, exposure, direct_event_mass, changed_at "
         "FROM social_learning ORDER BY trigger, candidate;";
     if (sqlite3_prepare_v2(database_, query, -1, &statement, nullptr) != SQLITE_OK) return false;
     SocialLearningStore loaded;
@@ -930,7 +602,8 @@ bool SqliteUserDictionaryRepository::LoadSocialLearning(
                                                     sqlite3_column_double(statement, 2),
                                                     sqlite3_column_double(statement, 3),
                                                     static_cast<std::uint64_t>(sqlite3_column_int64(statement, 4)),
-                                                    sqlite3_column_double(statement, 5)})) {
+                                                    sqlite3_column_double(statement, 5),
+                                                    sqlite3_column_int64(statement, 6)})) {
             success = false;
             break;
         }
@@ -1005,6 +678,23 @@ bool SqliteUserDictionaryRepository::LoadJapaneseLearning(
     }
     success = success && stepResult == SQLITE_DONE;
     sqlite3_finalize(statement);
+    // Mix: the chunks whose language the user put right.
+    constexpr const char* languages = "SELECT typed, to_english, to_japanese, last_used FROM mix_language;";
+    statement = nullptr;
+    if (success && sqlite3_prepare_v2(database_, languages, -1, &statement, nullptr) != SQLITE_OK) success = false;
+    try {
+        while (success && (stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+            const auto* typed = static_cast<const wchar_t*>(sqlite3_column_text16(statement, 0));
+            if (!typed || !loaded.AddLanguage({typed, sqlite3_column_double(statement, 1), sqlite3_column_double(statement, 2),
+                                               static_cast<std::uint64_t>(sqlite3_column_int64(statement, 3))})) {
+                success = false;
+            }
+        }
+    } catch (...) {
+        success = false;
+    }
+    success = success && stepResult == SQLITE_DONE;
+    if (statement) sqlite3_finalize(statement);
     if (success) learning = std::move(loaded);
     return success;
 }
@@ -1040,6 +730,31 @@ bool SqliteUserDictionaryRepository::SaveJapaneseLearning(
     }
     if (statement) sqlite3_finalize(statement);
     success = success && StampChangeTimes(database_, "japanese_learning");
+    // Mix: the chunks whose language the user put right.
+    success = success && KeepChangeTimes(database_, "mix_language") &&
+              sqlite3_exec(database_, "DELETE FROM mix_language;", nullptr, nullptr, nullptr) == SQLITE_OK;
+    statement = nullptr;
+    constexpr const char* language =
+        "INSERT INTO mix_language (typed, to_english, to_japanese, last_used) VALUES (?, ?, ?, ?);";
+    if (success && sqlite3_prepare_v2(database_, language, -1, &statement, nullptr) != SQLITE_OK) success = false;
+    try {
+        if (success) {
+            for (const auto& correction : learning.Languages()) {
+                success = BindText16(statement, 1, correction.keys) &&
+                          sqlite3_bind_double(statement, 2, correction.toEnglish) == SQLITE_OK &&
+                          sqlite3_bind_double(statement, 3, correction.toJapanese) == SQLITE_OK &&
+                          sqlite3_bind_int64(statement, 4, static_cast<sqlite3_int64>(correction.lastUsed)) == SQLITE_OK &&
+                          sqlite3_step(statement) == SQLITE_DONE;
+                sqlite3_reset(statement);
+                sqlite3_clear_bindings(statement);
+                if (!success) break;
+            }
+        }
+    } catch (...) {
+        success = false;
+    }
+    if (statement) sqlite3_finalize(statement);
+    success = success && StampChangeTimes(database_, "mix_language");
     success = EndTransaction(database_, success);
     return success;
 }
@@ -1212,8 +927,8 @@ bool SqliteUserDictionaryRepository::SaveJapaneseUserWords(const std::vector<jap
 }
 
 bool SqliteUserDictionaryRepository::ResetJapaneseLearning() noexcept {
-    return database_ &&
-           sqlite3_exec(database_, "DELETE FROM japanese_learning;", nullptr, nullptr, nullptr) == SQLITE_OK;
+    return database_ && sqlite3_exec(database_, "DELETE FROM japanese_learning; DELETE FROM mix_language;", nullptr,
+                                     nullptr, nullptr) == SQLITE_OK;
 }
 
 bool SqliteUserDictionaryRepository::DeleteLearningSince(std::int64_t since) noexcept {
@@ -1274,9 +989,8 @@ bool SqliteUserDictionaryRepository::EnsureSchema() noexcept {
 }
 
 std::filesystem::path DefaultUserDatabasePath() {
-    const wchar_t* localAppData = _wgetenv(L"LOCALAPPDATA");
-    if (!localAppData || *localAppData == L'\0') return {};
-    return std::filesystem::path(localAppData) / L"TEKITO" / L"user.db";
+    const auto root = UserDataRoot();
+    return root.empty() ? root : root / L"user.db";
 }
 
 std::unique_ptr<IUserDataRepository> CreateDefaultUserDataRepository() noexcept {

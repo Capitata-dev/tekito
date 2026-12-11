@@ -16,7 +16,6 @@ class ExternalDictionaryProvider final : public IDictionaryProvider {
 public:
     explicit ExternalDictionaryProvider(std::filesystem::path path);
 
-    [[nodiscard]] static std::filesystem::path DataPackRoot();
     [[nodiscard]] static std::filesystem::path DefaultPath();
     [[nodiscard]] static std::filesystem::path IndexPath(
         const std::filesystem::path& dataPath);

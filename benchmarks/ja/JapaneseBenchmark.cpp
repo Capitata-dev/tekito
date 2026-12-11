@@ -4,8 +4,8 @@
 //
 // tekito_ja_benchmark --pack <dir> --eval <evaluation.tsv> [--show-misses]
 
-#include "Core/Japanese/JapaneseConverter.h"
-#include "Core/Japanese/JapaneseDictionary.h"
+#include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Dictionary/JapaneseDictionary.h"
 
 #include <windows.h>
 #include <psapi.h>

@@ -1,30 +1,39 @@
-#include "Core/BuiltinLexicon.h"
-#include "Core/CandidateRanker.h"
-#include "Core/CandidateEngine.h"
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
-#include "Core/ExternalSlangProvider.h"
-#include "Core/ExternalRankingProviders.h"
-#include "Core/MisspellingProvider.h"
-#include "Core/LexiconProvider.h"
-#include "Core/PolicyEngine.h"
-#include "Core/RunTogether.h"
-#include "Core/SpaceBoundaryPolicy.h"
-#include "Core/SpellingVariants.h"
-#include "Core/SymSpellIndex.h"
-#include "Core/UserDictionary.h"
-#include "Core/UserLexiconProvider.h"
-#include "Core/UserLearning.h"
-#include "Core/TypoModel.h"
+#include "English/BuiltinLexicon.h"
+#include "English/CandidateRanker.h"
+#include "English/CandidateEngine.h"
+#include "Foundation/DataPacks.h"
+#include "English/ExternalLexiconProvider.h"
+#include "English/ExternalSlangProvider.h"
+#include "English/ExternalRankingProviders.h"
+#include "English/MisspellingProvider.h"
+#include "English/LexiconProvider.h"
+#include "English/PhraseModel.h"
+#include "English/PolicyEngine.h"
+#include "English/RunTogether.h"
+#include "English/SpaceBoundaryPolicy.h"
+#include "English/SpellingVariants.h"
+#include "English/SymSpellIndex.h"
+#include "English/UserDictionary.h"
+#include "English/UserLexiconProvider.h"
+#include "English/UserLearning.h"
+#include "English/TypoChannel.h"
+#include "English/TypoModel.h"
 #include "Dictionary/DictionaryService.h"
 #include "Dictionary/ExternalDictionaryProvider.h"
-#include "Core/InputStateMachine.h"
+#include "Modes/Auto/EnglishKeys.h"
+#include "Modes/Auto/EnglishTyping.h"
+#include "Modes/Auto/InputStateMachine.h"
+#include "Settings/KeySettings.h"
+#include "Settings/LookPresets.h"
+#include "Settings/SettingsSchema.h"
+#include "Settings/UserSettings.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
 #include "UserData/UserDataEncryption.h"
 #include "UserData/UserDictionaryFile.h"
 #include "UserData/DataPackValidation.h"
 #include "UserData/AiModelInstall.h"
 #include "UserData/ImeDictionaryImport.h"
+#include "UserData/LiveWords.h"
 #include "UserData/PostalCodeImport.h"
 #include "sqlite3.h"
 #include "UserData/RuntimeModeState.h"
@@ -42,6 +51,7 @@
 #include <iterator>
 #include <windows.h>
 #include <fstream>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -60,7 +70,7 @@ void Require(bool condition, const char* message) {
 // installed; every other pack is required.
 bool OptionalPackInstalled(const wchar_t* packId) {
     const bool installed = std::filesystem::exists(
-        tekito::ExternalLexiconProvider::PackDirectory(packId) / L"manifest.json");
+        tekito::PackDirectory(packId) / L"manifest.json");
     if (!installed) {
         std::wcout << L"skipped: checks that need the " << packId << L" pack\n";
     }
@@ -204,11 +214,7 @@ void TestSpaceBoundaryAndAutoApplyPolicy() {
             "punctuation uses the same auto-apply policy");
 
     state.BeginOrUpdate(L"Hallo", correctionCandidates);
-    Require(state.OnEnter().text == L"Hello",
-            "Enter uses the auto-apply policy and adds nothing by default");
-    state.BeginOrUpdate(L"Hallo", correctionCandidates);
-    Require(state.OnEnter(true).text == L"Hello.",
-            "Enter adds a terminal period when that option is on");
+    Require(state.OnEnter().text == L"Hallo", "Enter commits the word as shown and adds nothing");
 
     const std::vector<tekito::Candidate> protectedCandidates{
         {L"Neme", tekito::SemanticLabel::ProperNoun, true, 100.0, true,
@@ -364,9 +370,8 @@ void TestEngineAndAutoApplyPolicyIntegration() {
             "punctuation puts in the correction Space would (neme. is name.)");
 
     state.BeginOrUpdate(L"neme", nemeCandidates);
-    const auto rawEnter = state.OnEnter(true);
-    Require(rawEnter.text == L"neme.",
-            "ambiguous Enter keeps neme raw and adds a terminal period");
+    const auto rawEnter = state.OnEnter();
+    Require(rawEnter.text == L"neme", "Enter keeps neme as typed");
 
     state.BeginOrUpdate(L"neme", nemeCandidates);
     [[maybe_unused]] const auto accepted = state.OnSpace();
@@ -428,6 +433,449 @@ void TestShiftSpaceAndRestore() {
     Require(action.kind == tekito::ActionKind::RestoreOriginal, "Backspace restores original");
     Require(action.text == L"raw", "Backspace uses exact raw input");
     Require(state.State() == tekito::CompositionState::Composing, "Backspace returns to composing");
+}
+
+// Keys (Article 3): chords as text, the presets, the states, the user's
+// changes, and the earlier switch settings carried over as changes.
+void TestKeymap() {
+    using namespace tekito::keys;
+    for (const auto* text : {L"Ctrl+Shift+Space", L"Alt+`", L"Henkan", L"Shift+F7", L"Esc", L"Ctrl+\\", L"LeftAlt"}) {
+        const auto chord = ParseChord(text);
+        Require(chord && ChordText(*chord) == text, "a chord reads back as written");
+    }
+    Require(ParseChord(L"ctrl+space") == ParseChord(L"Ctrl+Space"), "names in any case");
+    Require(!ParseChord(L"Ctrl+Nothing"), "no chord for an unknown key");
+    Require(KeyTyping(L'a') == Key{'A'} && KeyTyping(L'\\') == Key{'\\'} && KeyTyping(L'あ') == Key::None,
+            "the key that types a character");
+
+    for (std::size_t preset = 0; preset < PresetCount(); ++preset) {
+        for (const auto layout : {Layout::Japanese, Layout::Us}) {
+            const auto& keymap = PresetKeymap(preset, layout);
+            std::vector<std::size_t> bad;
+            const auto again = Keymap::Parse(keymap.Text(), &bad);
+            Require(bad.empty() && again == keymap && !keymap.Rows().empty(), "a preset writes and reads back");
+        }
+    }
+    Require(PresetCount() == 3 && PresetLinesNotRead() == 0, "every line of the three presets reads");
+    for (std::size_t preset = 1; preset < PresetCount(); ++preset) {
+        for (const auto layout : {Layout::Japanese, Layout::Us}) {
+            const auto& own = PresetKeymap(0, layout);
+            const auto& other = PresetKeymap(preset, layout);
+            for (const auto& row : own.Rows()) {
+                if (row.state != KeyState::Any) continue;
+                const auto* same = other.Find(KeyState::Any, row.chord);
+                Require(same && *same == row, "every preset has TEKITO's mode keys, for the simple rows to change");
+            }
+        }
+    }
+    const KeyState converting[] = {KeyState::Conversion, KeyState::Composing, KeyState::Any};
+    const auto* atLeft = PresetKeymap(1, Layout::Japanese).Find(converting, {Key::Left, 0});
+    const auto* msLeft = PresetKeymap(2, Layout::Japanese).Find(converting, {Key::Left, 0});
+    Require(atLeft && atLeft->operation == Operation::Shrink && msLeft &&
+                msLeft->operation == Operation::FocusLeft,
+            "AT style's Left makes the phrase shorter; MS style's moves to the one before");
+    const auto* atCancel = PresetKeymap(1, Layout::Japanese).Find(converting, {Key{']'}, kCtrl});
+    const auto* atCancelUs = PresetKeymap(1, Layout::Us).Find(converting, {Key{'['}, kCtrl});
+    Require(atCancel && atCancel->operation == Operation::Cancel && atCancelUs &&
+                atCancelUs->operation == Operation::Cancel,
+            "AT style's Ctrl+[ is the key labelled [ on either keyboard");
+    const auto& jis = PresetKeymap(0, Layout::Japanese);
+    const auto& us = PresetKeymap(0, Layout::Us);
+    Require(jis.Find(KeyState::Idle, {Key::Henkan, 0}) && !us.Find(KeyState::Idle, {Key::Henkan, 0}),
+            "Henkan is the Japanese keyboard's");
+    Require(us.Find(KeyState::Any, {Key{'`'}, kAlt}) && !jis.Find(KeyState::Any, {Key{'`'}, kAlt}),
+            "Alt+` stands in for Hankaku/Zenkaku on a US keyboard");
+    const KeyState converted[] = {KeyState::CandidateList, KeyState::Conversion, KeyState::Composing, KeyState::Any};
+    const auto* home = jis.Find(converted, {Key::Home, 0});
+    Require(home && home->state == KeyState::CandidateList && home->operation == Operation::FirstCandidate,
+            "the most particular state with a row decides");
+    const auto* enter = jis.Find(converted, {Key::Enter, 0});
+    Require(enter && enter->state == KeyState::Composing && enter->operation == Operation::Commit,
+            "then the next one that has a row");
+
+    const std::wstring changes = L"+\tComposing\tCtrl+J\tToKatakana\n-\tConversion\tTab\n~\tAny\tHankakuZenkaku\tjapanese,auto\n";
+    const auto edited = WithChanges(jis, changes);
+    Require(edited.Find(KeyState::Composing, {Key{'J'}, kCtrl}) && !edited.Find(KeyState::Conversion, {Key::Tab, 0}) &&
+                edited.Find(KeyState::Any, {Key::HankakuZenkaku, 0})->argument == L"japanese,auto",
+            "changes assign, take away and change an argument");
+    Require(WithChanges(jis, ChangesFrom(jis, edited)) == edited, "the changes made read back as the same table");
+    Require(WithChanges(us, changes).Find(KeyState::Composing, {Key{'J'}, kCtrl}), "and follow another layout's preset");
+
+    Require(ModeRound(L"japanese,mix,auto,direct") ==
+                std::vector<tekito::InputMode>{tekito::InputMode::Japanese, tekito::InputMode::Mixed,
+                                               tekito::InputMode::Convert, tekito::InputMode::Direct},
+            "a round of modes");
+    Require(ModeRoundText(ModeRound(L"auto,bogus,japanese")) == L"auto,japanese", "unknown names are left out");
+
+    // The earlier settings: whatever the switch key, round and Alt keys,
+    // the table does what they did.
+    tekito::userdata::UserSettings settings;
+    for (const int toggleKey : {0, 1, 2, 3}) {
+        for (const int order : {1234, 3124, 4321, 2143}) {
+            for (int modes = 0; modes < 16; ++modes) {
+                KeyChoices earlier;
+                earlier.toggleKey = toggleKey;
+                earlier.switchOrder = order;
+                earlier.switchModes = modes;
+                settings.switchOrder = order;
+                settings.switchModes = modes;
+                for (const auto layout : {Layout::Japanese, Layout::Us}) {
+                    const auto keymap = WithChanges(PresetKeymap(0, layout), ChangesForChoices(earlier));
+                    const KeyChord own = layout == Layout::Japanese ? KeyChord{Key::HankakuZenkaku, 0} : KeyChord{Key{'`'}, kAlt};
+                    const KeyChord chord = toggleKey == 1 ? own
+                                           : toggleKey == 2 ? KeyChord{Key::Space, kCtrl}
+                                                            : KeyChord{Key::Space, static_cast<std::uint8_t>(kCtrl | kShift)};
+                    const auto* row = keymap.Find(KeyState::Any, chord);
+                    if (toggleKey == 0) {
+                        Require(!keymap.Find(KeyState::Any, own) && !keymap.Find(KeyState::Any, {Key::HankakuZenkaku, kAlt}),
+                                "no switch key: the keyboard's own is taken away");
+                        continue;
+                    }
+                    Require(row && row->operation == Operation::NextMode, "the switch key switches");
+                    const auto round = ModeRound(row->argument);
+                    for (const auto mode : {tekito::InputMode::Japanese, tekito::InputMode::Mixed, tekito::InputMode::Convert,
+                                            tekito::InputMode::Direct}) {
+                        Require(tekito::userdata::NextRoundMode(settings, true, round, mode) ==
+                                    tekito::userdata::NextSwitchMode(settings, true, mode),
+                                "to the mode the earlier round went to");
+                    }
+                }
+            }
+        }
+    }
+    KeyChoices alts;
+    alts.altSwitches = true;
+    alts.altLeftMode = 2;
+    alts.altRightMode = 4;
+    const auto withAlts = WithChanges(jis, ChangesForChoices(alts));
+    const auto* left = withAlts.Find(KeyState::Any, {Key::LeftAlt, 0});
+    Require(left && left->operation == Operation::ToAuto && !withAlts.Find(KeyState::Any, {Key::RightAlt, 0}),
+            "an Alt set to a mode switches to it; one set to none has no row");
+
+    // The settings' keymap: the preset, the simple rows' choices, then the
+    // user's own changes.
+    tekito::userdata::UserSettings chosen;
+    Require(tekito::userdata::KeymapFor(chosen, Layout::Japanese) == jis, "by default the keymap is the preset");
+    chosen.toggleKey = 2;
+    chosen.keyChanges = L"+\tAny\tCtrl+J\tToJapanese\n-\tAny\tCtrl+Space\n";
+    const auto keymap = tekito::userdata::KeymapFor(chosen, Layout::Japanese);
+    const auto* own = keymap.Find(KeyState::Any, {Key{'J'}, tekito::keys::kCtrl});
+    Require(own && own->operation == Operation::ToJapanese, "a key the user set does what they chose");
+    Require(!keymap.Find(KeyState::Any, {Key::Space, tekito::keys::kCtrl}) &&
+                tekito::userdata::KeymapBase(chosen, Layout::Japanese).Find(KeyState::Any, {Key::Space, tekito::keys::kCtrl}),
+            "and the user's changes go over the switch key the simple row chose");
+    Require(ChangesFrom(tekito::userdata::KeymapBase(chosen, Layout::Japanese), keymap).find(L"Ctrl+J") != std::wstring::npos,
+            "the changes are found again from the edited keymap");
+
+    // A click on the taskbar button or the companion goes as the switch key.
+    using tekito::InputMode;
+    tekito::userdata::UserSettings clicked;
+    clicked.japanese.enabled = true;
+    clicked.mix.enabled = true;
+    clicked.keyChanges = L"+\tAny\tHankakuZenkaku\tNextMode\tjapanese,direct\n";
+    const auto clickKeymap = tekito::userdata::KeymapFor(clicked, Layout::Japanese);
+    Require(tekito::userdata::NextKeymapMode(clicked, clickKeymap, true, InputMode::Japanese) == InputMode::Direct &&
+                tekito::userdata::NextKeymapMode(clicked, clickKeymap, true, InputMode::Direct) == InputMode::Japanese,
+            "a click goes round as the switch key the user changed");
+    clicked.toggleKey = 0;
+    clicked.keyChanges.clear();
+    Require(tekito::userdata::NextKeymapMode(clicked, tekito::userdata::KeymapFor(clicked, Layout::Japanese), true,
+                                             InputMode::Japanese) ==
+                tekito::userdata::NextSwitchMode(clicked, true, InputMode::Japanese),
+            "with no switch key, a click goes round as Settings chose");
+}
+
+// English Auto's keys come from the keymap too: a word's keys while one is
+// typed, nothing of ours otherwise.
+void TestEnglishKeys() {
+    using tekito::EnglishKeyAction;
+    using tekito::keys::Key;
+    const auto& keymap = tekito::keys::DefaultKeymap();
+    tekito::InputStateMachine state;
+    const auto action = [&](Key key, std::uint8_t modifiers = 0) {
+        return tekito::EnglishKeyActionFor(state, {key, modifiers}, keymap);
+    };
+    Require(action(Key::Space) == EnglishKeyAction::Application && action(Key::Enter) == EnglishKeyAction::Application &&
+                action(Key::Tab) == EnglishKeyAction::Application && action(Key::Left) == EnglishKeyAction::Application,
+            "with no word, Space, Enter, Tab and the arrows are the application's");
+    Require(action(Key{'A'}) == EnglishKeyAction::Typing, "a letter types");
+    Require(action(Key{'C'}, tekito::keys::kCtrl) == EnglishKeyAction::Application, "a shortcut is the application's");
+    Require(action(Key::Henkan) == EnglishKeyAction::Application, "a mode key is the text service's");
+
+    state.BeginOrUpdate(L"raw", MakeCandidates(4));
+    Require(action(Key::Space) == EnglishKeyAction::Convert, "Space converts the word");
+    Require(action(Key::Space, tekito::keys::kShift) == EnglishKeyAction::PreviousCandidate, "Shift+Space goes back");
+    Require(action(Key::Tab) == EnglishKeyAction::NextCandidate, "Tab steps through the candidates");
+    Require(action(Key::Enter) == EnglishKeyAction::Commit && action(Key::Escape) == EnglishKeyAction::Cancel &&
+                action(Key::Backspace) == EnglishKeyAction::Backspace,
+            "Enter, Esc and Backspace act on the word");
+    Require(action(Key::Down) == EnglishKeyAction::EndWord, "Down before cycling ends the word");
+    Require(action(Key{'C'}, tekito::keys::kCtrl) == EnglishKeyAction::EndWord, "so does a shortcut");
+    [[maybe_unused]] auto stepped = state.OnTab();
+    Require(action(Key::Down) == EnglishKeyAction::NextCandidate && action(Key::Up) == EnglishKeyAction::PreviousCandidate,
+            "while cycling, Down and Up go through the candidates");
+    const auto changed = tekito::keys::WithChanges(keymap, L"+ EnglishWord Ctrl+N NextCandidate\n- EnglishWord Tab\n");
+    Require(tekito::EnglishKeyActionFor(state, {Key{'N'}, tekito::keys::kCtrl}, changed) == EnglishKeyAction::NextCandidate,
+            "a changed table gives keys new operations");
+    Require(tekito::EnglishKeyActionFor(state, {Key::Tab, 0}, changed) == EnglishKeyAction::EndWord,
+            "and a key taken out ends the word as a caret key does");
+}
+
+// English typing on a document that is a string, the composition after it.
+class StringDocument final : public tekito::EnglishDocument {
+public:
+    std::wstring text;
+    std::wstring composition;
+    bool composing{false};
+    bool listShown{false};
+    // Nothing before the word can be read (some applications).
+    bool unreadable{false};
+    std::wstring recent;
+
+    std::wstring TextBeforeCaret() override { return unreadable ? std::wstring{} : text + composition; }
+    std::wstring RecentlyTyped() override { return recent; }
+    bool ReadAroundComposition(std::wstring& before, std::wstring& after) override {
+        before = unreadable ? std::wstring{} : text;
+        after.clear();
+        return !unreadable;
+    }
+    bool HasComposition() override { return composing; }
+    bool StartComposition() override { return composing = true; }
+    bool StartCompositionBefore(std::size_t count) override {
+        if (composing || text.size() < count) return false;
+        composition = text.substr(text.size() - count);
+        text.erase(text.size() - count);
+        return composing = true;
+    }
+    bool ReplaceComposition(const std::wstring& shown) override {
+        composition = shown;
+        return composing;
+    }
+    bool EndComposition() override {
+        text += composition;
+        composition.clear();
+        composing = false;
+        return true;
+    }
+    bool Insert(const std::wstring& inserted) override {
+        text += inserted;
+        return true;
+    }
+    bool InsertPair(const std::wstring& open, const std::wstring& close) override { return Insert(open + L"|" + close); }
+    bool ReplaceBeforeCaret(std::size_t count, const std::wstring& replaced) override {
+        if (text.size() < count) return false;
+        text = text.substr(0, text.size() - count) + replaced;
+        return true;
+    }
+    void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+        if (text.ends_with(shown)) text = text.substr(0, text.size() - shown.size()) + typed;
+    }
+    bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& replaced) override {
+        if (!composing || !text.ends_with(shown)) return false;
+        text = text.substr(0, text.size() - shown.size()) + replaced;
+        return true;
+    }
+    bool ShowCandidates() override { return listShown = true; }
+    void HideCandidates() override { listShown = false; }
+};
+
+// Offers the word as typed and "fixed".
+class FixedEngine final : public tekito::IConversionEngine {
+public:
+    tekito::ConversionResult Convert(const tekito::ConversionRequest& request) const override {
+        tekito::ConversionResult result;
+        tekito::Candidate typed;
+        typed.text = request.rawText;
+        typed.isOriginal = true;
+        typed.label = tekito::SemanticLabel::Original;
+        result.candidates.push_back(typed);
+        tekito::Candidate fixed;
+        fixed.text = L"fixed";
+        result.candidates.push_back(fixed);
+        return result;
+    }
+    // urn before "the" was meant as run.
+    std::optional<std::wstring> Recheck(std::wstring_view word, std::wstring_view, std::wstring_view following) const override {
+        if (word == L"urn" && following == L"the") return std::wstring(L"run");
+        return std::nullopt;
+    }
+};
+
+void TestEnglishTyping() {
+    using Kind = tekito::EnglishInput::Kind;
+    using tekito::keys::Key;
+    const FixedEngine engine;
+    const auto input = [](Kind kind, wchar_t character = 0) {
+        tekito::EnglishInput in;
+        in.kind = kind;
+        in.character = character;
+        return in;
+    };
+    const auto type = [&](tekito::EnglishTyping& typing, tekito::EnglishDocument& document, std::wstring_view keys) {
+        for (const wchar_t key : keys) {
+            const auto in = typing.TranslateCharacter(key);
+            if (!in) {
+                document.Insert(std::wstring(1, key));
+                continue;
+            }
+            const bool through = typing.LetsKeyThrough(*in);
+            if (typing.Handle(document, *in) != tekito::EnglishOutcome::Taken || through) {
+                document.Insert(std::wstring(1, key));
+            }
+        }
+    };
+
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument document;
+        type(typing, document, L"hi");
+        Require(document.composition == L"Hi" && document.listShown, "a word at the start gets its capital, with the list");
+        Require(typing.RawText() == L"Hi", "the word is kept as typed");
+        Require(typing.Handle(document, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken &&
+                    typing.Handle(document, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken,
+                "Backspace takes the letters");
+        Require(!document.composing && !document.listShown && !typing.Machine().IsActive(),
+                "and the word ends once it is empty");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument document;
+        document.unreadable = true;
+        document.recent = L"See you. ";
+        type(typing, document, L"t");
+        Require(document.composition == L"T", "what was typed says a sentence starts when nothing can be read");
+        StringDocument unknown;
+        unknown.unreadable = true;
+        tekito::EnglishTyping other;
+        other.SetEngine(&engine);
+        type(other, unknown, L"t");
+        Require(unknown.composition == L"t", "text that cannot be read is no sentence start");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        tekito::EnglishTypingOptions options;
+        options.smartPunctuation = true;
+        options.bracketPairs = true;
+        typing.SetOptions(options);
+        StringDocument document;
+        document.text = L"so ";
+        type(typing, document, L"don't");
+        Require(document.composition == L"don\u2019t" && typing.RawText() == L"don't",
+                "curly quotes show the apostrophe curled, the word kept as typed");
+        Require(typing.Handle(document, input(Kind::Commit)) == tekito::EnglishOutcome::Taken &&
+                    document.text == L"so don\u2019t",
+                "Enter commits it as shown");
+        type(typing, document, L" \"");
+        Require(document.text == L"so don\u2019t \u201C", "a quote after a space opens");
+        type(typing, document, L"(");
+        Require(document.text.ends_with(L"(|)"), "a bracket comes with its closing one");
+        StringDocument dash;
+        dash.text = L"word-";
+        Require(typing.TranslateKey({Key{'-'}, 0}, L'-', tekito::keys::DefaultKeymap(), false)->kind == Kind::SmartPunctuation,
+                "a hyphen outside a word may make a dash");
+        Require(typing.Handle(dash, input(Kind::SmartPunctuation, L'-')) == tekito::EnglishOutcome::Taken &&
+                    dash.text == L"word\u2014",
+                "the second hyphen makes an em dash");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument document;
+        document.text = L"see example.";
+        type(typing, document, L"com");
+        Require(document.text == L"see example.com" && !document.composing, "inside an address letters are typed as they are");
+        Require(!typing.TranslateCharacter(L'7'), "a digit with no word is the application's");
+        type(typing, document, L" ab");
+        Require(typing.TranslateCharacter(L'7')->kind == Kind::EndWord, "and ends a word being typed");
+        Require(typing.TranslateCharacter(L'.')->kind == Kind::Punctuation, "a period ends it as punctuation");
+        Require(typing.TranslateKey({Key::Space, 0}, L' ', tekito::keys::DefaultKeymap(), true)->kind == Kind::Convert,
+                "Space converts");
+        Require(typing.LetsKeyThrough(input(Kind::Commit)) && typing.LetsKeyThrough(input(Kind::EndWord)),
+                "Enter without the list, and a key ending the word, still reach the application");
+        Require(typing.Handle(document, input(Kind::NextCandidate)) == tekito::EnglishOutcome::Taken &&
+                    typing.Handle(document, input(Kind::NextCandidate)) == tekito::EnglishOutcome::Taken &&
+                    document.composition == L"fixed" && !typing.LetsKeyThrough(input(Kind::Commit)),
+                "Tab picks a candidate (the first is the word as typed), and Enter then only commits it");
+        Require(typing.Handle(document, input(Kind::Cancel)) == tekito::EnglishOutcome::Taken &&
+                    document.composition == L"ab",
+                "Esc goes back to the word as typed");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument document;
+        document.text = L"I have to ";
+        type(typing, document, L"urn");
+        (void)typing.Handle(document, input(Kind::Convert));
+        type(typing, document, L"the");
+        const auto rows = typing.Rows();
+        Require(document.text == L"I have to urn " && rows.size() == 3 && rows[1].text == L"run the" &&
+                    typing.Machine().Candidates()[1].text == L"the",
+                "the word before, looked at again, is offered put right after the word as typed");
+        Require(typing.Handle(document, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    document.text == L"I have to urn ",
+                "Space never takes it");
+        tekito::EnglishInput pick = input(Kind::CandidateSelection);
+        pick.candidateIndex = 1;
+        Require(typing.Handle(document, pick) == tekito::EnglishOutcome::Taken && document.text == L"I have to run " &&
+                    document.composition == L"the",
+                "choosing it puts the word before right");
+        Require(typing.Handle(document, input(Kind::Cancel)) == tekito::EnglishOutcome::Taken &&
+                    document.text == L"I have to urn ",
+                "Esc puts it back");
+        (void)typing.Handle(document, pick);
+        Require(typing.Handle(document, input(Kind::Commit)) == tekito::EnglishOutcome::Taken &&
+                    document.text == L"I have to run the",
+                "and Enter keeps it");
+
+        tekito::EnglishTyping off;
+        off.SetEngine(&engine);
+        tekito::EnglishTypingOptions options;
+        options.wordBefore = false;
+        off.SetOptions(options);
+        StringDocument plain;
+        plain.text = L"I have to ";
+        type(off, plain, L"urn");
+        (void)off.Handle(plain, input(Kind::Convert));
+        type(off, plain, L"the");
+        Require(off.Rows().size() == 2, "off, the word before is not offered");
+    }
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        tekito::UserLearningStore learned;
+        typing.SetLearning(&learned, nullptr);
+        StringDocument document;
+        document.text = L"so ";
+        type(typing, document, L"ab.");
+        const auto counted = [&] {
+            double mass = 0.0;
+            for (const auto& preference : learned.Preferences()) mass += preference.alpha + preference.beta;
+            return mass;
+        };
+        Require(counted() == 0.0, "a word left as it was shown teaches no choice");
+        document.text += L" ";
+        type(typing, document, L"cd");
+        (void)typing.Handle(document, input(Kind::NextCandidate));
+        (void)typing.Handle(document, input(Kind::NextCandidate));
+        type(typing, document, L".");
+        Require(document.text.ends_with(L"fixed.") && learned.Score(L"cd") == 0.0 && learned.Score(L"fixed") > 0.0 &&
+                    counted() > 0.0,
+                "a candidate the user picks is learned");
+        StringDocument cycled;
+        cycled.text = L"so ";
+        type(typing, cycled, L"ef");
+        (void)typing.Handle(cycled, input(Kind::Convert));
+        (void)typing.Handle(cycled, input(Kind::Convert));
+        type(typing, cycled, L"g");
+        Require(cycled.text == L"so fixed " && learned.Score(L"ef", L"fixed") >= 0.0 &&
+                    std::any_of(learned.Preferences().begin(), learned.Preferences().end(),
+                                [](const auto& preference) { return preference.rawText == L"ef" && preference.alpha > 0.0; }),
+                "so is one reached by pressing Space again");
+    }
 }
 
 void TestTabAndShiftTabCandidateSelection() {
@@ -524,7 +972,17 @@ void TestEnterCandidateNavigation() {
     Require(action.text == L"candidate1", "candidate-navigation Enter commits selected candidate only");
     Require(!cycling.IsActive(), "cycling Enter closes candidate session");
 
-    // A sure fix Enter puts in, unless Enter is to keep the word as shown.
+    // Space pressed again moves in the list: that is a choice too.
+    tekito::InputStateMachine spaced;
+    spaced.BeginOrUpdate(L"hello", MakeCandidates(3));
+    [[maybe_unused]] auto first = spaced.OnSpace();
+    [[maybe_unused]] auto second = spaced.OnSpace();
+    Require(spaced.UserChose(), "Space pressed again is the user's choice");
+    action = spaced.OnEnter();
+    Require(action.kind == tekito::ActionKind::EndComposition,
+            "Enter after choosing with Space commits without a newline");
+
+    // Enter keeps the word as shown, even with a sure fix for it.
     std::vector<tekito::Candidate> fixes(2);
     fixes[0].text = L"teh";
     fixes[0].isOriginal = true;
@@ -532,9 +990,7 @@ void TestEnterCandidateNavigation() {
     fixes[1].policyFlags = tekito::CandidatePolicyNormalize;
     tekito::InputStateMachine fixing;
     fixing.BeginOrUpdate(L"teh", fixes);
-    Require(fixing.OnEnter().text == L"the", "Enter puts in a sure fix");
-    fixing.BeginOrUpdate(L"teh", fixes);
-    Require(fixing.OnEnter(false, true).text == L"teh", "Enter as shown keeps the word as typed");
+    Require(fixing.OnEnter().text == L"teh", "Enter keeps the word as typed; the fix stays a candidate");
 }
 
 
@@ -562,6 +1018,36 @@ void TestPrintableAfterCyclingStartsCleanNextSession() {
     Require(action.kind == tekito::ActionKind::CommitAndStartNext,
             "printable key after cycling commits previous candidate");
     Require(!state.IsActive(), "previous candidate session is reset before next word");
+}
+
+// Supplement 8 comparison: with boundary correction off, Space and
+// punctuation keep what was typed; a second Space still converts.
+void TestCorrectAtBoundaryOff() {
+    const std::vector<tekito::Candidate> correctionCandidates{
+        {L"Hello", tekito::SemanticLabel::None, false, 99.0, false,
+         tekito::CandidatePolicyCorrect,
+         tekito::CandidateSourceGeneratedEditDistance | tekito::CandidateSourceSingleEdit},
+        {L"Hallo", tekito::SemanticLabel::Original, true},
+    };
+    tekito::InputStateMachine state;
+    state.SetCorrectAtBoundary(false);
+    state.BeginOrUpdate(L"Hallo", correctionCandidates);
+    const auto first = state.OnSpace();
+    Require(first.text == L"Hallo " && state.State() == tekito::CompositionState::Boundary,
+            "boundary correction off: Space keeps the typed word");
+    const auto second = state.OnSpace();
+    Require(second.text == L"Hello " && state.State() == tekito::CompositionState::Cycling,
+            "boundary correction off: a second Space converts to the correction");
+
+    state.BeginOrUpdate(L"Hallo", correctionCandidates);
+    const auto period = state.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal);
+    Require(period.text == L"Hallo.", "boundary correction off: punctuation keeps the typed word");
+
+    state.BeginOrUpdate(L"Hallo", correctionCandidates);
+    (void)state.OnSpace();
+    (void)state.OnSpace();
+    const auto picked = state.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal);
+    Require(picked.text.rfind(L"Hello", 0) == 0, "boundary correction off: a picked candidate is kept");
 }
 
 void TestPunctuationCommitsCurrentCandidateWithoutSpace() {
@@ -986,6 +1472,63 @@ void TestWikipediaCommonMisspellingsProvider() {
     std::filesystem::remove(tekito::WikipediaCommonMisspellingsProvider::IndexPath(path), error);
 }
 
+void TestUserDataRoot() {
+    // One folder holds the user's data and, unless TEKITO_DATA_PACK_DIR
+    // says otherwise, the Data Packs.
+    const auto saved = tekito::EnvironmentPath("TEKITO_DATA_PACK_DIR");
+    const auto root = tekito::UserDataRoot();
+    Require(!root.empty() && root.filename() == L"TEKITO", "the user's data is in a TEKITO folder");
+    Require(tekito::userdata::DefaultUserDatabasePath() == root / L"user.db", "user.db is in it");
+    _wputenv_s(L"TEKITO_DATA_PACK_DIR", L"");
+    Require(tekito::DataPackRoot() == root / L"data", "the Data Packs are in its data folder");
+    _wputenv_s(L"TEKITO_DATA_PACK_DIR", saved.c_str());
+    Require(tekito::DataPackRoot() == tekito::AbsolutePath(saved) || saved.empty(),
+            "TEKITO_DATA_PACK_DIR moves only the Data Packs");
+}
+
+// The user's TSV files: words read again as soon as a file changes.
+void TestLiveWords() {
+    using tekito::userdata::LiveWord;
+    const auto words = tekito::userdata::ParseLiveWords(
+        "\xEF\xBB\xBF# weather\n"
+        "てんき\t晴れ 18℃\ta note\n"
+        "テンキ\t曇り\r\n"
+        "weather\tSunny, 18°C\n"
+        "no tab here\n"
+        "かな漢字\tx\n"
+        "ok\t\n");
+    Require(words.size() == 3 && words[0] == LiveWord{L"てんき", L"晴れ 18℃", true} &&
+                words[1] == LiveWord{L"てんき", L"曇り", true} && words[2] == LiveWord{L"weather", L"Sunny, 18°C", false},
+            "a kana reading is a Japanese word, letters an English one; the rest is passed over");
+
+    const auto folder = std::filesystem::temp_directory_path() / L"tekito-live-words-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(folder, ignored);
+    tekito::userdata::LiveWordFiles files(folder);
+    auto now = std::chrono::steady_clock::now();
+    Require(!files.Refresh(now) && files.Words().empty(), "no folder: no words");
+    std::filesystem::create_directories(folder);
+    const auto write = [&](const wchar_t* name, std::string_view text) {
+        std::ofstream output(folder / name, std::ios::binary | std::ios::trunc);
+        output << text;
+    };
+    write(L"weather.tsv", "てんき\t晴れ\n");
+    Require(!files.Refresh(now + std::chrono::milliseconds(10)), "looked at no more often than asked");
+    now += std::chrono::seconds(2);
+    Require(files.Refresh(now) && files.Words().size() == 1 && files.Words()[0].word == L"晴れ", "a new file is read");
+    write(L"weather.tsv", "てんき\t雨のち晴れ\n");
+    write(L"other.txt", "てんき\tx\n");
+    now += std::chrono::seconds(2);
+    Require(files.Refresh(now) && files.Words().size() == 1 && files.Words()[0].word == L"雨のち晴れ",
+            "a changed file is read again; files that are not .tsv are not");
+    now += std::chrono::seconds(2);
+    Require(!files.Refresh(now), "nothing changed: nothing read");
+    std::filesystem::remove(folder / L"weather.tsv", ignored);
+    now += std::chrono::seconds(2);
+    Require(files.Refresh(now) && files.Words().empty(), "a file taken away takes its words");
+    std::filesystem::remove_all(folder, ignored);
+}
+
 void TestInstalledDataPacks() {
     Require(std::filesystem::exists(tekito::ExternalLexiconProvider::DefaultPath()),
             "installed Standard English Data Pack file exists at the default path");
@@ -1044,7 +1587,7 @@ void TestInstalledDataPacks() {
     }
 
     const tekito::ExternalSlangProvider social(
-        tekito::ExternalLexiconProvider::PackDirectory(L"social-expression") / L"entries.tsv",
+        tekito::PackDirectory(L"social-expression") / L"entries.tsv",
         tekito::CandidateSourceSocialExpression);
     Require(social.IsLoaded(), "Social Expressions Data Pack loads through its index");
     bool socialFound = false;
@@ -1058,7 +1601,7 @@ void TestInstalledDataPacks() {
     Require(socialFound, "Social Expressions provider serves chat candidates without auto policy");
 
     const tekito::ExternalSlangProvider phonetic(
-        tekito::ExternalLexiconProvider::PackDirectory(L"japanese-phonetic") / L"entries.tsv",
+        tekito::PackDirectory(L"japanese-phonetic") / L"entries.tsv",
         tekito::CandidateSourceJapanesePhonetic);
     Require(phonetic.IsLoaded(), "Japanese Phonetic Data Pack loads through its index");
     bool phoneticFound = false;
@@ -1106,6 +1649,54 @@ void TestChatAbbreviationsStayAsTyped() {
     typo.BeginOrUpdate(L"teh", engine->Convert({L"teh"}).candidates);
     Require(typo.OnSpace().text == L"the ",
             "a common typo that an external slang list contains is still corrected");
+}
+
+void TestTypoChannel() {
+    // The slip table is read from its rows; a key that is no letter costs
+    // the dearest of its kind.
+    const auto path = std::filesystem::temp_directory_path() / L"tekito-typo-channel-test.tsv";
+    {
+        std::ofstream file(path, std::ios::binary);
+        file << "sub\ta\ts\t2.5\nsub\ta\tp\t4.0\ndel-double\tl\t\t1.0\ndel-single\tl\t\t2.0\n"
+                "ins-repeat\t\t\t2.0\nins-near\t\t\t3.0\nins-other\t\t\t3.5\ntrans\th\tt\t1.5\n"
+                "trans-default\t\t\t1.8\nfirst-sub\t\t\t0.5\nnot a row\n";
+    }
+    tekito::TypoChannel channel;
+    const bool loaded = channel.Load(path);
+    std::filesystem::remove(path);
+    const auto costs = [](double value, double expected) { return std::abs(value - expected) < 1e-9; };
+    Require(loaded && costs(channel.Substitution(L'a', L's', false), 2.5) &&
+                costs(channel.Substitution(L'A', L's', true), 3.0) && channel.Substitution(L'a', L'1', false) >= 4.0,
+            "a key for another costs its rate, more in the first letter");
+    Require(costs(channel.Missing(L'l', L'l', false), 1.0) && costs(channel.Missing(L'e', L'l', false), 2.0),
+            "a letter left out costs less where it is doubled");
+    Require(costs(channel.Extra(L'l', L'l', L'o', false), 2.0) && costs(channel.Extra(L'e', L'r', L'x', false), 3.0) &&
+                costs(channel.Extra(L'a', L'p', L'b', false), 3.5),
+            "a key added costs by whether it repeats or neighbors a key around it");
+    Require(costs(channel.Transposition(L'h', L't', false), 1.5) && costs(channel.Transposition(L'x', L'q', false), 1.8),
+            "two letters swapped cost their pair's rate, or the usual one");
+    Require(!tekito::TypoChannel().Load(std::filesystem::temp_directory_path() / L"tekito-no-such-table.tsv"),
+            "a missing slip table is not read");
+
+    const tekito::TypoModel model(&channel);
+    Require(model.HasChannel() && !tekito::TypoModel().HasChannel() && model.ErrorCost(L"sat", L"sat") == 0.0 &&
+                model.ErrorCost(L"sst", L"sat") < model.ErrorCost(L"set", L"sat") &&
+                model.ErrorCost(L"hello", L"hello") == 0.0 && model.ErrorCost(L"helo", L"hello") < model.ErrorCost(L"heo", L"hello"),
+            "the channel costs a typed word by the slips that make it");
+
+    // With the pack: a word news text writes stays as typed when the
+    // closest word would need unlikely slips (signup is not sign with two
+    // keys added), and a common slip is still put right.
+    if (tekito::TypoChannel::Default() != nullptr) {
+        const auto engine = tekito::CreateDefaultConversionEngine();
+        for (const auto& [typed, meant] : {std::pair{L"signup", L"signup "}, {L"teh", L"the "}, {L"recieve", L"receive "}}) {
+            tekito::InputStateMachine state;
+            state.BeginOrUpdate(typed, engine->Convert({typed}).candidates);
+            const auto written = state.OnSpace().text;
+            if (written != meant) std::wcerr << L"[typo channel] " << typed << L" -> " << written << L"\n";
+            Require(written == meant, "slips are put right by how likely they are");
+        }
+    }
 }
 
 void TestTypoModelBoundary() {
@@ -1264,7 +1855,9 @@ void TestEnglishWritingRules() {
     Require(spaceGives(L"cant") == L"cant" && offers(L"cant", L"can't"),
             "cant is a word too: kept, with can't offered first");
     Require(spaceGives(L"heros") != L"hero's", "a plural typo is not made a possessive");
-    Require(spaceGives(L"ofthe") == L"of the", "ofthe keeps both words");
+    // Whether ofthe is written apart more often than joined is read from the
+    // phrase pack; without it, the word stays as typed.
+    if (OptionalPackInstalled(L"phrase")) Require(spaceGives(L"ofthe") == L"of the", "ofthe keeps both words");
     Require(spaceGives(L"alot") == L"a lot", "alot is a lot");
     Require(spaceGives(L"powerfull") != L"power full", "a typo is not split into two words");
     Require(spaceGives(L"monday") == L"Monday", "days are written with a capital");
@@ -1350,16 +1943,20 @@ void TestEnglishWritingOptions() {
         const auto selected = space.SelectCorrection(raw, candidates);
         return selected ? candidates[*selected].text : std::wstring(raw);
     };
-    Require(spaceGives(L"the", L"I saw the ").empty(), "the the: the second one is taken out");
-    Require(spaceGives(L"the", L"I saw the ", false) == L"the", "doubled words can be left alone");
-    Require(spaceGives(L"that", L"I said that ") == L"that", "that that may be meant: kept");
-    const auto thatThat = convert(L"that", L"I said that ");
-    Require(std::any_of(thatThat.begin(), thatThat.end(), [](const tekito::Candidate& candidate) {
-                return candidate.text.empty() && (candidate.sourceFlags & tekito::CandidateSourceDoubledWord) != 0;
-            }),
-            "that that: taking one out is offered");
-    Require(spaceGives(L"the", L"the end. Then the ") .empty(), "doubled across a sentence too");
-    Require(spaceGives(L"the", L"the. ") == L"the", "not doubled across punctuation");
+    // A word typed twice: taking it out is offered, never done by Space.
+    const auto offersRemoval = [&](std::wstring_view raw, std::wstring_view context, bool options = true) {
+        const auto candidates = convert(raw, context, options);
+        return std::any_of(candidates.begin(), candidates.end(), [](const tekito::Candidate& candidate) {
+            return candidate.text.empty() && (candidate.sourceFlags & tekito::CandidateSourceDoubledWord) != 0;
+        });
+    };
+    Require(spaceGives(L"the", L"I saw the ") == L"the" && offersRemoval(L"the", L"I saw the "),
+            "the the: Space keeps it; taking it out is offered");
+    Require(!offersRemoval(L"the", L"I saw the ", false), "the offer can be turned off");
+    Require(spaceGives(L"that", L"I said that ") == L"that" && offersRemoval(L"that", L"I said that "),
+            "that that: kept, taking one out offered");
+    Require(offersRemoval(L"the", L"the end. Then the "), "doubled across a sentence too");
+    Require(!offersRemoval(L"the", L"the. "), "not doubled across punctuation");
 
     const auto next = convert(L"t", L"I want ");
     const auto to = std::find_if(next.begin(), next.end(), [](const tekito::Candidate& candidate) {
@@ -1368,7 +1965,7 @@ void TestEnglishWritingOptions() {
     // Next-word predictions come from the phrase pack, built locally (not in
     // the repository): checked where it is there.
     std::error_code noPhrase;
-    if (std::filesystem::is_directory(tekito::ExternalLexiconProvider::PackDirectory(L"phrase"), noPhrase)) {
+    if (std::filesystem::is_directory(tekito::PackDirectory(L"phrase"), noPhrase)) {
         Require(to != next.end() && to - next.begin() <= 3, "I want t: to is predicted on the first page");
     }
     Require(!next.empty() && (next.front().sourceFlags & tekito::CandidateSourcePrediction) == 0,
@@ -1502,7 +2099,7 @@ void TestLocalDataPackProviders() {
     Require(slang.IsLoaded(), "TEKITO-owned slang pack is loaded from the data root");
     Require(foundSlang, "TEKITO-owned slang provider returns the expected expansion metadata");
 
-    const auto dataRoot = tekito::ExternalLexiconProvider::DataPackRoot();
+    const auto dataRoot = tekito::DataPackRoot();
     const tekito::ExternalSlangProvider wiktionary(
         tekito::FindDataPack(dataRoot, L"wiktionary-slang") / L"entries.tsv",
         tekito::CandidateSourceWiktionary);
@@ -1813,6 +2410,37 @@ void TestUserDictionaryImportExport() {
     std::filesystem::remove(path, error);
 }
 
+// The phrase pack as probabilities: a word the context has seen beats one it
+// has not, and a context never seen leaves the word as likely as alone.
+void TestPhraseModel() {
+    class Words final : public tekito::IFrequencyProvider {
+    public:
+        double Score(std::wstring_view word) const noexcept override {
+            return word == L"run" ? 4.0 : word == L"urn" ? 2.0 : word == L"the" ? 5.0 : 0.0;
+        }
+        double TotalCount() const noexcept override { return 1e6; }
+    } words;
+    class Phrases final : public tekito::IPhraseContextProvider {
+    public:
+        double Score(std::wstring_view, std::wstring_view) const noexcept override { return 0.0; }
+        tekito::PhraseCounts Counts(std::wstring_view word, std::wstring_view context) const noexcept override {
+            if (context == L"to") return {word == L"run" ? 40.0 : 0.0, 1000.0, 200.0};
+            if (context == L"run") return {word == L"the" ? 30.0 : 0.0, 300.0, 50.0};
+            return {};
+        }
+    } phrases;
+    const tekito::PhraseModel model(phrases, words);
+    const std::vector<std::wstring> before{L"have", L"to"};
+    const std::vector<std::wstring> after{L"the"};
+    Require(model.ContextGain(L"run", before, after) > 0.0 &&
+                model.ContextGain(L"run", before, after) > model.ContextGain(L"urn", before, after),
+            "a word seen in its context is likelier there than one never seen");
+    Require(std::abs(model.ContextGain(L"run", {L"zzz"}, {})) < 1e-9, "a context never seen changes nothing");
+    Require(model.LogProbability(L"run", before) > model.LogProbability(L"urn", before) &&
+                model.LogProbability(L"run", before) < 0.0,
+            "and its probability stays a probability");
+}
+
 void TestUserLearningStore() {
     tekito::UserLearningStore learning;
     {
@@ -1866,6 +2494,26 @@ void TestUserLearningStore() {
             "one undo of a correction never taken stops it, whatever the case");
     provider.SetEnabled(false);
     Require(!provider.Undone(L"teh", L"the"), "disabled user learning stops nothing");
+
+    {
+        // Choices count less as time passes.
+        static tekito::LearningTime now = 1'000'000'000;
+        tekito::UserLearningStore aging;
+        aging.SetClock([] { return now; });
+        for (int count = 0; count < 6; ++count) aging.RecordSelection(L"hte", L"the");
+        const double fresh = aging.Score(L"hte", L"the");
+        now += tekito::kLearningHalfLife;
+        const double older = aging.Score(L"hte", L"the");
+        now += 4 * tekito::kLearningHalfLife;
+        Require(fresh > older && older > aging.Score(L"hte", L"the") && aging.Score(L"hte", L"the") >= 0.0,
+                "a choice made long ago counts less, and less again");
+        aging.RecordUndo(L"teh", L"the");
+        Require(aging.Undone(L"teh", L"the"), "an undo stops a correction");
+        now += 2 * tekito::kLearningHalfLife;
+        Require(!aging.Undone(L"teh", L"the"), "until it is long past");
+        for (int count = 0; count < 6; ++count) aging.RecordSelection(L"hte", L"the");
+        Require(aging.Score(L"hte", L"the") > older, "new choices count in full");
+    }
 }
 
 void TestSqliteUserLearningRepository() {
@@ -2035,12 +2683,12 @@ void TestDataPackValidation() {
                 !tekito::userdata::IsPlainPackId(L"../outside") && !tekito::userdata::IsPlainPackId(L"a\\b") &&
                 !tekito::userdata::IsPlainPackId(L"C:") && !tekito::userdata::IsPlainPackId(L"Japanese-Core"),
             "a pack name is never a path");
-    const auto dataRoot = tekito::ExternalLexiconProvider::DataPackRoot();
+    const auto dataRoot = tekito::DataPackRoot();
     for (const auto& pack : {L"standard-english", L"wikipedia-common-misspellings",
                              L"dictionary-display", L"frequency", L"phrase", L"slang",
                              L"wiktionary-slang", L"proper-nouns", L"pronunciation",
                              L"emoji", L"social-expression", L"japanese-phonetic",
-                             L"qwerty-typo-catalog", L"special-conversions", L"kaomoji"}) {
+                             L"qwerty-typo-catalog", L"typo-channel", L"special-conversions", L"kaomoji"}) {
         if (IsOptionalPack(pack) && !OptionalPackInstalled(pack)) continue;
         tekito::userdata::DataPackStatus status;
         const bool valid = tekito::userdata::ValidateDataPack(tekito::FindDataPack(dataRoot, pack), status);
@@ -2135,6 +2783,7 @@ public:
         ++calls;
         return word == L"neume" ? 10.0 : 1.0;
     }
+    [[nodiscard]] double TotalCount() const noexcept override { return 1e12; }
 
     mutable int calls{0};
 };
@@ -2145,6 +2794,12 @@ public:
                                std::wstring_view context) const noexcept override {
         ++calls;
         return word == L"neume" && context == L"context" ? 5.0 : 0.0;
+    }
+    [[nodiscard]] tekito::PhraseCounts Counts(std::wstring_view word,
+                                              std::wstring_view context) const noexcept override {
+        ++calls;
+        return context == L"context" ? tekito::PhraseCounts{word == L"neume" ? 3.0 : 0.0, 10.0, 2.0}
+                                     : tekito::PhraseCounts{};
     }
 
     mutable int calls{0};
@@ -2230,6 +2885,16 @@ void TestCompositeLexiconProvider() {
     Require(HasFlag(candidates.front().sourceFlags,
                     tekito::CandidateSourceUserDictionary),
             "composite provider preserves user dictionary source metadata");
+
+    // A live word (from the user's TSV files) is offered, never applied.
+    tekito::UserDictionary live;
+    Require(live.Add({1ull << 62, L"weather", L"Sunny, 18°C", tekito::CandidatePolicySuggestOnly}), "a live word is added");
+    const tekito::UserLexiconProvider liveProvider(live);
+    const tekito::CompositeLexiconProvider withLive(liveProvider, builtinProvider);
+    const auto offered = tekito::CandidateGenerator(withLive).Generate(L"weather");
+    const auto liveWord = std::find_if(offered.begin(), offered.end(), [](const auto& c) { return c.text == L"Sunny, 18°C"; });
+    Require(liveWord != offered.end() && HasFlag(liveWord->policyFlags, tekito::CandidatePolicySuggestOnly),
+            "a live word is among the candidates, only to choose");
 }
 
 void TestPolicyEngineBoundary() {
@@ -2470,43 +3135,42 @@ void TestSqliteUserSettingsRepository() {
     source.lastInputMode = tekito::InputMode::Direct;
     source.startMode = 2;
     source.switchOrder = 3142;
-    source.japaneseKanjiRange = 3;
-    source.japaneseKanjiGrade = 4;
-    source.japaneseKanjiNames = true;
-    source.japaneseNumberStyle = 4;
-    source.japaneseNumpadDirect = false;
-    source.mixCorrection = false;
-    source.spacelessEnglish = false;
-    source.spacelessEnglishAlways = true;
-    source.mixSettledMarker = true;
+    source.keyPreset = 1;
+    source.keyChanges = L"+\tAny\tCtrl+J\tToJapanese\n";
+    source.japanese.kanjiRange = 3;
+    source.japanese.kanjiGrade = 4;
+    source.japanese.kanjiNames = true;
+    source.japanese.numberStyle = 4;
+    source.japanese.numpadDirect = false;
+    source.mix.correction = false;
+    source.english.spacelessEnglish = false;
+    source.mix.settledMarker = true;
     source.learningEnabled = false;
-    source.correctionEnabled = false;
-    source.commonMisspellingsEnabled = false;
-    source.contextSuggestionsEnabled = false;
-    source.completionEnabled = false;
+    source.english.correction = false;
+    source.english.commonMisspellings = false;
+    source.english.contextSuggestions = false;
+    source.english.completion = false;
     source.candidateWindowEnabled = false;
-    source.japanesePhoneticSuggestionsEnabled = false;
-    source.socialExpressionRange = 4;
+    source.english.phoneticSuggestions = false;
+    source.english.socialExpressionRange = 4;
     source.socialPersonalization = 2;
     source.candidateWindowStyle = 1;
     source.toggleKey = 3;
-    source.periodOnEnter = true;
     source.uiLanguage = 2;
     source.keyboardType = 1;
     source.lastJapaneseProfileMode = tekito::InputMode::Convert;
     source.japaneseProfileEnglishMode = tekito::InputMode::Direct;
-    source.japaneseSpaceWidth = 2;
-    source.japanesePunctuation = 3;
-    source.japaneseDigitWidth = 1;
-    source.japaneseSymbolWidth = 1;
+    source.japanese.spaceWidth = 2;
+    source.japanese.punctuation = 3;
+    source.japanese.digitWidth = 1;
+    source.japanese.symbolWidth = 1;
     source.advancedSettings = true;
-    source.japanesePredictionEnabled = false;
+    source.japanese.prediction = false;
     source.candidateRows = 15;
-    source.mixPunctuation = 2;
-    source.mixKanjiVariants = false;
+    source.mix.punctuation = 2;
+    source.mix.kanjiVariants = false;
     source.meaningsEnabled = false;
-    source.japaneseSwitchOrder = 2;
-    source.japaneseEnabled = false;
+    source.japanese.enabled = false;
     source.modeIndicatorEnabled = false;
     source.dateConversion = false;
     source.numberConversion = false;
@@ -2536,9 +3200,9 @@ void TestSqliteUserSettingsRepository() {
                 loaded.lastInputMode == tekito::InputMode::Direct && loaded.startMode == 2 &&
                 loaded.switchOrder == 3142,
             "settings repository restores all input mode settings");
-    Require(loaded.japaneseKanjiRange == 3 && loaded.japaneseKanjiGrade == 4 && loaded.japaneseKanjiNames &&
-                loaded.japaneseNumberStyle == 4 && !loaded.japaneseNumpadDirect && !loaded.mixCorrection && !loaded.spacelessEnglish && loaded.spacelessEnglishAlways &&
-                loaded.mixSettledMarker,
+    Require(loaded.japanese.kanjiRange == 3 && loaded.japanese.kanjiGrade == 4 && loaded.japanese.kanjiNames &&
+                loaded.japanese.numberStyle == 4 && !loaded.japanese.numpadDirect && loaded.mix.numpadDirect && !loaded.mix.correction && !loaded.english.spacelessEnglish &&
+                loaded.mix.settledMarker,
             "settings repository restores kanji, numbers, the keypad and Mix correction");
     {
         const auto modes = tekito::userdata::SwitchOrderModes(3142);
@@ -2549,8 +3213,8 @@ void TestSqliteUserSettingsRepository() {
         // The switch key's next mode, as the companion's click goes too.
         using tekito::InputMode;
         tekito::userdata::UserSettings round;
-        round.japaneseEnabled = true;
-        round.mixedTypingEnabled = true;
+        round.japanese.enabled = true;
+        round.mix.enabled = true;
         round.switchOrder = 1234;
         round.switchModes = 1 | 2 | 4;
         const auto next = [&](InputMode mode, bool japanese = true) {
@@ -2561,7 +3225,7 @@ void TestSqliteUserSettingsRepository() {
                 "the switch key goes round the chosen modes in order");
         Require(next(InputMode::Convert, false) == InputMode::Direct && next(InputMode::Direct, false) == InputMode::Convert,
                 "on the English keyboard, Auto and Direct");
-        round.mixedTypingEnabled = false;
+        round.mix.enabled = false;
         Require(next(InputMode::Japanese) == InputMode::Convert && next(InputMode::Convert) == InputMode::Japanese &&
                     tekito::userdata::AvailableMode(round, true, InputMode::Mixed) == InputMode::Japanese,
                 "a mode turned off is left out, Mix standing for Japanese");
@@ -2569,36 +3233,38 @@ void TestSqliteUserSettingsRepository() {
     {
         // Older values: 常用 and 人名用, and numbers as typed.
         tekito::userdata::UserSettings older;
-        older.japaneseKanjiRange = 1;
-        older.japaneseNumberStyle = 0;
-        older.japaneseDigitWidth = 2;
+        older.japanese.kanjiRange = 1;
+        older.japanese.numberStyle = 0;
+        older.japanese.digitWidth = 2;
         tekito::userdata::UserSettings read;
         {
             tekito::userdata::SqliteUserDictionaryRepository repository(path);
             Require(repository.Open() && repository.SaveSettings(older) && repository.LoadSettings(read),
                     "settings repository saves and loads older values");
         }
-        Require(read.japaneseKanjiRange == 2 && read.japaneseKanjiNames && read.japaneseNumberStyle == 3,
+        Require(read.japanese.kanjiRange == 2 && read.japanese.kanjiNames && read.japanese.numberStyle == 3,
                 "older kanji and number settings are read as the new ones");
         tekito::userdata::SqliteUserDictionaryRepository repository(path);
         Require(repository.Open() && repository.SaveSettings(source), "settings repository saves the settings again");
     }
-    Require(!loaded.learningEnabled && !loaded.correctionEnabled &&
-                !loaded.commonMisspellingsEnabled &&
-                !loaded.contextSuggestionsEnabled && !loaded.completionEnabled &&
-                !loaded.candidateWindowEnabled && !loaded.japanesePhoneticSuggestionsEnabled &&
-                loaded.socialExpressionRange == 4 && loaded.socialPersonalization == 2,
+    Require(loaded.keyPreset == 1 && loaded.keyChanges == source.keyChanges,
+            "the key preset and the user's own key changes are kept");
+    Require(!loaded.learningEnabled && !loaded.english.correction &&
+                !loaded.english.commonMisspellings &&
+                !loaded.english.contextSuggestions && !loaded.english.completion &&
+                !loaded.candidateWindowEnabled && !loaded.english.phoneticSuggestions &&
+                loaded.english.socialExpressionRange == 4 && loaded.socialPersonalization == 2,
             "settings repository restores Input and Learning settings");
-    Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 3 && loaded.periodOnEnter &&
+    Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 3 &&
                 loaded.uiLanguage == 2,
             "settings repository restores the candidate style and toggle key");
     Require(loaded.keyboardType == 1 &&
                 loaded.lastJapaneseProfileMode == tekito::InputMode::Convert &&
                 loaded.japaneseProfileEnglishMode == tekito::InputMode::Direct &&
-                loaded.japaneseSpaceWidth == 2 && loaded.japanesePunctuation == 3 && loaded.japaneseDigitWidth == 0 /* as kanji numbers (style 4) start from */ && loaded.japaneseSymbolWidth == 1 && loaded.advancedSettings &&
-                !loaded.japanesePredictionEnabled &&
-                loaded.candidateRows == 15 && loaded.mixPunctuation == 2 && !loaded.mixKanjiVariants && !loaded.meaningsEnabled && loaded.japaneseSwitchOrder == 2 &&
-                    !loaded.japaneseEnabled && !loaded.modeIndicatorEnabled,
+                loaded.japanese.spaceWidth == 2 && loaded.japanese.punctuation == 3 && loaded.japanese.digitWidth == 0 /* as kanji numbers (style 4) start from */ && loaded.japanese.symbolWidth == 1 && loaded.advancedSettings &&
+                !loaded.japanese.prediction &&
+                loaded.candidateRows == 15 && loaded.mix.punctuation == 2 && !loaded.mix.kanjiVariants && !loaded.meaningsEnabled &&
+                    !loaded.japanese.enabled && !loaded.modeIndicatorEnabled,
             "settings repository restores the keyboard and Japanese settings");
     Require(!loaded.dateConversion && !loaded.numberConversion && !loaded.symbolConversion &&
                 !loaded.calculatorEnabled,
@@ -2653,39 +3319,107 @@ void TestSqliteUserSettingsRepository() {
     }
 
     {
-        // Settings saved before Mix had its own ways of writing: Mix takes
-        // Japanese mode's; Japanese mode's or Mix's is what each one uses.
+        // Settings saved by older versions: Mix takes Japanese mode's ways
+        // of writing where it had none of its own, and what the two modes
+        // (and Auto) shared is each one's own now, as it was.
         const auto oldPath = std::filesystem::temp_directory_path() / L"tekito-old-mix-style.db";
         std::filesystem::remove(oldPath);
-        tekito::userdata::UserSettings saved;
-        saved.japanesePunctuation = 3;
-        saved.japaneseKanjiVariants = false;
         {
             tekito::userdata::SqliteUserDictionaryRepository repository(oldPath);
-            Require(repository.Open() && repository.SaveSettings(saved), "settings for the Mix test are saved");
+            Require(repository.Open() && repository.SaveSettings({}), "settings for the older-settings test are saved");
         }
         sqlite3* database = nullptr;
         Require(sqlite3_open16(oldPath.c_str(), &database) == SQLITE_OK &&
-                    sqlite3_exec(database, "DELETE FROM settings WHERE key IN "
-                                           "('mix_punctuation','mix_kanji_variants','mix_digit_width','mix_number_style',"
-                                           "'mix_kanji_range','mix_kanji_grade','mix_symbol_width','mix_letter_width',"
-                                           "'mix_space_width','mix_notation_level','mix_rough_numbers_kanji','mix_kanji_names',"
-                                           "'mix_sentence_check','mix_slip_auto_apply','mix_typed_forms','mix_live_refine',"
-                                           "'mix_english_spacing','mix_chunk_candidates');",
+                    sqlite3_exec(database,
+                                 "DELETE FROM settings;"
+                                 "INSERT INTO settings (key, value) VALUES ('japanese_punctuation', 3),"
+                                 "('japanese_kanji_variants', 0), ('esc_steps_back', 1), ('bracket_pairs', 1),"
+                                 "('spaceless_english', 0), ('shift_enter_commits_to_focus', 1),"
+                                 "('japanese_letter_delay', 500), ('japanese_ignore_caps_lock', 0),"
+                                 "('english_spelling', 2), ('doubled_word_check', 0), ('japanese_switch_order', 2),"
+                                 "('restore_last_input_mode', 0);",
                                  nullptr, nullptr, nullptr) == SQLITE_OK,
-                "Mix's ways of writing are taken out, as before Mix had them");
+                "settings as an older version saved them");
         sqlite3_close(database);
         tekito::userdata::UserSettings migrated;
         {
             tekito::userdata::SqliteUserDictionaryRepository repository(oldPath);
             Require(repository.Open() && repository.LoadSettings(migrated), "the older settings load");
         }
-        Require(migrated.mixPunctuation == 3 && !migrated.mixKanjiVariants, "Mix writes as Japanese mode did");
-        migrated.mixPunctuation = 1;
-        Require(tekito::userdata::StyleFor(migrated, false).japanesePunctuation == 3 &&
-                    tekito::userdata::StyleFor(migrated, true).japanesePunctuation == 1,
-                "Japanese mode and Mix each write their own way");
+        Require(migrated.japanese.punctuation == 3 && migrated.mix.punctuation == 3 && !migrated.japanese.kanjiVariants &&
+                    !migrated.mix.kanjiVariants,
+                "Mix writes as Japanese mode did");
+        Require(migrated.japanese.escStepsBack && migrated.mix.escStepsBack && migrated.english.bracketPairs &&
+                    migrated.japanese.bracketPairs && migrated.mix.bracketPairs && !migrated.english.spacelessEnglish &&
+                    !migrated.japanese.spacelessEnglish && !migrated.mix.spacelessEnglish &&
+                    migrated.japanese.shiftEnterToFocus && migrated.mix.shiftEnterToFocus &&
+                    migrated.japanese.letterDelay == 500 && migrated.mix.letterDelay == 500 &&
+                    !migrated.japanese.ignoreCapsLock && !migrated.mix.ignoreCapsLock,
+                "what the modes shared is each mode's own, as it was");
+        Require(migrated.english.spelling == 2 && migrated.mix.englishSpelling == 2 && !migrated.english.doubledWordCheck &&
+                    !migrated.mix.doubledWordCheck,
+                "English Auto's spelling and repeated words are Mix's too, as they were");
+        Require(migrated.switchModes == (1 | 2 | 4 | 8) && migrated.startMode == 1,
+                "the older switch order and start mode are read as the new ones");
+        // Each mode's own from then on.
+        migrated.mix.punctuation = 1;
+        migrated.mix.escStepsBack = false;
+        {
+            tekito::userdata::SqliteUserDictionaryRepository repository(oldPath);
+            tekito::userdata::UserSettings again;
+            Require(repository.Open() && repository.SaveSettings(migrated) && repository.LoadSettings(again) &&
+                        again.japanese.punctuation == 3 && again.mix.punctuation == 1 && again.japanese.escStepsBack &&
+                        !again.mix.escStepsBack,
+                    "Japanese mode and Mix each keep their own");
+        }
         std::filesystem::remove(oldPath);
+    }
+    {
+        // Every setting defined once: one key and one name each, and what is
+        // set is what is read.
+        std::set<std::string> keys;
+        std::set<std::wstring> names;
+        bool unique = true;
+        bool roundTrips = true;
+        for (const auto& setting : tekito::userdata::AllSettings()) {
+            unique = unique && keys.insert(setting.stored).second && (!setting.name || names.insert(setting.name).second);
+            if (!setting.name) continue;
+            tekito::userdata::UserSettings settings;
+            const int value = setting.isSwitch ? 1 - setting.get(settings) : setting.max;
+            setting.set(settings, value);
+            roundTrips = roundTrips && (setting.max <= setting.min || setting.get(settings) == value ||
+                                        std::wstring_view(setting.name) == L"switchOrder" ||
+                                        std::wstring_view(setting.name) == L"candidateRows");
+            roundTrips = roundTrips && tekito::userdata::FindSetting(setting.name) == &setting;
+        }
+        Require(unique, "each setting has its own key and name");
+        Require(roundTrips, "each setting reads back what is set, by its name");
+        // Japanese mode's and Mix's options are apart: setting one leaves the other.
+        tekito::userdata::UserSettings apart;
+        tekito::userdata::FindSetting(L"mixPunctuation")->set(apart, 2);
+        tekito::userdata::FindSetting(L"japaneseEscStepsBack")->set(apart, 1);
+        Require(apart.mix.punctuation == 2 && apart.japanese.punctuation == 0 && apart.japanese.escStepsBack &&
+                    !apart.mix.escStepsBack,
+                "Japanese mode and Mix are set apart");
+        // Look presets: the defaults are the standard one; a preset puts its
+        // look settings and keeps the rest; one look setting changed after
+        // leaves no preset.
+        using tekito::userdata::LookPreset;
+        tekito::userdata::UserSettings look;
+        look.mix.punctuation = 2;
+        Require(tekito::userdata::MatchingLookPreset(look) == LookPreset::Standard, "the defaults look standard");
+        tekito::userdata::ApplyLookPreset(look, LookPreset::Quiet);
+        Require(tekito::userdata::MatchingLookPreset(look) == LookPreset::Quiet && !look.modeUnderlineColors &&
+                    !look.modeIndicatorEnabled && look.mix.punctuation == 2,
+                "a look preset puts its look settings and keeps the rest");
+        tekito::userdata::ApplyLookPreset(look, LookPreset::Clear);
+        Require(tekito::userdata::MatchingLookPreset(look) == LookPreset::Clear && look.mix.settledMarker &&
+                    look.mix.englishUnderline && look.candidateWindowScale == 120,
+                "the clear preset shows every mark");
+        look.candidateWindowScale = 145;
+        Require(!tekito::userdata::MatchingLookPreset(look), "a look setting changed after leaves no preset");
+        Require(tekito::userdata::LookPresetsJson().starts_with(L"[{\"modeUnderlineColors\":true,"),
+                "the look presets are sent by their settings' names");
     }
 
     tekito::SocialLearningStore sourceSocial;
@@ -2707,6 +3441,12 @@ void TestSqliteUserSettingsRepository() {
 
     tekito::japanese::JapaneseLearningStore sourceJapanese;
     sourceJapanese.RecordChoice(L"きかい", L"機械", L"機会");
+    sourceJapanese.RecordLanguage(L"sake", true);
+    sourceJapanese.RecordLanguage(L"sake", true);
+    sourceJapanese.RecordLanguage(L"home", true);
+    sourceJapanese.RecordLanguage(L"home", false);
+    Require(sourceJapanese.Language(L"home")->toJapanese == 1 && sourceJapanese.Language(L"home")->toEnglish == 0,
+            "a language correction the other way starts again");
     {
         tekito::userdata::SqliteUserDictionaryRepository repository(path);
         Require(repository.Open(), "Japanese learning repository opens its database");
@@ -2719,6 +3459,9 @@ void TestSqliteUserSettingsRepository() {
         Require(repository.LoadJapaneseLearning(loadedJapanese), "Japanese learning loads");
         Require(loadedJapanese.Preference(L"きかい", L"機械") == 1.0,
                 "Japanese learning keeps what was chosen");
+        Require(loadedJapanese.Language(L"sake") && loadedJapanese.Language(L"sake")->toEnglish == 2 &&
+                    loadedJapanese.Language(L"home") && loadedJapanese.Language(L"home")->toJapanese == 1,
+                "and the chunks put right to the other language (Mix)");
         Require(repository.ResetJapaneseLearning(), "Japanese learning resets");
         Require(repository.LoadJapaneseLearning(loadedJapanese) && loadedJapanese.Empty(),
                 "resetting Japanese learning empties it");
@@ -2924,15 +3667,21 @@ void TestEraseKeepsEarlierWritersOut() {
 }
 
 int main() {
+    TestKeymap();
     TestRunTogether();
     TestFirstSpaceAndLiveCycle();
     TestSpaceBoundaryAndAutoApplyPolicy();
+    TestCorrectAtBoundaryOff();
     TestSentenceBoundaryAndCapitalizationProvenance();
     TestSpaceCyclesAndPreservesCandidateSelection();
     TestEngineAndAutoApplyPolicyIntegration();
     TestPagingAndLoop();
     TestFixedPageSize();
     TestShiftSpaceAndRestore();
+    TestEnglishKeys();
+    TestEnglishTyping();
+    TestUserDataRoot();
+    TestLiveWords();
     TestTabAndShiftTabCandidateSelection();
     TestSemanticCandidateActions();
     TestInputModeDirectPassThrough();
@@ -2951,12 +3700,14 @@ int main() {
     TestInstalledDataPacks();
     TestChatAbbreviationsStayAsTyped();
     TestTypoModelBoundary();
+    TestTypoChannel();
     TestTargetTextCandidateDiagnostics();
     TestDictionaryServiceBoundary();
     TestUserDataEncryption();
     TestEraseKeepsEarlierWritersOut();
     TestLocalDataPackProviders();
     TestUserDictionaryImportExport();
+    TestPhraseModel();
     TestUserLearningStore();
     TestSqliteUserLearningRepository();
     TestDataPackValidation();

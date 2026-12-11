@@ -19,6 +19,7 @@
 #include "apps/tekito-settings/SettingsPacks.h"
 #include "apps/tekito-settings/SettingsWindows.h"
 #include "apps/tekito-settings/WebMessage.h"
+#include "Keys/Keymap.h"
 
 namespace tekito::settings {
 
@@ -51,9 +52,9 @@ private:
     };
 
     static std::filesystem::path PostalCodeDirectory() {
-        return tekito::ExternalLexiconProvider::PackDirectory(L"japanese-zipcode");
+        return tekito::PackDirectory(L"japanese-zipcode");
     }
-    static std::filesystem::path AiDataRoot() { return tekito::ExternalLexiconProvider::DataPackRoot(); }
+    static std::filesystem::path AiDataRoot() { return tekito::DataPackRoot(); }
     // Messages shown to the user follow UserSettings::uiLanguage.
     bool Japanese() const { return tekito::userdata::UseJapaneseUi(settings_.uiLanguage); }
     const wchar_t* Text(const wchar_t* english, const wchar_t* japanese) const {
@@ -93,7 +94,7 @@ private:
     std::wstring RomajiJson() const;
     std::wstring LearnedJson() const;
     std::wstring RecentJson() const;
-    std::wstring ReportSettings() const;
+    std::wstring ReportSettings(bool mixed) const;
     static std::wstring QueryEncoded(std::wstring_view text);
     std::wstring JapaneseWordsJson() const;
     std::wstring SettingsStateJson();
@@ -117,6 +118,12 @@ private:
     bool SaveDictionaryFromMessage(const WebMessage& message, bool update,
                                    std::wstring& error);
     std::uint64_t NextDictionaryId() const;
+
+    // SettingsKeys.cpp
+    bool HandleKeysRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message);
+    tekito::keys::Layout KeyLayout() const;
+    std::wstring KeysJson() const;
+    std::wstring KeyChangesRead(std::wstring_view changes) const;
 
     // SettingsDownloads.cpp
     bool HandleDownloadsRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message);

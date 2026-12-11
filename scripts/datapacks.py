@@ -3,7 +3,7 @@
 The repository keeps them by language, so English and Japanese can be
 worked on apart: data/en, data/ja, and data/common for the ones both use.
 TEKITO installs them side by side in one folder, and finds them either way
-(FindDataPack in src/Core/DataPackPath.h). The scripts under scripts/en and
+(FindDataPack in src/Foundation/DataPacks.cpp). The scripts under scripts/en and
 scripts/ja import this module after putting scripts/ on the path.
 """
 
@@ -28,6 +28,7 @@ LANGUAGE = {
     "product-names": "en",
     "english-pairs": "en",
     "qwerty-typo-catalog": "en",
+    "typo-channel": "en",
     "slang": "en",
     "written-forms": "en",
     "social-expression": "en",

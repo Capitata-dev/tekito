@@ -160,6 +160,18 @@ kbd {
 .key-list li { padding: 6px 0; }
 .key-list .text { white-space: normal; overflow: visible; }
 .key-list .keycaps { flex: none; }
+/* キーの割り当て: the list in a card, and a key's form. */
+.key-list.is-editable { padding: 0 12px 8px 18px; }
+.key-list.is-editable li:first-child { border-top: 0; }
+.key-list li.is-off .text, .key-list li.is-off .keycaps { opacity: 0.5; }
+.key-note { margin: 12px 0 0; }
+.key-form { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px 16px; }
+.key-form label { color: var(--ink-2); font-size: var(--fontSizeBase300); }
+.key-form > div, .key-form .choice { justify-self: start; }
+.key-capture { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.key-round { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.key-warning, .key-form .dialog-actions { grid-column: 1 / -1; }
+.key-warning { margin: 0; color: var(--ink-2); font-size: var(--fontSizeBase200); }
 .key-heading { font-size: var(--fontSizeBase200); font-weight: var(--fontWeightSemibold); color: var(--ink-2); margin: 8px 0 2px; }
 .list-empty { padding: 4px 18px 14px 52px; color: var(--ink-2); font-size: var(--fontSizeBase200); }
 .list-search { padding: 0 18px 10px 52px; }
@@ -213,13 +225,6 @@ kbd {
 /* The catalog's rows: one wrap each, marked a moment when opened from Home. */
 .row-wrap.is-found { animation: found 1.6s var(--ease); }
 @keyframes found { from { background: color-mix(in srgb, var(--accent) 18%, transparent); } to { background: transparent; } }
-.mode-badges { display: inline-flex; gap: 3px; margin-left: 8px; vertical-align: -2px; color: var(--ink-3); }
-.mode-badges .mode-icon { width: 14px; height: 14px; }
-.chain { color: var(--ink-3); }
-.chain:not(.is-linked) { color: var(--ink); }
-.per-mode { padding: 0 18px 12px 52px; display: grid; gap: 2px; }
-.per-mode-row { display: flex; align-items: center; gap: 10px; }
-.per-mode-row > span { flex: 1; }
 .panel-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
 
 /* Home: one box, its tags, and what they find. */
@@ -247,8 +252,6 @@ kbd {
 .order li.order-missing { background: transparent; border-style: dashed; padding: 6px 8px; }
 .order-missing .mode-icon { opacity: 0.45; }
 .choice-list.choice-list { width: max-content; min-width: 160px; max-width: 480px; overflow-x: hidden; }
-.linked-action { padding: 0 18px 10px 44px; margin-top: -4px; }
-.linked-action .fui-Button { color: var(--accent-text); font-weight: var(--fontWeightRegular); }
 
 /* Home: the box in the middle (the page's padding is 28px above, 48px below). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -284,11 +287,6 @@ kbd {
 .row-text { flex: 1 1 220px; }
 .row-control, .row-value { margin-left: auto; max-width: 100%; }
 .slider { max-width: 100%; }
-/* A row's link between Japanese mode's and Mix's values: tabs for whose,
-   then the way to link or set apart. */
-.linked-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 18px 10px 44px; margin-top: -6px; }
-.linked-strip .fui-Button { color: var(--accent-text); font-weight: var(--fontWeightRegular); }
-.mode-tab { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Home's companion (mascot.jsx) and its greeting. */
 .home-greeting { display: grid; justify-items: center; gap: 10px; margin-bottom: 12px; color: var(--ink-2); text-align: center; }

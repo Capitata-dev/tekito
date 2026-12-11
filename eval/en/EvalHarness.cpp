@@ -1,14 +1,13 @@
 // Offline accuracy/safety/latency evaluation against the real CandidateEngine.
 // Reads the flat TSV produced by scripts/en/prepare-eval-corpus.py; does not modify
 // runtime candidate generation or ranking.
-#include "Core/AutoApplyPolicy.h"
-#include "Core/ConversionEngine.h"
-#include "Core/CandidateEngine.h"
-#include "Core/DataPackPath.h"
-#include "Core/ExternalLexiconProvider.h"
+#include "English/AutoApplyPolicy.h"
+#include "English/ConversionEngine.h"
+#include "English/CandidateEngine.h"
+#include "Foundation/DataPacks.h"
 #include "EnglishTypingStudy.h"
 
-#include "Core/Utf8.h"
+#include "Foundation/Utf8.h"
 
 #include <algorithm>
 #include <cmath>
@@ -218,7 +217,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const auto dataPackRoot = tekito::ExternalLexiconProvider::DataPackRoot();
+    const auto dataPackRoot = tekito::DataPackRoot();
     if (dataPackRoot.empty() ||
         !std::filesystem::exists(tekito::FindDataPack(dataPackRoot, L"standard-english") / L"lexicon.txt")) {
         std::cerr << "TEKITO_DATA_PACK_DIR does not point at a valid data pack directory ("

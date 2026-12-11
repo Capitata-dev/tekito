@@ -7,24 +7,28 @@
 //
 // "live" turns live conversion on (the text after a pause is printed too);
 // "mix" types in Mix, "mixlive" with its live conversion; "steps" prints
-// what is shown after each key; "nocheck" turns the sentence check off;
-// "set:<setting>=<value>" sets a setting by its UserSettings name.
+// what is shown after each key; "nocheck" turns the sentence check off
+// (num=, kanji=, grade=: the number style and kanji, the probed mode's);
+// "set:<setting>=<value>" sets a setting by the name Settings knows it by
+// (japaneseSentenceCheck, mixPunctuation: SettingsSchema.cpp).
 //
 // The composer is set up as the text service sets it up: the installed
 // Japanese data and the default settings.
-#include "Core/Japanese/JapaneseComposer.h"
-#include "Core/Japanese/JapaneseData.h"
-#include "Core/Japanese/JapaneseKeys.h"
-#include "Core/Japanese/JapaneseLearning.h"
-#include "Core/Japanese/KanaText.h"
-#include "Core/Japanese/LanguageModel.h"
-#include "Core/Japanese/SentenceReranker.h"
-#include "Core/ConversionEngine.h"
-#include "Core/EnglishSpelling.h"
-#include "Core/ExternalLexiconProvider.h"
-#include "Core/Japanese/Meanings.h"
-#include "UserData/JapaneseSettings.h"
-#include "UserData/UserSettings.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Composition/JapaneseKeys.h"
+#include "Modes/Mix/MixComposer.h"
+#include "Japanese/Learning/JapaneseLearning.h"
+#include "Japanese/Text/KanaText.h"
+#include "Japanese/Conversion/LanguageModel.h"
+#include "Japanese/Conversion/SentenceReranker.h"
+#include "English/ConversionEngine.h"
+#include "English/EnglishSpelling.h"
+#include "Foundation/DataPacks.h"
+#include "Japanese/Dictionary/Meanings.h"
+#include "Settings/ModeSettings.h"
+#include "Settings/SettingsSchema.h"
+#include "Settings/UserSettings.h"
 
 #include <windows.h>
 
@@ -67,7 +71,7 @@ int main(int argc, char** argv) {
     // what the sentence check (japanese-reranker) makes of it.
     if (argc > 2 && std::string(argv[2]) == "score") {
         tekito::japanese::SentenceReranker reranker;
-        if (!reranker.Open(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-reranker"))) return 3;
+        if (!reranker.Open(tekito::PackDirectory(L"japanese-reranker"))) return 3;
         std::ifstream lines(argv[1], std::ios::binary);
         for (std::string line; std::getline(lines, line);) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -86,7 +90,7 @@ int main(int argc, char** argv) {
     // (japanese-lm) has them.
     if (argc > 2 && std::string(argv[2]) == "topic") {
         tekito::japanese::LanguageModel model;
-        if (!model.Open(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-lm"))) return 3;
+        if (!model.Open(tekito::PackDirectory(L"japanese-lm"))) return 3;
         std::ifstream lines(argv[1], std::ios::binary);
         const auto show = [](const std::optional<double>& value) {
             return value ? std::to_string(*value).substr(0, 5) : std::string("-");
@@ -107,7 +111,7 @@ int main(int argc, char** argv) {
     // it in that language, and what form of another word it is.
     if (argc > 3 && std::string(argv[2]) == "meanings") {
         tekito::japanese::MeaningDictionary meanings;
-        if (!meanings.Open(tekito::ExternalLexiconProvider::DataPackRoot())) return 3;
+        if (!meanings.Open(tekito::DataPackRoot())) return 3;
         const std::string want = argv[3];
         const auto language = want == "ja"   ? tekito::japanese::MeaningLanguage::Japanese
                               : want == "en" ? tekito::japanese::MeaningLanguage::English
@@ -149,14 +153,18 @@ int main(int argc, char** argv) {
         return 0;
     }
     const std::size_t rows = argc > 2 && std::isdigit(static_cast<unsigned char>(argv[2][0])) ? std::stoul(argv[2]) : 27;
-    tekito::japanese::JapaneseComposer composer(tekito::japanese::ProcessRomajiTable());
-    tekito::japanese::AttachJapaneseData(composer);
+    // Japanese mode's composer and Mix's, as the text service has them.
+    tekito::japanese::JapaneseComposer japaneseComposer(tekito::japanese::ProcessRomajiTable());
+    tekito::mix::MixComposer mixComposer(tekito::japanese::ProcessRomajiTable());
+    tekito::japanese::AttachJapaneseData(japaneseComposer);
+    tekito::japanese::AttachJapaneseData(mixComposer);
+    tekito::mix::AttachMixData(mixComposer);
     // "lattice" as the second argument: each line is a reading in kana,
     // printed with the converter's likeliest path, each word's cost and the
     // join into it (connection, pairs, compounds), and beside each the other
     // words over the same span with their joins from the word before.
     if (argc > 2 && std::string(argv[2]) == "lattice") {
-        const auto* converter = composer.Converter();
+        const auto* converter = japaneseComposer.Converter();
         if (!converter) return 3;
         std::ifstream lines(argv[1], std::ios::binary);
         for (std::string line; std::getline(lines, line);) {
@@ -203,90 +211,40 @@ int main(int argc, char** argv) {
     // one it chose marked.
     bool sentences = false;
     for (int i = 3; i < argc; ++i) {
-        if (std::string(argv[i]) == "mixlive") settings.mixLiveConversion = true;
-        if (std::string(argv[i]) == "steps") steps = true;
-        if (std::string(argv[i]) == "sentences") sentences = true;
-        if (std::string(argv[i]) == "live") settings.japaneseLiveConversion = true;
         if (std::string(argv[i]) == "mix") mix = true;
-        if (std::string(argv[i]) == "nocheck") settings.japaneseSentenceCheck = false;
-        if (std::string(argv[i]).starts_with("num=")) settings.japaneseNumberStyle = std::stoi(argv[i] + 4);
-        if (std::string(argv[i]).starts_with("kanji=")) settings.japaneseKanjiRange = std::stoi(argv[i] + 6);
-        if (std::string(argv[i]).starts_with("grade=")) settings.japaneseKanjiGrade = std::stoi(argv[i] + 6);
-        // "set:<setting>=<value>" sets one of the user's settings by its name.
-        if (std::string(argv[i]).starts_with("set:")) {
-            const std::string arg = argv[i] + 4;
+    }
+    // The mode probed: its own options.
+    auto& options = mix ? static_cast<tekito::userdata::JapaneseOptions&>(settings.mix)
+                        : static_cast<tekito::userdata::JapaneseOptions&>(settings.japanese);
+    for (int i = 3; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "mixlive") settings.mix.liveConversion = true;
+        if (arg == "steps") steps = true;
+        if (arg == "sentences") sentences = true;
+        if (arg == "live") settings.japanese.liveConversion = true;
+        if (arg == "nocheck") options.sentenceCheck = false;
+        if (arg.starts_with("num=")) options.numberStyle = std::stoi(arg.substr(4));
+        if (arg.starts_with("kanji=")) options.kanjiRange = std::stoi(arg.substr(6));
+        if (arg.starts_with("grade=")) options.kanjiGrade = std::stoi(arg.substr(6));
+        // "set:<setting>=<value>" sets one of the user's settings by the name
+        // Settings knows it by (SettingsSchema).
+        if (arg.starts_with("set:")) {
             const auto eq = arg.find('=');
-            const std::string name = arg.substr(0, eq);
+            const std::string name = arg.substr(4, eq == std::string::npos ? std::string::npos : eq - 4);
             const int value = eq == std::string::npos ? 1 : std::stoi(arg.substr(eq + 1));
-            bool found = false;
-            if (name == "learningEnabled") { settings.learningEnabled = value != 0; found = true; }
-            if (name == "japanesePredictionEnabled") { settings.japanesePredictionEnabled = value != 0; found = true; }
-            if (name == "japaneseLiveConversion") { settings.japaneseLiveConversion = value != 0; found = true; }
-            if (name == "japaneseSentenceCheck") { settings.japaneseSentenceCheck = value != 0; found = true; }
-            if (name == "japaneseSlipAutoApply") { settings.japaneseSlipAutoApply = value != 0; found = true; }
-            if (name == "japaneseCasedWords") { settings.japaneseCasedWords = value != 0; found = true; }
-            if (name == "japaneseFirstPageSymbol") { settings.japaneseFirstPageSymbol = value != 0; found = true; }
-            if (name == "japaneseTypedForms") { settings.japaneseTypedForms = value != 0; found = true; }
-            if (name == "japaneseChunkCandidates") { settings.japaneseChunkCandidates = value != 0; found = true; }
-            if (name == "japaneseKanjiVariants") { settings.japaneseKanjiVariants = value != 0; found = true; }
-            if (name == "japaneseLiveRefine") { settings.japaneseLiveRefine = value != 0; found = true; }
-            if (name == "japaneseRoughNumbersKanji") { settings.japaneseRoughNumbersKanji = value != 0; found = true; }
-            if (name == "japaneseKanjiNames") { settings.japaneseKanjiNames = value != 0; found = true; }
-            if (name == "mixLiveConversion") { settings.mixLiveConversion = value != 0; found = true; }
-            if (name == "mixAi") { settings.mixAi = value != 0; found = true; }
-            if (name == "mixPredictionEnabled") { settings.mixPredictionEnabled = value != 0; found = true; }
-            if (name == "mixFirstPageSymbol") { settings.mixFirstPageSymbol = value != 0; found = true; }
-            if (name == "mixRoughNumbersKanji") { settings.mixRoughNumbersKanji = value != 0; found = true; }
-            if (name == "mixKanjiNames") { settings.mixKanjiNames = value != 0; found = true; }
-            if (name == "mixKanjiVariants") { settings.mixKanjiVariants = value != 0; found = true; }
-            if (name == "mixSentenceCheck") { settings.mixSentenceCheck = value != 0; found = true; }
-            if (name == "mixSlipAutoApply") { settings.mixSlipAutoApply = value != 0; found = true; }
-            if (name == "mixTypedForms") { settings.mixTypedForms = value != 0; found = true; }
-            if (name == "mixChunkCandidates") { settings.mixChunkCandidates = value != 0; found = true; }
-            if (name == "mixLiveRefine") { settings.mixLiveRefine = value != 0; found = true; }
-            if (name == "mixSingleVowelKana") { settings.mixSingleVowelKana = value != 0; found = true; }
-            if (name == "mixCorrection") { settings.mixCorrection = value != 0; found = true; }
-            if (name == "enterCommitsAsShown") { settings.enterCommitsAsShown = value != 0; found = true; }
-            if (name == "escStepsBack") { settings.escStepsBack = value != 0; found = true; }
-            if (name == "convertFromEnd") { settings.convertFromEnd = value != 0; found = true; }
-            if (name == "japaneseLetterDelay") { settings.japaneseLetterDelay = value; found = true; }
-            if (name == "japaneseKanjiDelay") { settings.japaneseKanjiDelay = value; found = true; }
-            if (name == "shiftEnterCommitsToFocus") { settings.shiftEnterCommitsToFocus = value != 0; found = true; }
-            if (name == "commitAtPunctuation") { settings.commitAtPunctuation = value != 0; found = true; }
-            if (name == "spacelessEnglish") { settings.spacelessEnglish = value != 0; found = true; }
-            if (name == "dateConversion") { settings.dateConversion = value != 0; found = true; }
-            if (name == "numberConversion") { settings.numberConversion = value != 0; found = true; }
-            if (name == "symbolConversion") { settings.symbolConversion = value != 0; found = true; }
-            if (name == "calculatorEnabled") { settings.calculatorEnabled = value != 0; found = true; }
-            if (name == "japaneseSpaceWidth") { settings.japaneseSpaceWidth = value; found = true; }
-            if (name == "japanesePunctuation") { settings.japanesePunctuation = value; found = true; }
-            if (name == "japaneseDigitWidth") { settings.japaneseDigitWidth = value; found = true; }
-            if (name == "japaneseNumberStyle") { settings.japaneseNumberStyle = value; found = true; }
-            if (name == "japaneseKanjiRange") { settings.japaneseKanjiRange = value; found = true; }
-            if (name == "japaneseKanjiGrade") { settings.japaneseKanjiGrade = value; found = true; }
-            if (name == "japaneseSymbolWidth") { settings.japaneseSymbolWidth = value; found = true; }
-            if (name == "japaneseLetterWidth") { settings.japaneseLetterWidth = value; found = true; }
-            if (name == "japaneseNotationLevel") { settings.japaneseNotationLevel = value; found = true; }
-            if (name == "japaneseSentenceModel") { settings.japaneseSentenceModel = value; found = true; }
-            if (name == "mixPunctuation") { settings.mixPunctuation = value; found = true; }
-            if (name == "mixDigitWidth") { settings.mixDigitWidth = value; found = true; }
-            if (name == "mixNumberStyle") { settings.mixNumberStyle = value; found = true; }
-            if (name == "mixKanjiRange") { settings.mixKanjiRange = value; found = true; }
-            if (name == "mixKanjiGrade") { settings.mixKanjiGrade = value; found = true; }
-            if (name == "mixSymbolWidth") { settings.mixSymbolWidth = value; found = true; }
-            if (name == "mixLetterWidth") { settings.mixLetterWidth = value; found = true; }
-            if (name == "mixSpaceWidth") { settings.mixSpaceWidth = value; found = true; }
-            if (name == "mixNotationLevel") { settings.mixNotationLevel = value; found = true; }
-            if (name == "candidateRows") { settings.candidateRows = value; found = true; }
-            if (!found) {
+            const auto* setting = tekito::userdata::FindSetting(std::wstring(name.begin(), name.end()));
+            if (!setting) {
                 std::cerr << "no such setting: " << name << "\n";
                 return 2;
             }
+            setting->set(settings, value);
         }
     }
     // Mix with its own ways of writing, as the text service sets it.
-    tekito::userdata::ApplyJapaneseSettings(composer, settings, nullptr, mix);
-    tekito::japanese::AttachMixedTyping(composer, mix);
+    tekito::userdata::ApplyJapaneseSettings(japaneseComposer, settings, nullptr);
+    tekito::userdata::ApplyMixSettings(mixComposer, settings, nullptr);
+    tekito::japanese::JapaneseComposer& composer =
+        mix ? static_cast<tekito::japanese::JapaneseComposer&>(mixComposer) : japaneseComposer;
     // English Auto's spelling for Mix's English, as the text service gives it.
     std::unique_ptr<tekito::IConversionEngine> englishEngine;
     std::unique_ptr<tekito::EnglishSpelling> englishSpelling;
@@ -295,7 +253,7 @@ int main(int argc, char** argv) {
         englishEngine = tekito::CreateDefaultConversionEngine();
         if (englishEngine) {
             englishSpelling = std::make_unique<tekito::EnglishSpelling>(*englishEngine);
-            composer.SetEnglishSpelling(englishSpelling.get());
+            mixComposer.SetEnglishSpelling(englishSpelling.get());
         }
     }
     // "keys": each line is keys pressed, through the text service's key
@@ -306,7 +264,7 @@ int main(int argc, char** argv) {
 // conversion converts again). "learned" prints, after each line, what
 // learning took from it (reading = text).
     if (std::find_if(argv + 3, argv + argc, [](const char* a) { return std::string(a) == "keys"; }) != argv + argc) {
-        using Key = tekito::japanese::KeyPress::Key;
+        using Key = tekito::keys::Key;
         const auto options = tekito::userdata::JapaneseKeyOptions(settings, mix);
         const bool showPhrases = std::find_if(argv + 3, argv + argc, [](const char* a) { return std::string(a) == "phrases"; }) != argv + argc;
         const bool showLearned = std::find_if(argv + 3, argv + argc, [](const char* a) { return std::string(a) == "learned"; }) != argv + argc;
@@ -344,9 +302,9 @@ int main(int argc, char** argv) {
                     // {s-...}: the same key with Shift.
                     const std::wstring plain = name.starts_with(L"{s-") ? L"{" + name.substr(3) : name;
                     for (const auto& [text, key] : named) {
-                        if (plain == text) press.key = key;
+                        if (plain == text) press.chord.key = key;
                     }
-                    if (plain != name && name != L"{s-enter}") press.shift = true;
+                    if (plain != name && name != L"{s-enter}") press.chord.modifiers |= tekito::keys::kShift;
                     if (name == L"{pause}") {
                         (void)composer.RefineLive();
                         std::wstring shown;
@@ -356,24 +314,21 @@ int main(int argc, char** argv) {
                         continue;
                     }
                     if (name == L"{s-enter}") {
-                        press.key = Key::Enter;
-                        press.shift = true;
+                        press.chord = {Key::Enter, tekito::keys::kShift};
                     }
                 } else if (keys[i] == L' ') {
-                    press.key = Key::Space;
+                    press.chord.key = Key::Space;
                 } else {
-                    press.key = Key::Character;
-                    press.character = keys[i];
-                    press.shift = keys[i] >= L'A' && keys[i] <= L'Z';
-                    if (keys[i] >= L'1' && keys[i] <= L'9') press.digit = keys[i] - L'0';
+                    press = tekito::japanese::KeyPress::Typing(
+                        keys[i], keys[i] >= L'A' && keys[i] <= L'Z' ? tekito::keys::kShift : 0);
                 }
                 const auto command = tekito::japanese::TranslateKey(composer, press, options);
                 if (!command) {
                     // The application's: a plain text box.
-                    if (press.key == Key::Character) document += press.character;
-                    if (press.key == Key::Space) document += L' ';
-                    if (press.key == Key::Enter) document += L'\n';
-                    if (press.key == Key::Backspace && !document.empty()) document.pop_back();
+                    if (press.character) document += press.character;
+                    if (press.chord.key == Key::Space) document += L' ';
+                    if (press.chord.key == Key::Enter) document += L'\n';
+                    if (press.chord.key == Key::Backspace && !document.empty()) document.pop_back();
                 } else {
                     const auto outcome = tekito::japanese::ApplyKey(composer, *command);
                     if (outcome.uncommitted && document.ends_with(*outcome.uncommitted)) {
@@ -464,7 +419,7 @@ int main(int argc, char** argv) {
         std::string predictions;
         for (const auto& prediction : composer.Predictions()) predictions += " " + Narrow(prediction.text);
         if (!predictions.empty()) std::cout << "\tpredicted:" << predictions;
-        if (settings.japaneseLiveConversion && composer.RefineLive()) std::cout << "\tpaused: " << Narrow(composer.Preedit());
+        if (settings.japanese.liveConversion && composer.RefineLive()) std::cout << "\tpaused: " << Narrow(composer.Preedit());
         composer.Convert();
         std::cout << "\tspace: " << Narrow(composer.Preedit());
         std::wstring phrases;
@@ -498,6 +453,10 @@ int main(int argc, char** argv) {
                 std::cout << (i ? " | " : "") << ((*list)[i].chunk ? "^" : "") << Narrow((*list)[i].text) << tag;
             }
             std::cout << "  (" << list->size() << ")";
+            // Mix: the sentence checked again, offered in the list.
+            for (const auto& candidate : *list) {
+                if (candidate.sentence) std::cout << "\n  sentence: " << Narrow(candidate.text);
+            }
         }
         std::cout << "\n";
         // Mix: what Enter commits.

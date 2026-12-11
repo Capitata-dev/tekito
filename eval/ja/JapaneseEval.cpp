@@ -5,7 +5,8 @@
 //
 // tekito_ja_eval --pack <data/ja/japanese-core> --corpus <japanese_eval.tsv> [--show-misses N]
 // tekito_ja_eval --pack <data/ja/japanese-core> --keys-corpus <japanese_eval_keys.tsv>
-//                --romaji <data/ja/japanese-romaji> [--typo N] [--dump-phrases <path>]
+//                --romaji <data/ja/japanese-romaji> [--typo-per-nat N] [--slip-cost kind=nats]
+//                [--no-reading-alternations] [--alternation-cost kind=cost] [--dump-phrases <path>]
 //                [--write-sentences <path>]
 // tekito_ja_eval --pack <data/ja/japanese-core> --guess-readings <sentences.txt> <out.tsv>
 //                [--by-phrase [--no-context]]
@@ -28,37 +29,38 @@
 // error rate against the closest acceptable text, how often an acceptable
 // text is among the first phrase-by-phrase choices, and conversion time.
 
-#include "Core/ConversionEngine.h"
-#include "Core/EnglishSpelling.h"
-#include "Core/ExternalLexiconProvider.h"
-#include "Core/Japanese/LetterOdds.h"
-#include "Core/Japanese/EdgeScorer.h"
-#include "Core/Japanese/Notation.h"
-#include "UserData/JapaneseSettings.h"
-#include "Core/Japanese/WrittenForms.h"
-#include "Core/SpecialConversions.h"
-#include "Core/ExternalRankingProviders.h"
-#include "Core/Japanese/AiJudge.h"
-#include "Core/Japanese/ChunkJudge.h"
-#include "Core/Japanese/Compounds.h"
-#include "Core/ExternalLexiconProvider.h"
-#include "Core/Japanese/KanjiSets.h"
-#include "Core/Japanese/UnusualReadings.h"
-#include "Core/Japanese/JapaneseData.h"
-#include "Core/Japanese/JapaneseComposer.h"
-#include "Core/Japanese/JapaneseConverter.h"
-#include "Core/Japanese/JapaneseDictionary.h"
-#include "Core/Japanese/JapaneseUserDictionary.h"
-#include "Core/Japanese/KeyConverter.h"
-#include "Core/Japanese/LanguageModel.h"
-#include "Core/Japanese/TopicVectors.h"
-#include "Core/Japanese/Loanwords.h"
-#include "Core/Japanese/RomajiTable.h"
-#include "Core/Japanese/Collocations.h"
-#include "Core/Japanese/EnglishTies.h"
-#include "Core/Japanese/Homophones.h"
-#include "Core/Japanese/SentenceReranker.h"
-#include "Core/Japanese/KanaSlips.h"
+#include "English/CandidateEngine.h"
+#include "English/ConversionEngine.h"
+#include "English/EnglishSpelling.h"
+#include "Foundation/DataPacks.h"
+#include "Attribution/LetterOdds.h"
+#include "Japanese/Conversion/EdgeScorer.h"
+#include "Japanese/Text/Notation.h"
+#include "Settings/ModeSettings.h"
+#include "Japanese/Text/WrittenForms.h"
+#include "Special/SpecialConversions.h"
+#include "English/ExternalRankingProviders.h"
+#include "Ai/AiJudge.h"
+#include "Attribution/ChunkJudge.h"
+#include "Japanese/Conversion/Compounds.h"
+#include "Japanese/Text/KanjiSets.h"
+#include "Japanese/Dictionary/UnusualReadings.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Modes/Mix/MixComposer.h"
+#include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Dictionary/JapaneseDictionary.h"
+#include "Japanese/Dictionary/JapaneseUserDictionary.h"
+#include "Japanese/Slips/KeyConverter.h"
+#include "Japanese/Conversion/LanguageModel.h"
+#include "Japanese/Conversion/TopicVectors.h"
+#include "Japanese/Dictionary/Loanwords.h"
+#include "Japanese/Romaji/RomajiTable.h"
+#include "Japanese/Conversion/Collocations.h"
+#include "Japanese/Conversion/EnglishTies.h"
+#include "Japanese/Conversion/Homophones.h"
+#include "Japanese/Conversion/SentenceReranker.h"
+#include "Japanese/Slips/KanaSlips.h"
 #include "JapaneseEvalCommon.h"
 #include "JapaneseTypingStudy.h"
 
@@ -113,6 +115,17 @@ void SetNumberWord(tekito::japanese::JapaneseConverter& converter, const std::fi
             }
         }
     }
+    // Phrase costs, as JapaneseData sets them up (0, and 1000 a character
+    // for a word typed alone); TEKITO_EVAL_PHRASE_COST=<cost> and
+    // TEKITO_EVAL_WORD_PHRASE_COST=<cost> others.
+    {
+        const char* phrase = std::getenv("TEKITO_EVAL_PHRASE_COST");
+        const char* word = std::getenv("TEKITO_EVAL_WORD_PHRASE_COST");
+        converter.SetPhraseCost(phrase && *phrase ? std::strtoll(phrase, nullptr, 10) : 0,
+                                word && *word ? std::strtoll(word, nullptr, 10) : 1000);
+    }
+    // Counters from the dictionary, as JapaneseData sets them up.
+    (void)converter.LoadCounterParts(pack);
     // Names the sentence check leaves, as JapaneseData sets them up
     // (TEKITO_EVAL_NAME_PARTS=0: none).
     if (const char* off = std::getenv("TEKITO_EVAL_NAME_PARTS"); !off || *off != '0') {
@@ -135,9 +148,9 @@ void SetNumberWord(tekito::japanese::JapaneseConverter& converter, const std::fi
             // english-names beside the English data).
             static tekito::japanese::WrittenForms forms, names;
             static tekito::japanese::Loanwords latin;
-            if (!latin.HasJapaneseTextCounts()) (void)latin.OpenEnglish(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-english"));
-            if (!forms.IsOpen()) (void)forms.Open(tekito::ExternalLexiconProvider::PackDirectory(L"written-forms"));
-            if (!names.IsOpen()) (void)names.Open(tekito::ExternalLexiconProvider::PackDirectory(L"english-names"));
+            if (!latin.HasJapaneseTextCounts()) (void)latin.OpenEnglish(tekito::PackDirectory(L"japanese-english"));
+            if (!forms.IsOpen()) (void)forms.Open(tekito::PackDirectory(L"written-forms"));
+            if (!names.IsOpen()) (void)names.Open(tekito::PackDirectory(L"english-names"));
             converter.SetKnownLetters([](std::wstring_view letters) {
                 std::wstring lower(letters);
                 for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
@@ -351,7 +364,13 @@ void UndoProductSettings(tekito::japanese::JapaneseComposer& composer) {
     if (has("numbers")) composer.SetNumberStyle(tekito::japanese::JapaneseComposer::NumberStyle::AsTyped);
     if (has("letters")) composer.SetHalfWidthLetters(false);
     if (has("predict")) composer.SetPredictionEnabled(false);
-    if (has("correction")) composer.SetEnglishCorrection(false);
+}
+
+// The same for Mix, with its English correction.
+void UndoProductSettings(tekito::mix::MixComposer& composer) {
+    UndoProductSettings(static_cast<tekito::japanese::JapaneseComposer&>(composer));
+    const char* off = std::getenv("TEKITO_EVAL_PRODUCT_OFF");
+    if (off && std::string_view(off).find("correction") != std::string_view::npos) composer.SetEnglishCorrection(false);
 }
 
 struct Totals {
@@ -514,10 +533,14 @@ std::vector<std::filesystem::path> gAddedPacks;
 // Words read as their kanji are hardly read (天 read あめ), from the
 // japanese-jmdict pack among the installed ones (TEKITO_DATA_PACK_DIR), as
 // the input method reads them.
+// Kana typed as said read as the dictionary reads them, as JapaneseData sets
+// them up; --no-reading-alternations: off, --alternation-cost kind=cost.
+std::optional<tekito::japanese::ReadingAlternationCosts> gAlternations{tekito::japanese::ReadingAlternationCosts{}};
+
 const tekito::japanese::UnusualReadings* InstalledUnusualReadings() {
     static const auto readings = [] {
         auto loaded = std::make_unique<tekito::japanese::UnusualReadings>();
-        if (!loaded->Open(tekito::ExternalLexiconProvider::PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
+        if (!loaded->Open(tekito::PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
             loaded.reset();
         }
         return loaded;
@@ -545,7 +568,7 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
     // (UserSettings's defaults: digit and letter widths, number style,
     // special conversions), learning and the AI aside.
     if (const char* product = std::getenv("TEKITO_EVAL_PRODUCT"); product && *product == '1') {
-        tekito::userdata::ApplyJapaneseSettings(composer, tekito::userdata::UserSettings{}, nullptr, false);
+        tekito::userdata::ApplyJapaneseSettings(composer, tekito::userdata::UserSettings{}, nullptr);
         UndoProductSettings(composer);
     }
     composer.SetNotationLevel(NotationLevel());
@@ -574,7 +597,7 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
     // from the installed kanji-sets pack.
     static tekito::japanese::KanjiSets kanjiSets;
     if (const char* kanji = std::getenv("TEKITO_EVAL_KANJI")) {
-        (void)kanjiSets.Load(tekito::ExternalLexiconProvider::PackDirectory(L"kanji-sets") / L"kanji.tsv");
+        (void)kanjiSets.Load(tekito::PackDirectory(L"kanji-sets") / L"kanji.tsv");
         const int range = std::atoi(kanji);
         const char* comma = std::strchr(kanji, ',');
         composer.SetKanjiSets(&kanjiSets);
@@ -601,10 +624,6 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
             at = end + 1;
         }
         composer.SetSentenceBeam(static_cast<std::size_t>(values[0]), values[1], values[2], values[3]);
-    }
-    // TEKITO_EVAL_MIX_SLIPS=0: Mix's Japanese chunks without the slips pack.
-    if (const char* mixSlips = std::getenv("TEKITO_EVAL_MIX_SLIPS"); mixSlips && *mixSlips == '0') {
-        composer.SetMixSlips(false);
     }
     composer.SetKanaSlips(slips);
 
@@ -1000,6 +1019,10 @@ struct ChunkOptions {
     // Space, the next typed on, the whole committed with Enter at the end.
     bool hold{false};
     std::filesystem::path writeChunks;
+    // --chunk-evidence <path>: each chunk's evidence (ChunkJudge::Gather),
+    // one line each (source, id, chunk index, keys, the fields), to fit the
+    // attribution weights against the sets' answers.
+    std::filesystem::path chunkEvidence;
     // --reranker, --slips: the sentence check and the slip finder.
     std::filesystem::path rerankerPack;
     std::filesystem::path slipsPack;
@@ -1046,13 +1069,19 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
         return 1;
     }
     const tekito::japanese::KeyConverter keyConverter(dictionary, matrix, converter, *table, costs);
-    tekito::japanese::JapaneseComposer composer(table.get());
+    // Mix's composer; with --japanese-mode it has no chunk judge and
+    // composes as Japanese mode does.
+    tekito::mix::MixComposer composer(table.get());
     composer.SetConverter(&converter);
     // TEKITO_EVAL_PRODUCT=1: the settings the input method starts with
     // (UserSettings's defaults: digit and letter widths, number style,
     // special conversions), learning and the AI aside.
     if (const char* product = std::getenv("TEKITO_EVAL_PRODUCT"); product && *product == '1') {
-        tekito::userdata::ApplyJapaneseSettings(composer, tekito::userdata::UserSettings{}, nullptr, !options.japaneseMode);
+        if (options.japaneseMode) {
+            tekito::userdata::ApplyJapaneseSettings(composer, tekito::userdata::UserSettings{}, nullptr);
+        } else {
+            tekito::userdata::ApplyMixSettings(composer, tekito::userdata::UserSettings{}, nullptr);
+        }
         UndoProductSettings(composer);
     }
     composer.SetNotationLevel(NotationLevel());
@@ -1085,6 +1114,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     if (const char* order = std::getenv("TEKITO_EVAL_CHECK_ORDER"); order && std::string_view(order) == "rank") {
         composer.SetSentencesByCost(false);
     }
+    // TEKITO_EVAL_MIX_SLIPS=0: Mix's Japanese chunks without the slips pack.
     if (const char* mixSlips = std::getenv("TEKITO_EVAL_MIX_SLIPS"); mixSlips && *mixSlips == '0') {
         composer.SetMixSlips(false);
     }
@@ -1099,19 +1129,19 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     // The written-forms pack beside the English data (TEKITO_DATA_PACK_DIR).
     tekito::japanese::WrittenForms writtenForms;
     if (!std::getenv("TEKITO_EVAL_NO_WRITTEN_FORMS") &&
-        writtenForms.Open(tekito::ExternalLexiconProvider::PackDirectory(L"written-forms"))) {
+        writtenForms.Open(tekito::PackDirectory(L"written-forms"))) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetWrittenForms(&writtenForms);
     }
     // english-names beside it too (TEKITO_EVAL_NO_ENGLISH_NAMES=1: not).
     tekito::japanese::WrittenForms englishNames;
     if (!std::getenv("TEKITO_EVAL_NO_ENGLISH_NAMES") &&
-        englishNames.Open(tekito::ExternalLexiconProvider::PackDirectory(L"english-names"))) {
+        englishNames.Open(tekito::PackDirectory(L"english-names"))) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetEnglishNames(&englishNames);
     }
     // product-names too (TEKITO_EVAL_NO_PRODUCT_NAMES=1: not).
     tekito::japanese::WrittenForms productNames;
     if (!std::getenv("TEKITO_EVAL_NO_PRODUCT_NAMES") &&
-        productNames.Open(tekito::ExternalLexiconProvider::PackDirectory(L"product-names"))) {
+        productNames.Open(tekito::PackDirectory(L"product-names"))) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetProductNames(&productNames);
     }
     // japanese-letter-odds beside japanese-core (TEKITO_EVAL_NO_LETTER_ODDS=1: not).
@@ -1119,8 +1149,8 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     if (!std::getenv("TEKITO_EVAL_NO_LETTER_ODDS") && letterOdds.Open(options.pack.parent_path() / "japanese-letter-odds")) {
         const_cast<tekito::japanese::ChunkJudge&>(judge).SetLetterOdds(&letterOdds);
     }
-    // TEKITO_EVAL_ENGLISH_AROUND=0: chunks that read both ways not judged
-    // by the English around them (ChunkJudge::SetEnglishAround).
+    // English phrase counts, as the product gives them (JapaneseData).
+    const_cast<tekito::japanese::ChunkJudge&>(judge).SetEnglishPhrases([] { return &tekito::SharedPhraseContext(); });
     // TEKITO_EVAL_MIX_LIVE=1: Mix live conversion on, each key's display timed.
     const bool mixLive = [] {
         const char* value = std::getenv("TEKITO_EVAL_MIX_LIVE");
@@ -1128,16 +1158,10 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     }();
     if (mixLive) composer.SetMixLiveConversion(true);
     std::vector<double> keyMicroseconds;
-    if (const char* around = std::getenv("TEKITO_EVAL_ENGLISH_AROUND"); around && *around == '0') {
-        const_cast<tekito::japanese::ChunkJudge&>(judge).SetEnglishAround(false);
-    }
-    // TEKITO_EVAL_PARTICLE_AFTER=0: ChunkJudge::SetParticleAfter(false).
-    if (const char* after = std::getenv("TEKITO_EVAL_PARTICLE_AFTER"); after && *after == '0') {
-        const_cast<tekito::japanese::ChunkJudge&>(judge).SetParticleAfter(false);
-    }
+    std::vector<double> spaceMicroseconds;  // each chunk's Space (Convert)
     const auto parts = tekito::japanese::UserPartsOfSpeech::Load(options.pack / "pos.tsv");
     const auto noun = parts.For(tekito::japanese::UserWordKind::ProperNoun);
-    if (!options.japaneseMode) composer.SetMixedTyping(&judge, noun ? noun->right : 0);
+    if (!options.japaneseMode) composer.SetChunkJudge(&judge, noun ? noun->right : 0);
     if (options.runTogether) composer.SetRunTogether(&judge);
     // TEKITO_EVAL_SPECIAL=1: dates, symbols and emoji by their readings, as
     // the text service offers them (the special-conversions pack beside the
@@ -1160,6 +1184,8 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     }
     std::ofstream written;
     if (!options.writeChunks.empty()) written.open(options.writeChunks, std::ios::binary);
+    std::ofstream evidenceOut;
+    if (!options.chunkEvidence.empty()) evidenceOut.open(options.chunkEvidence, std::ios::binary);
 
     struct ChunkTotals {
         std::size_t rows{0}, exact{0}, errors{0}, characters{0};
@@ -1204,10 +1230,21 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
             // As the composer does: punctuation after the word is not judged.
             std::wstring word = chunk;
             while (!word.empty() && std::wstring_view(L".,!?").find(word.back()) != std::wstring_view::npos) word.pop_back();
-            const auto judgement = word.empty() ? tekito::japanese::ChunkJudge::Judgement{englishBefore > 0, chunk, false}
+            const auto judgement = word.empty() ? tekito::japanese::ChunkJudge::Judgement{englishBefore > 0, chunk}
                                                 : judge.Judge(word, englishBefore, japaneseInSentence,
                                                               spelling.get(), englishText);
             const bool said = judgement.english;
+            if (evidenceOut && !word.empty()) {
+                const auto e = judge.Gather(word, spelling.get());
+                const auto optional = [](const std::optional<double>& v) { return v ? std::to_string(*v) : std::string("NA"); };
+                evidenceOut << row.source << '\t' << row.id << '\t' << chunkIndex << '\t' << Narrow(chunk) << '\t' << Narrow(word)
+                            << '\t' << e.letters << '\t' << e.readable << '\t' << e.rareLetters << '\t' << e.englishScore << '\t'
+                            << e.name << '\t' << e.ownForm << '\t' << e.acronym << '\t' << optional(e.inJapaneseText) << '\t'
+                            << e.letterOdds << '\t' << optional(e.japaneseCostPerKana) << '\t' << e.japaneseWord << '\t'
+                            << e.katakana << '\t' << e.ownKatakana << '\t' << e.englishThenJapanese << '\t' << e.splits << '\t'
+                            << e.slipMakesJapanese << '\t' << e.spelledAsWord << '\t' << e.runTogetherWords << '\t'
+                            << Narrow(e.kana) << '\t' << said << '\t' << judgement.Either() << '\t' << e.particle << '\t' << e.startsWithParticle << '\t' << e.spelledScore << '\n';
+            }
             englishBefore = said ? englishBefore + 1 : 0;
             if (!said) japaneseInSentence = true;
             if (std::wstring_view(L".!?").find(chunk.back()) != std::wstring_view::npos) japaneseInSentence = false;
@@ -1215,7 +1252,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
             if (shownChunks < options.showChunks) {
                 ++shownChunks;
                 std::cout << "chunk " << Narrow(chunk) << (meant ? " E" : " J") << " said=" << (said ? "E" : "J")
-                          << " written=" << Narrow(judgement.written) << (judgement.either ? " either" : "")
+                          << " written=" << Narrow(judgement.written) << (judgement.Either() ? " either" : "")
                           << " in_japanese=" << (names && names->InJapaneseText(chunk) ? *names->InJapaneseText(chunk) : -9.0)
                           << (meant != said ? "  WRONG" : "") << "\n";
             }
@@ -1227,7 +1264,10 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
                     keyMicroseconds.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - keyStart).count());
                 }
             }
+            const auto spaceStart = std::chrono::steady_clock::now();
             composer.Convert();
+            spaceMicroseconds.push_back(
+                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - spaceStart).count());
             if (options.hold) continue;
             const auto choices = OnePickAway(composer);
             // TEKITO_EVAL_DUMP_LISTS=1: each chunk's list as shown.
@@ -1366,7 +1406,7 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
             if (const char* each = std::getenv("TEKITO_EVAL_WHOLE_CHUNKS"); each && *each == '1') {
                 for (std::size_t i = 0; i < whole.size(); ++i) {
                     std::cout << "whole " << Narrow(keys[i]) << (meant[i] ? " E" : " J")
-                              << " said=" << (whole[i].english ? "E" : "J") << (whole[i].either ? " either" : "") << "\n";
+                              << " said=" << (whole[i].english ? "E" : "J") << (whole[i].Either() ? " either" : "") << "\n";
                 }
             }
             for (const auto* name : {row.source.c_str(), "all"}) {
@@ -1433,6 +1473,11 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     }
     for (const auto& [source, rows] : sentenceRows) {
         std::cout << source << ": sentence_judged_rows=" << 100.0 * sentenceRight[source] / rows << "%\n";
+    }
+    if (!spaceMicroseconds.empty()) {
+        std::cout << "mix space chunks=" << spaceMicroseconds.size() << " p50_ms=" << Percentile(spaceMicroseconds, 0.5) / 1000
+                  << " p95_ms=" << Percentile(spaceMicroseconds, 0.95) / 1000
+                  << " max_ms=" << Percentile(spaceMicroseconds, 1.0) / 1000 << "\n";
     }
     if (!keyMicroseconds.empty()) {
         std::cout << "mix live keys=" << keyMicroseconds.size() << " p50_ms=" << Percentile(keyMicroseconds, 0.5) / 1000
@@ -1696,17 +1741,25 @@ int main(int argc, char** argv) {
         else if (arg == "--corpus" && i + 1 < argc) corpus = argv[++i];
         else if (arg == "--keys-corpus" && i + 1 < argc) keysCorpus = argv[++i];
         else if (arg == "--romaji" && i + 1 < argc) romaji = argv[++i];
-        else if (arg == "--typo" && i + 1 < argc) costs.typo = std::stoll(argv[++i]);
+        else if (arg == "--typo-per-nat" && i + 1 < argc) costs.perNat = std::stoll(argv[++i]);
         else if (arg == "--typo-early" && i + 1 < argc) costs.earlyPercent = std::stoll(argv[++i]);
         else if (arg == "--typo-late" && i + 1 < argc) costs.latePercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-replaced" && i + 1 < argc) costs.replacedPercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-dropped" && i + 1 < argc) costs.droppedPercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-added" && i + 1 < argc) costs.addedPercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-swapped" && i + 1 < argc) costs.swappedPercent = std::stoll(argv[++i]);
-        else if (arg == "--typo-repeated" && i + 1 < argc) costs.repeatedPercent = std::stoll(argv[++i]);
+        else if (arg == "--slip-cost" && i + 1 < argc) {
+            if (!costs.slips.Set(argv[++i])) {
+                std::cerr << "--slip-cost: not a slip kind=nats: " << argv[i] << "\n";
+                return 2;
+            }
+        }
+        else if (arg == "--no-reading-alternations") gAlternations.reset();
+        else if (arg == "--alternation-cost" && i + 1 < argc) {
+            if (!gAlternations || !gAlternations->Set(argv[++i])) {
+                std::cerr << "--alternation-cost: not a kind=cost: " << argv[i] << '\n';
+                return 2;
+            }
+        }
         else if (arg == "--typo-lattice") costs.contextDecides = false;
-        else if (arg == "--typo-vowels-only") costs.consonantsDropped = false;
-        else if (arg == "--typo-no-vowel-swaps") costs.vowelsReplaced = false;
+        else if (arg == "--typo-vowels-only") costs.slips.consonantsDropped = false;
+        else if (arg == "--typo-no-vowel-swaps") costs.slips.vowelsReplaced = false;
         else if (arg == "--typo-keep" && i + 1 < argc) costs.keepTypedBy = std::stoll(argv[++i]);
         else if (arg == "--dump-phrases" && i + 1 < argc) dumpPhrases = argv[++i];
         else if (arg == "--write-sentences" && i + 1 < argc) writeSentences = argv[++i];
@@ -1793,6 +1846,7 @@ int main(int argc, char** argv) {
         else if (arg == "--sentence-judge") chunks.sentenceJudge = true;
         else if (arg == "--hold") chunks.hold = true;
         else if (arg == "--write-chunks" && i + 1 < argc) chunks.writeChunks = argv[++i];
+        else if (arg == "--chunk-evidence" && i + 1 < argc) chunks.chunkEvidence = argv[++i];
         else if (arg == "--dump-lattices" && i + 1 < argc) dumpLattices = argv[++i];
         else if (arg == "--edge-check" && i + 1 < argc) edgeCheck = argv[++i];
         else if (arg == "--dump-out" && i + 1 < argc) dumpOut = argv[++i];
@@ -1842,6 +1896,7 @@ int main(int argc, char** argv) {
         for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
         JapaneseConverter converter(dictionary, matrix);
         converter.SetUnusualReadings(InstalledUnusualReadings());
+        converter.SetReadingAlternations(gAlternations);
         if (model.IsOpen()) converter.SetLanguageModel(&model, weights);
         SetNumberWord(converter, pack);
         return RunDumpLattices(matrix, converter, dumpLattices, dumpOut, dumpShard, dumpShards, dumpMargin);
@@ -1861,6 +1916,7 @@ int main(int argc, char** argv) {
         for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
         JapaneseConverter converter(dictionary, matrix);
         converter.SetUnusualReadings(InstalledUnusualReadings());
+        converter.SetReadingAlternations(gAlternations);
         if (model.IsOpen()) converter.SetLanguageModel(&model, weights);
         if (topicVectors.IsOpen()) converter.SetTopicVectors(&topicVectors);
         if (englishTies.IsOpen()) converter.SetEnglishTies(&englishTies);
@@ -1890,6 +1946,7 @@ int main(int argc, char** argv) {
         for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
         JapaneseConverter converter(dictionary, matrix);
         converter.SetUnusualReadings(InstalledUnusualReadings());
+        converter.SetReadingAlternations(gAlternations);
         std::ifstream in(guessReadings, std::ios::binary);
         std::ofstream out(guessReadingsOut, std::ios::binary);
         std::string line;
@@ -1919,6 +1976,7 @@ int main(int argc, char** argv) {
         for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
         JapaneseConverter converter(dictionary, matrix);
         converter.SetUnusualReadings(InstalledUnusualReadings());
+        converter.SetReadingAlternations(gAlternations);
         if (model.IsOpen()) converter.SetLanguageModel(&model, weights);
         if (topicVectors.IsOpen()) converter.SetTopicVectors(&topicVectors);
         if (englishTies.IsOpen()) converter.SetEnglishTies(&englishTies);
@@ -1968,6 +2026,7 @@ int main(int argc, char** argv) {
     for (const auto& more : gAddedPacks) (void)dictionary.AddWords(more / "dictionary.bin");
     JapaneseConverter converter(dictionary, matrix);
     converter.SetUnusualReadings(InstalledUnusualReadings());
+    converter.SetReadingAlternations(gAlternations);
         if (model.IsOpen()) converter.SetLanguageModel(&model, weights);
         if (topicVectors.IsOpen()) converter.SetTopicVectors(&topicVectors);
         if (englishTies.IsOpen()) converter.SetEnglishTies(&englishTies);

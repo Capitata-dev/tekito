@@ -1,11 +1,11 @@
 #include "JapaneseTypingStudy.h"
 
-#include "Core/Japanese/JapaneseComposer.h"
-#include "Core/Japanese/JapaneseConverter.h"
-#include "Core/Japanese/JapaneseDictionary.h"
-#include "Core/Japanese/JapaneseUserDictionary.h"
-#include "Core/Japanese/KanaText.h"
-#include "Core/Japanese/RomajiTable.h"
+#include "Japanese/Composition/JapaneseComposer.h"
+#include "Japanese/Conversion/JapaneseConverter.h"
+#include "Japanese/Dictionary/JapaneseDictionary.h"
+#include "Japanese/Dictionary/JapaneseUserDictionary.h"
+#include "Japanese/Text/KanaText.h"
+#include "Japanese/Romaji/RomajiTable.h"
 #include "JapaneseEvalCommon.h"
 
 #include <algorithm>

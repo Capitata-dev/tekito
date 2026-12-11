@@ -1,13 +1,16 @@
-// The ja-JP profile: switching among Japanese, English Auto and Direct, and
-// typing Japanese. The English typing path is in TextService.cpp.
+// Typing Japanese, in Japanese mode and in Mix (their composers share this
+// handling): keys, the composition shown, candidates and meanings, commit,
+// reconversion. Switching modes is in TextServiceModes.cpp, English typing
+// in TextServiceEnglish.cpp.
 
 #include "Tsf/TextService.h"
 #include "Tsf/TextServiceShared.h"
 
-#include "Core/Japanese/JapaneseData.h"
-#include "Core/Japanese/JapaneseUserDictionary.h"
-#include "Core/Japanese/Meanings.h"
-#include "Core/Japanese/PostalCodes.h"
+#include "Japanese/Composition/JapaneseData.h"
+#include "Japanese/Dictionary/JapaneseUserDictionary.h"
+#include "Japanese/Dictionary/Meanings.h"
+#include "Japanese/Dictionary/PostalCodes.h"
+#include "Modes/Auto/EnglishKeys.h"
 #include "Tsf/JapaneseKeyPress.h"
 #include "Tsf/Compartments.h"
 #include "Tsf/DisplayAttributes.h"
@@ -23,16 +26,6 @@
 
 namespace tekito::tsf {
 namespace {
-
-// Virtual keys of a Japanese keyboard. Hankaku/Zenkaku sends 0xF3 and 0xF4
-// in turn (and VK_KANJI with Alt); Hiragana/Katakana sends 0xF2, or 0xF1
-// with Shift. IME On/Off are the keys some keyboards (and remappers) send.
-constexpr WPARAM kVkHankakuZenkakuSbcs = 0xF3;
-constexpr WPARAM kVkHankakuZenkakuDbcs = 0xF4;
-constexpr WPARAM kVkHiragana = 0xF2;
-constexpr WPARAM kVkKatakana = 0xF1;
-constexpr WPARAM kVkImeOn = 0x16;
-constexpr WPARAM kVkImeOff = 0x1A;
 
 bool KeyDown(int key) { return (GetKeyState(key) & 0x8000) != 0; }
 
@@ -52,354 +45,7 @@ bool HasCommandModifier() {
     return KeyDown(VK_CONTROL) || KeyDown(VK_MENU) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
 }
 
-// The process's Japanese data for `composer`; what is missing is noted once.
-void AttachJapanese(japanese::JapaneseComposer& composer) {
-    composer.SetTable(japanese::ProcessRomajiTable());
-    japanese::AttachJapaneseData(composer);
-    static std::once_flag noted;
-    std::call_once(noted, [] {
-        for (const auto missing : japanese::MissingJapaneseData()) {
-            const std::wstring line = L"Japanese " + std::wstring(missing) + L" unavailable";
-            Trace(line.c_str());
-        }
-    });
-}
-
 }  // namespace
-
-InputMode TextService::SharedMode() const noexcept {
-    if (!runtimeMode_) return mode_;
-    if (!japaneseProfile_) return runtimeMode_->Mode();
-    return AvailableMode(runtimeMode_->JapaneseMode());
-}
-
-InputMode TextService::AvailableMode(InputMode mode) const noexcept {
-    return userdata::AvailableMode(userSettings_, japaneseProfile_, mode);
-}
-
-InputMode TextService::ToggledMode() const noexcept {
-    // As the desktop companion switches too (userdata::NextSwitchMode).
-    return userdata::NextSwitchMode(userSettings_, japaneseProfile_, mode_);
-}
-
-void TextService::UpdateActiveProfile() {
-    bool japanese = false;
-    ComPtr<ITfInputProcessorProfileMgr> profiles;
-    TF_INPUTPROCESSORPROFILE active{};
-    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
-                                   IID_PPV_ARGS(profiles.Put()))) &&
-        SUCCEEDED(profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &active))) {
-        japanese = IsEqualCLSID(active.clsid, CLSID_TekitoTextService) &&
-                   IsEqualGUID(active.guidProfile, GUID_TekitoJapaneseProfile);
-    } else {
-        japanese = PRIMARYLANGID(LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(0)))) ==
-                   LANG_JAPANESE;
-    }
-    japaneseProfile_ = japanese;
-    if (japanese) {
-        AttachJapanese(japanese_);
-        RefreshJapaneseUserWords();
-    }
-}
-
-void TextService::RefreshJapaneseUserWords() {
-    const auto* parts = japanese::ProcessUserParts();
-    if (!parts) {
-        japanese_.SetUserDictionary(nullptr);
-        return;
-    }
-    japaneseUserDictionary_.Set(japaneseUserWords_, *parts);
-    postalCodes_ = japanese::ProcessPostalCodes();
-    japanese_.SetPostalCodes(postalCodes_.get());
-    japanese_.SetUserDictionary(japaneseUserDictionary_.Empty() ? nullptr : &japaneseUserDictionary_);
-}
-
-void TextService::HideJapaneseWord(const std::wstring& reading, const std::wstring& surface) {
-    japanese::UserWord word{reading, surface, japanese::UserWordKind::Noun, japanese::UserWordAction::Suppress};
-    if (std::find(japaneseUserWords_.begin(), japaneseUserWords_.end(), word) != japaneseUserWords_.end()) return;
-    japaneseUserWords_.push_back(std::move(word));
-    RefreshJapaneseUserWords();
-    // Kept with the user's words (Settings lists it as not shown), and the
-    // other apps typing with TEKITO read them again.
-    if (settingsRepository_ && settingsRepository_->SaveJapaneseUserWords(japaneseUserWords_) && runtimeMode_) {
-        runtimeMode_->NotifyDictionaryChanged();
-    }
-}
-
-void TextService::SetJapaneseProfile(bool japanese) {
-    if (japanese == japaneseProfile_) return;
-    Trace(japanese ? L"Profile Japanese" : L"Profile English");
-    if (japanese_.IsComposing() || state_.IsActive()) FinishCompositionLater();
-    japaneseProfile_ = japanese;
-    activationSettling_ = japanese;
-    if (japanese) {
-        AttachJapanese(japanese_);
-        RefreshJapaneseUserWords();
-    }
-    SetInputMode(SharedMode());
-}
-
-HRESULT TextService::OnActivated(DWORD profileType, LANGID, REFCLSID clsid, REFGUID, REFGUID profile,
-                                 HKL, DWORD flags) {
-    if (profileType != TF_PROFILETYPE_INPUTPROCESSOR || !IsEqualCLSID(clsid, CLSID_TekitoTextService) ||
-        (flags & TF_IPSINK_FLAG_ACTIVE) == 0) {
-        return S_OK;
-    }
-    SetJapaneseProfile(IsEqualGUID(profile, GUID_TekitoJapaneseProfile));
-    return S_OK;
-}
-
-void TextService::SyncModeCompartments() {
-    if (!threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
-    updatingCompartments_ = true;
-    WriteCompartment(ThreadCompartment(threadManager_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE).Get(),
-                     clientId_, mode_ == InputMode::Direct ? 0 : 1);
-    if (japaneseProfile_ && mode_ != InputMode::Direct) {
-        LONG conversion = TF_CONVERSIONMODE_ALPHANUMERIC;
-        if (TypesJapanese(mode_)) {
-            conversion = TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_FULLSHAPE | TF_CONVERSIONMODE_ROMAN;
-            if (japanese_.InputForm() == japanese::KanaForm::Katakana) {
-                conversion |= TF_CONVERSIONMODE_KATAKANA;
-            }
-        }
-        WriteCompartment(
-            ThreadCompartment(threadManager_, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION).Get(),
-            clientId_, conversion);
-    }
-    updatingCompartments_ = false;
-}
-
-// Applications (and Windows) turn the input method on and off through the
-// compartments: follow them.
-HRESULT TextService::OnChange(REFGUID compartment) {
-    if (updatingCompartments_) return S_OK;
-    const bool openCloseChanged = IsEqualGUID(compartment, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    const bool conversionChanged =
-        IsEqualGUID(compartment, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
-    if (!openCloseChanged && !conversionChanged) return S_OK;
-
-    LONG open = 0;
-    if (!ReadCompartment(ThreadCompartment(threadManager_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE).Get(),
-                         open)) {
-        return S_OK;
-    }
-    if (!JapaneseTypingAvailable()) {
-        if (!openCloseChanged) return S_OK;
-        const auto mode = open != 0 ? InputMode::Convert : InputMode::Direct;
-        if (mode != mode_) ChangeInputMode(mode);
-        return S_OK;
-    }
-    if (activationSettling_) {
-        // Windows' own reset after activation: keep TEKITO's mode.
-        SyncModeCompartments();
-        return S_OK;
-    }
-
-    InputMode target = mode_;
-    if (open == 0) {
-        target = InputMode::Direct;
-    } else if (openCloseChanged) {
-        if (mode_ == InputMode::Direct) target = InputMode::Japanese;
-    } else {
-        LONG conversion = 0;
-        if (!ReadCompartment(
-                ThreadCompartment(threadManager_, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION).Get(),
-                conversion)) {
-            return S_OK;
-        }
-        if ((conversion & TF_CONVERSIONMODE_NATIVE) != 0) {
-            target = TypesJapanese(mode_) ? mode_ : InputMode::Japanese;
-            japanese_.SetInputForm((conversion & TF_CONVERSIONMODE_KATAKANA) != 0
-                                       ? japanese::KanaForm::Katakana
-                                       : japanese::KanaForm::Hiragana);
-        } else {
-            target = InputMode::Convert;
-        }
-    }
-    if (target != mode_) ChangeInputMode(target);
-    return S_OK;
-}
-
-bool TextService::TranslateModeKey(WPARAM wParam, ModeKey& key) const {
-    if (ProcessPassesThrough()) return false;
-    switch (wParam) {
-    case kVkHankakuZenkakuSbcs:
-    case kVkHankakuZenkakuDbcs:
-    case VK_KANJI:
-        // Hankaku/Zenkaku switches only when it is the switch key; otherwise
-        // it is taken and does nothing, so no other key is heard as one.
-        key.mode = ToggledMode();
-        key.ignored = userSettings_.toggleKey != 1;
-        return true;
-    default:
-        break;
-    }
-    if (!JapaneseTypingAvailable()) {
-        if (wParam == kVkImeOn || wParam == kVkImeOff) {
-            key.mode = wParam == kVkImeOn ? InputMode::Convert : InputMode::Direct;
-            return true;
-        }
-        return false;
-    }
-
-    const auto english = userSettings_.japaneseProfileEnglishMode == InputMode::Direct
-                             ? InputMode::Direct
-                             : InputMode::Convert;
-    switch (wParam) {
-    case VK_CONVERT:
-        // In a composition Henkan converts; in Japanese it has nothing to do.
-        if (japanese_.IsComposing() || TypesJapanese(mode_)) return false;
-        key.mode = InputMode::Japanese;
-        return true;
-    case VK_NONCONVERT:
-        if (japanese_.IsComposing()) return false;
-        // To English; pressed again in English, between Auto and Direct.
-        key.mode = TypesJapanese(mode_) ? english
-                   : mode_ == InputMode::Convert ? InputMode::Direct
-                                                 : InputMode::Convert;
-        return true;
-    case kVkHiragana:
-    case kVkKatakana:
-        key.mode = TypesJapanese(mode_) ? mode_ : InputMode::Japanese;
-        key.setsInputForm = true;
-        key.inputForm = wParam == kVkKatakana || KeyDown(VK_SHIFT) ? japanese::KanaForm::Katakana
-                                                                   : japanese::KanaForm::Hiragana;
-        return true;
-    case kVkImeOn:
-        key.mode = TypesJapanese(mode_) ? mode_ : InputMode::Japanese;
-        return true;
-    case kVkImeOff:
-        key.mode = english;
-        return true;
-    default:
-        return false;
-    }
-}
-
-std::optional<InputMode> TextService::AltMode(bool right) const {
-    switch (std::clamp(right ? userSettings_.altRightMode : userSettings_.altLeftMode, 0, 4)) {
-    case 0: return InputMode::Japanese;
-    case 1: return InputMode::Mixed;
-    case 2: return InputMode::Convert;
-    case 3: return InputMode::Direct;
-    default: return std::nullopt;
-    }
-}
-
-TextService::ModeKey TextService::AltModeKey(bool right) const {
-    ModeKey key;
-    key.mode = mode_;
-    const auto wanted = AltMode(right);
-    if (!wanted) return key;
-    // The mode chosen for it, or the nearest one there is (Japanese for
-    // Mix when Mix is off; Auto when there is no Japanese).
-    key.mode = AvailableMode(*wanted);
-    if (TypesJapanese(*wanted) && !JapaneseTypingAvailable()) key.mode = InputMode::Convert;
-    return key;
-}
-
-namespace {
-// The text service whose Alt hook runs on this thread.
-thread_local TextService* altHookOwner = nullptr;
-}  // namespace
-
-void TextService::UpdateAltHook(bool on) {
-    const bool wanted = on && clientId_ != TF_CLIENTID_NULL;
-    if (wanted && !altHook_) {
-        altHookOwner = this;
-        // The one keyboard hook (scripts/verify.ps1 allows it by this mark):
-        // this thread only, while the left and right Alt switch is on; it
-        // keeps no key. verify-allow
-        altHook_ = SetWindowsHookExW(WH_KEYBOARD, &TextService::AltHookProc, nullptr, GetCurrentThreadId());
-        if (!altHook_) altHookOwner = nullptr;
-    } else if (!wanted && altHook_) {
-        UnhookWindowsHookEx(altHook_);
-        altHook_ = nullptr;
-        if (altHookOwner == this) altHookOwner = nullptr;
-        if (altTimer_) KillTimer(nullptr, altTimer_);
-        altTimer_ = 0;
-        altTap_.reset();
-        altTapped_.reset();
-    }
-}
-
-LRESULT CALLBACK TextService::AltHookProc(int code, WPARAM wParam, LPARAM lParam) {
-    if (code == HC_ACTION && altHookOwner && altHookOwner->OnAltHookKey(wParam, lParam)) return 1;
-    return CallNextHookEx(nullptr, code, wParam, lParam);
-}
-
-bool TextService::OnAltHookKey(WPARAM key, LPARAM flags) {
-    constexpr ULONGLONG kTapMs = 600;
-    const bool up = (static_cast<ULONG_PTR>(flags) & 0x80000000u) != 0;
-    const bool alt = key == VK_MENU || key == VK_LMENU || key == VK_RMENU;
-    if (!alt) {
-        // Any other key pressed with it: Alt is for a shortcut.
-        if (!up) altTap_.reset();
-        return false;
-    }
-    const bool right = key == VK_RMENU || (flags & (1 << 24)) != 0;
-    if (!up) {
-        // Held down: as it was.
-        if ((flags & (1 << 30)) != 0) return false;
-        // Not with Ctrl (AltGr is Ctrl and the right Alt), Shift or Windows.
-        const bool others = KeyDown(VK_CONTROL) || KeyDown(VK_SHIFT) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
-        if (userSettings_.altSwitches && AltMode(right) && !others && !ProcessPassesThrough()) {
-            altTap_ = right;
-            altDownAt_ = GetTickCount64();
-        } else {
-            altTap_.reset();
-        }
-        return false;
-    }
-    const bool tapped = altTap_ && *altTap_ == right && GetTickCount64() - altDownAt_ <= kTapMs;
-    altTap_.reset();
-    if (!tapped || !userSettings_.altSwitches) return false;
-    if (TraceEnabled()) Trace(right ? L"Alt tapped (right)" : L"Alt tapped (left)");
-    // Taken from the application, so that its menu does not open; its
-    // keyboard state lets go of Alt all the same.
-    BYTE state[256]{};
-    if (GetKeyboardState(state)) {
-        state[VK_MENU] &= 0x7F;
-        state[VK_LMENU] &= 0x7F;
-        state[VK_RMENU] &= 0x7F;
-        SetKeyboardState(state);
-    }
-    // Switched once the hook has returned (committing may edit the text).
-    altTapped_ = right;
-    altTimer_ = SetTimer(nullptr, altTimer_, 0, &TextService::OnAltTapTimer);
-    return true;
-}
-
-void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
-    KillTimer(nullptr, id);
-    TextService* self = altHookOwner;
-    if (!self || id != self->altTimer_) return;
-    self->altTimer_ = 0;
-    const auto right = std::exchange(self->altTapped_, std::nullopt);
-    if (!right) return;
-    self->SyncRuntimeState();
-    self->ApplyModeKey(self->sinkContext_.Get(), self->AltModeKey(*right));
-}
-
-void TextService::ApplyModeKey(ITfContext* context, const ModeKey& key) {
-    if (key.ignored) return;
-    // What is being typed is committed as it stands before the switch.
-    if (context && (japanese_.IsComposing() || state_.IsActive())) {
-        KeyInput commit{};
-        commit.type = japanese_.IsComposing() ? KeyInput::Type::JapaneseCommit
-                                              : KeyInput::Type::EndComposition;
-        [[maybe_unused]] const auto ignored = RequestKeyEditSession(context, commit);
-    }
-    if (key.setsInputForm) japanese_.SetInputForm(key.inputForm);
-    if (key.mode != mode_) {
-        ChangeInputMode(key.mode);
-    } else {
-        activationSettling_ = false;
-        SyncModeCompartments();
-        if (modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
-    }
-    ShowModeIndicator(context);
-}
 
 // The character a key types with the current layout and modifiers, or 0.
 wchar_t TypedCharacter(WPARAM wParam) {
@@ -422,7 +68,7 @@ bool TextService::TranslateEnglishSegmentKey(WPARAM wParam, KeyInput& input) {
     }
     if (!englishSegment_) {
         // Shift+letter with nothing typed starts an English word.
-        if (japanese_.IsComposing() || !KeyDown(VK_SHIFT)) return false;
+        if (Composer().IsComposing() || !KeyDown(VK_SHIFT)) return false;
         const wchar_t ch = TypedCharacter(wParam);
         if (!(ch >= L'A' && ch <= L'Z')) return false;
         if (!TranslateEnglishKey(wParam, input)) return false;
@@ -436,8 +82,8 @@ bool TextService::TranslateEnglishSegmentKey(WPARAM wParam, KeyInput& input) {
         return true;
     }
     // After the word and its space, a letter without Shift is Japanese again.
-    const bool afterWord = !state_.IsActive() || state_.State() == CompositionState::Boundary ||
-                           (state_.State() == CompositionState::Cycling && !state_.IsCandidateNavigationActive());
+    const bool afterWord = !english_.Machine().IsActive() || english_.Machine().State() == CompositionState::Boundary ||
+                           (english_.Machine().State() == CompositionState::Cycling && !english_.Machine().IsCandidateNavigationActive());
     const wchar_t ch = TypedCharacter(wParam);
     if (afterWord && !KeyDown(VK_SHIFT) && ch > 0x20 && ch < 0x7F) {
         input.type = KeyInput::Type::EnglishSegmentEnd;
@@ -452,7 +98,7 @@ bool TextService::TranslateEnglishSegmentKey(WPARAM wParam, KeyInput& input) {
 
 void TextService::EndEnglishSegment() {
     englishSegment_ = false;
-    if (TypesJapanese(mode_)) state_.SetInputMode(InputMode::Direct);
+    if (TypesJapanese(mode_)) english_.Machine().SetInputMode(InputMode::Direct);
 }
 
 HRESULT TextService::HandleEnglishSegmentEnd(ITfContext* context, TfEditCookie editCookie,
@@ -463,8 +109,7 @@ HRESULT TextService::HandleEnglishSegmentEnd(ITfContext* context, TfEditCookie e
         const HRESULT hr = EndComposition(editCookie);
         if (FAILED(hr)) return hr;
     }
-    state_.Reset();
-    rawText_.clear();
+    english_.Reset();
     EndEnglishSegment();
     if (input.type != KeyInput::Type::EnglishSegmentEnd) return S_OK;
     // The letter starts Japanese typing.
@@ -475,32 +120,27 @@ HRESULT TextService::HandleEnglishSegmentEnd(ITfContext* context, TfEditCookie e
 }
 
 bool TextService::TranslateJapaneseKey(WPARAM wParam, KeyInput& input) {
-    // Mix: Enter after an English sentence ends it with a period, as English
-    // Auto does, when Settings has the period on Enter.
-    if (mode_ == InputMode::Mixed && wParam == VK_RETURN && userSettings_.periodOnEnter &&
-        japanese_.EnglishSentenceOpen() && !HasCommandModifier()) {
-        input.type = KeyInput::Type::MixedEnterPeriod;
-        return true;
-    }
     // The numeric keypad types its digits and marks as they are, half-width:
     // the application gets the key, after what is being typed is committed.
     // With the candidate list open its digits still choose.
     const bool keypad = (wParam >= VK_NUMPAD0 && wParam <= VK_DIVIDE) && wParam != VK_SEPARATOR;
-    if (userSettings_.japaneseNumpadDirect && keypad && !HasCommandModifier() && !japanese_.IsCandidateListOpen()) {
-        if (!japanese_.IsComposing()) return false;
+    const auto& modeOptions = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed);
+    if (modeOptions.numpadDirect && keypad && !HasCommandModifier() && !Composer().IsCandidateListOpen()) {
+        if (!Composer().IsComposing()) return false;
         input.type = KeyInput::Type::EndComposition;
         return true;
     }
     japanese::KeyOptions options = userdata::JapaneseKeyOptions(userSettings_, mode_ == InputMode::Mixed);
     options.pageSize = japanesePage_;
+    options.keymap = &keymap_;
     const auto command = japanese::TranslateKey(
-        japanese_,
-        JapaneseKeyPressFor(wParam, userSettings_.japaneseIgnoreCapsLock,
-                            userSettings_.japaneseKanaInput && mode_ == InputMode::Japanese),
+        Composer(),
+        JapaneseKeyPressFor(wParam, modeOptions.ignoreCapsLock,
+                            userSettings_.japanese.kanaInput && mode_ == InputMode::Japanese),
         options);
     if (!command) {
         // Any other key ends the chance to take the last commit back.
-        if (!IsModifierKey(wParam)) japanese_.ForgetCommit();
+        if (!IsModifierKey(wParam)) ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
         return false;
     }
     // A key that only ends the text goes on to the application (LetsKeyThrough).
@@ -516,8 +156,6 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
     if (mode_ == InputMode::Mixed) (void)EnsureEngine();
     japanese::KeyCommand command;
     switch (input.type) {
-    case KeyInput::Type::MixedEnterPeriod:
-        return PutEnglishPeriod(context, editCookie);
     case KeyInput::Type::JapaneseKey:
         command = input.japaneseKey;
         break;
@@ -539,15 +177,19 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
         const HRESULT hr = CommitJapanese(context, editCookie);
         // An English word left from before a switch ends as typed.
         candidateWindow_.Hide();
-        state_.Reset();
-        rawText_.clear();
+        english_.Reset();
         return hr;
     }
-    // An opening bracket with its closing one, the caret between; what was
-    // being typed is committed first.
-    if (command.action == Action::Insert && userSettings_.bracketPairs) {
-        if (const auto pair = japanese_.BracketPair(command.character)) {
-            if (japanese_.IsComposing()) {
+    // An opening bracket with its closing one, the caret between. While
+    // typing, both go into the text and nothing is committed; after a
+    // conversion, typing on commits it as any key does.
+    if (command.action == Action::Insert && userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).bracketPairs) {
+        if (const auto pair = Composer().BracketPair(command.character)) {
+            if (Composer().IsComposing() && !Composer().CommitsBeforeTyping()) {
+                (void)Composer().InsertBracketPair(command.character);
+                return ShowJapanesePreedit(context, editCookie);
+            }
+            if (Composer().IsComposing()) {
                 const HRESULT hr = CommitJapanese(context, editCookie);
                 if (FAILED(hr)) return hr;
             }
@@ -558,29 +200,29 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
     if (command.action == Action::Insert) {
         // After a conversion, typing on commits it and starts anew (live
         // conversion types on).
-        if (japanese_.CommitsBeforeTyping()) {
+        if (Composer().CommitsBeforeTyping()) {
             const HRESULT hr = CommitJapanese(context, editCookie);
             if (FAILED(hr)) return hr;
         }
-        if (!japanese_.IsComposing()) CheckJapaneseContext(context, editCookie);
+        if (!Composer().IsComposing()) CheckJapaneseContext(context, editCookie);
         const HRESULT hr = EnsureComposition(context, editCookie);
         if (FAILED(hr)) return hr;
     }
     if (TraceEnabled()) {
         wchar_t line[96]{};
         swprintf_s(line, L"Japanese key action=%d delta=%d converted=%d", static_cast<int>(command.action), command.delta,
-                   japanese_.IsConverted() ? 1 : 0);
+                   Composer().IsConverted() ? 1 : 0);
         Trace(line);
     }
-    const std::wstring readingBefore = japanese_.ReportReading();
-    const auto outcome = japanese::ApplyKey(japanese_, command);
+    const std::wstring readingBefore = Composer().ReportReading();
+    const auto outcome = japanese::ApplyKey(Composer(), command);
     if (outcome.hidden) HideJapaneseWord(outcome.hidden->first, outcome.hidden->second);
     if (!outcome.outside.empty()) return InsertAtSelection(context, editCookie, outcome.outside);
     if (outcome.committed) {
         // A prediction chosen with a click.
         candidateWindow_.Hide();
         // Shift+Enter: the rest stays to convert, in a composition of its own.
-        const bool rest = japanese_.IsComposing();
+        const bool rest = Composer().IsComposing();
         if (!rest) NoteConversion(readingBefore, *outcome.committed);
         const HRESULT hr = WriteJapaneseCommit(context, editCookie, *outcome.committed);
         if (FAILED(hr) || !rest) return hr;
@@ -603,7 +245,7 @@ thread_local TextService* redisplayOwner = nullptr;
 }  // namespace
 
 void TextService::ScheduleJapaneseRedisplay() {
-    const auto next = japanese_.IsComposing() ? japanese_.NextDisplayChange() : std::nullopt;
+    const auto next = Composer().IsComposing() ? Composer().NextDisplayChange() : std::nullopt;
     if (!next) {
         StopJapaneseRedisplay();
         return;
@@ -672,7 +314,7 @@ void CALLBACK TextService::OnAiAnswerTimer(HWND, UINT, UINT_PTR id, DWORD) {
         KillTimer(nullptr, id);
         return;
     }
-    if (!self->japanese_.AiAnswerCame()) return;
+    if (!self->Composer().AiAnswerCame()) return;
     self->StopWatchingAiAnswer();
     if (!self->compositionContext_) return;
     KeyInput input{};
@@ -692,7 +334,7 @@ void CALLBACK TextService::OnJapaneseRefineTimer(HWND, UINT, UINT_PTR id, DWORD)
         return;
     }
     self->CancelJapaneseRefine();
-    if (!self->compositionContext_ || !self->japanese_.RefinesOnPause()) return;
+    if (!self->compositionContext_ || !self->Composer().RefinesOnPause()) return;
     KeyInput input{};
     input.type = KeyInput::Type::JapaneseRefine;
     auto* session = new (std::nothrow) KeyEditSession(self, self->compositionContext_, input);
@@ -704,7 +346,7 @@ void CALLBACK TextService::OnJapaneseRefineTimer(HWND, UINT, UINT_PTR id, DWORD)
 }
 
 HRESULT TextService::ShowJapanesePreedit(ITfContext* context, TfEditCookie editCookie) {
-    if (!japanese_.IsComposing()) {
+    if (!Composer().IsComposing()) {
         candidateWindow_.Hide();
         if (composition_) {
             // The underline off while it still has text to come off: once
@@ -729,9 +371,10 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
     ComPtr<ITfRange> range;
     HRESULT hr = composition_->GetRange(range.Put());
     if (FAILED(hr)) return hr;
-    const auto segments = japanese_.Segments();
+    const auto segments = Composer().Segments();
     std::wstring text;
     for (const auto& segment : segments) text += segment.text;
+    const bool caretHere = CaretInComposition(context, editCookie);
     hr = range->SetText(editCookie, 0, text.c_str(), static_cast<LONG>(text.size()));
     if (FAILED(hr)) return hr;
     compositionText_ = text;
@@ -750,7 +393,7 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
             const bool mix = mode_ == InputMode::Mixed && userSettings_.modeUnderlineColors;
             // The held sentence: marked, or (mixSettledMarker off) underlined
             // in light grey.
-            const bool marked = segment.settled && userSettings_.mixSettledMarker;
+            const bool marked = segment.settled && userSettings_.mix.settledMarker;
             auto underline = segment.pending     ? JapaneseUnderline::Pending
                              : marked              ? JapaneseUnderline::Settled
                              : segment.settled  ? JapaneseUnderline::Held
@@ -758,21 +401,30 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
                              : segment.focused  ? (mix ? JapaneseUnderline::MixFocused : JapaneseUnderline::Focused)
                                                 : (mix ? JapaneseUnderline::MixConverted : JapaneseUnderline::Converted);
             // What Mix took as English, in English Auto's colour.
-            if (segment.english && mode_ == InputMode::Mixed && userSettings_.mixEnglishUnderline) {
+            if (segment.english && mode_ == InputMode::Mixed && userSettings_.mix.englishUnderline) {
                 underline = marked            ? JapaneseUnderline::SettledEnglish
                             : segment.focused ? JapaneseUnderline::MixEnglishFocused
                                               : JapaneseUnderline::MixEnglish;
+            }
+            // What it is not sure of (both languages offered), dashed.
+            if (segment.undecided && segment.converted && mode_ == InputMode::Mixed &&
+                userSettings_.mix.englishUnderline) {
+                underline = marked            ? JapaneseUnderline::SettledUndecided
+                            : segment.focused ? JapaneseUnderline::MixUndecidedFocused
+                                              : JapaneseUnderline::MixUndecided;
             }
             (void)ApplyDisplayAttribute(context, editCookie, part.Get(), JapaneseUnderlineGuid(underline));
         }
         offset += length;
     }
 
-    // The caret: where typing goes before conversion, the end after.
+    // The caret: where typing goes before conversion, the end after; left
+    // where a click put it outside the text.
+    if (!caretHere) return S_OK;
     hr = range->Collapse(editCookie, TF_ANCHOR_START);
     if (FAILED(hr)) return hr;
     LONG moved = 0;
-    hr = range->ShiftStart(editCookie, static_cast<LONG>(japanese_.CaretOffset()), &moved, nullptr);
+    hr = range->ShiftStart(editCookie, static_cast<LONG>(Composer().CaretOffset()), &moved, nullptr);
     if (FAILED(hr)) return hr;
     hr = range->Collapse(editCookie, TF_ANCHOR_START);
     if (FAILED(hr)) return hr;
@@ -787,7 +439,7 @@ RECT TextService::JapaneseCandidateAnchor(ITfContext* context, TfEditCookie edit
     // Under the phrase being converted.
     LONG offset = 0;
     LONG length = 0;
-    for (const auto& segment : japanese_.Segments()) {
+    for (const auto& segment : Composer().Segments()) {
         if (segment.focused) {
             length = static_cast<LONG>(segment.text.size());
             break;
@@ -872,28 +524,28 @@ void TextService::MarkMeanings(std::vector<Candidate>& candidates, std::size_t f
 }
 
 std::vector<Candidate> TextService::EnglishRows() const {
-    auto rows = state_.Candidates();
-    MarkMeanings(rows, state_.PageStart(), state_.VisibleCount());
+    auto rows = english_.Rows();
+    MarkMeanings(rows, english_.Machine().PageStart(), english_.Machine().VisibleCount());
     return rows;
 }
 
 CandidateDetail TextService::SelectedEnglishMeaning() const {
-    const auto& candidates = state_.Candidates();
-    const std::size_t selected = state_.SelectedIndex();
+    const auto& candidates = english_.Machine().Candidates();
+    const std::size_t selected = english_.Machine().SelectedIndex();
     return selected < candidates.size() ? MeaningFor(candidates[selected].text) : CandidateDetail{};
 }
 
 void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editCookie) {
     using Kind = japanese::CandidateList::Kind;
-    const auto list = japanese::CandidateListFor(japanese_, japanesePage_);
+    const auto list = japanese::CandidateListFor(Composer(), japanesePage_);
     if (TraceEnabled()) {
         wchar_t line[96]{};
-        swprintf_s(line, L"Japanese list converted=%d open=%d predictions=%zu", japanese_.IsConverted() ? 1 : 0,
-                   japanese_.IsCandidateListOpen() ? 1 : 0, japanese_.Predictions().size());
+        swprintf_s(line, L"Japanese list converted=%d open=%d predictions=%zu", Composer().IsConverted() ? 1 : 0,
+                   Composer().IsCandidateListOpen() ? 1 : 0, Composer().Predictions().size());
         Trace(line);
     }
-    // The keys typed, small above the list, or alone (UserSettings::showTypedKeys).
-    const std::wstring caption = userSettings_.showTypedKeys && japanese_.IsComposing() ? japanese_.TypedKeys() : std::wstring{};
+    // The keys typed, small above the list, or alone (JapaneseOptions::showTypedKeys).
+    const std::wstring caption = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).showTypedKeys && Composer().IsComposing() ? Composer().TypedKeys() : std::wstring{};
     if (!userSettings_.candidateWindowEnabled || (list.kind == Kind::None && caption.empty())) {
         candidateWindow_.Hide();
         return;
@@ -954,9 +606,9 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
 
 HRESULT TextService::CommitJapanese(ITfContext* context, TfEditCookie editCookie) {
     candidateWindow_.Hide();
-    if (!japanese_.IsComposing()) return EndComposition(editCookie);
-    std::wstring reading = japanese_.ReportReading();
-    std::wstring text = japanese_.Commit();
+    if (!Composer().IsComposing()) return EndComposition(editCookie);
+    std::wstring reading = Composer().ReportReading();
+    std::wstring text = Composer().Commit();
     NoteConversion(std::move(reading), text);
     return WriteJapaneseCommit(context, editCookie, text);
 }
@@ -965,32 +617,69 @@ HRESULT TextService::WriteJapaneseCommit(ITfContext* context, TfEditCookie editC
     std::wstring text = committed;
     // Mix: Japanese after English takes back the space typed after it,
     // unless Settings spaces English from Japanese.
-    const bool takeSpace = japanese_.TakeSpaceBefore();
+    const bool takeSpace = Composer().TakeSpaceBefore();
     if (userdata::SpacesEnglish(userSettings_, mode_ == InputMode::Mixed) && !text.empty()) {
         text = japanese::JapaneseComposer::SpacedEnglish(CommitContext(context, editCookie), text);
     } else if (takeSpace && !text.empty()) {
         TakeBackSpaceBefore(context, editCookie);
     }
     lastJapaneseCommit_ = text;
+    HRESULT hr = S_OK;
     if (!composition_) {
-        return text.empty() ? S_OK : InsertAtSelection(context, editCookie, text);
+        if (!text.empty()) hr = InsertAtSelection(context, editCookie, text);
+    } else {
+        hr = ReplaceComposition(context, editCookie, text);
+        if (SUCCEEDED(hr)) hr = EndComposition(editCookie);
     }
-    const HRESULT hr = ReplaceComposition(context, editCookie, text);
-    if (FAILED(hr)) return hr;
-    return EndComposition(editCookie);
+    // Committed between a bracket pair just put in: the caret past its
+    // closing bracket. Not with the rest still to convert (Shift+Enter).
+    if (SUCCEEDED(hr) && !Composer().IsComposing()) StepOutOfPair(context, editCookie);
+    return hr;
+}
+
+void TextService::StepOutOfPair(ITfContext* context, TfEditCookie editCookie) {
+    ComPtr<ITfRange> close = std::move(pairClose_);
+    const std::wstring closeText = std::exchange(pairCloseText_, std::wstring{});
+    if (!close || closeText.empty() || ReadRangeText(close.Get(), editCookie) != closeText) return;
+    TF_SELECTION selection{};
+    ULONG fetched = 0;
+    if (FAILED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) || fetched != 1 ||
+        !selection.range) {
+        return;
+    }
+    ComPtr<ITfRange> caret;
+    caret.Attach(selection.range);
+    BOOL empty = FALSE;
+    LONG order = 1;
+    if (FAILED(caret->IsEmpty(editCookie, &empty)) || !empty ||
+        FAILED(caret->CompareStart(editCookie, close.Get(), TF_ANCHOR_START, &order)) || order != 0) {
+        return;
+    }
+    ComPtr<ITfRange> after;
+    if (FAILED(close->Clone(after.Put())) || FAILED(after->Collapse(editCookie, TF_ANCHOR_END))) return;
+    TF_SELECTION moved{};
+    moved.range = after.Get();
+    moved.style.ase = TF_AE_END;
+    moved.style.fInterimChar = FALSE;
+    (void)context->SetSelection(editCookie, 1, &moved);
 }
 
 
 void TextService::CheckJapaneseContext(ITfContext* context, TfEditCookie editCookie) {
-    const std::wstring before = ReadSelectionContext(context, editCookie);
+    bool read = false;
+    const std::wstring before = ReadSelectionContext(context, editCookie, &read);
     // Mix: English there starts with a capital when a sentence starts.
-    japanese_.SetSentenceStart(japanese::JapaneseComposer::EndsSentence(before));
-    if (lastJapaneseCommit_.empty() || !before.ends_with(lastJapaneseCommit_)) {
-        japanese_.ForgetContext();
-    }
-    // The text before the caret, for conversion and the sentence check to
-    // read on from; kept in memory only, and not read in a private field.
-    if (!privateField_) japanese_.SetPrecedingText(before);
+    // Both modes' composers, so that either reads on from the document.
+    const bool forget = lastJapaneseCommit_.empty() || !before.ends_with(lastJapaneseCommit_);
+    ForEachComposer([&](auto& composer) {
+        composer.SetSentenceStart(japanese::JapaneseComposer::EndsSentence(before));
+        if (!read) composer.SetSentenceStartUnsure();
+        if (forget) composer.ForgetContext();
+        // The text before the caret, for conversion and the sentence check
+        // to read on from; kept in memory only, and not read in a private
+        // field.
+        if (!privateField_) composer.SetPrecedingText(before);
+    });
 }
 
 HRESULT TextService::ReconvertJapanese(ITfContext* context, TfEditCookie editCookie) {
@@ -1015,13 +704,13 @@ HRESULT TextService::ReconvertJapanese(ITfContext* context, TfEditCookie editCoo
     constexpr std::size_t kLongest = 64;
     // An embedded object (a picture in Word) shows as U+FFFC: never replaced.
     if (text.size() > kLongest || text.find_first_of(L"\r\n\t\xFFFC") != std::wstring::npos) return S_OK;
-    if (!japanese_.Reconvert(text)) return S_OK;
-    japanese_.ForgetCommit();
+    if (!Composer().Reconvert(text)) return S_OK;
+    ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
     lastJapaneseCommit_.clear();
     const HRESULT hr = committed ? StartCompositionBefore(context, editCookie, text.size())
                                  : EnsureComposition(context, editCookie);
     if (FAILED(hr)) {
-        japanese_.Clear();
+        ForEachComposer([](auto& composer) { composer.Clear(); });
         return hr;
     }
     return ShowJapanesePreedit(context, editCookie);
@@ -1029,15 +718,15 @@ HRESULT TextService::ReconvertJapanese(ITfContext* context, TfEditCookie editCoo
 
 HRESULT TextService::UndoJapaneseCommit(ITfContext* context, TfEditCookie editCookie) {
     // Only while the caret is still right after the text.
-    const auto* last = japanese_.LastCommit();
+    const auto* last = Composer().LastCommit();
     if (!last || !ReadSelectionContext(context, editCookie).ends_with(*last)) {
-        japanese_.ForgetCommit();
+        ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
         return S_OK;
     }
     const std::wstring text = *last;
     HRESULT hr = ReplaceTrailingWhitespaceAtSelection(context, editCookie, text.size(), std::wstring{});
     if (FAILED(hr)) return hr;
-    japanese_.UndoCommit();
+    Composer().UndoCommit();
     lastJapaneseCommit_.clear();
     hr = EnsureComposition(context, editCookie);
     if (FAILED(hr)) return hr;

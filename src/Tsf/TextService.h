@@ -1,9 +1,11 @@
 #pragma once
 
-#include "Core/ConversionEngine.h"
-#include "Core/EnglishSpelling.h"
-#include "Core/InputStateMachine.h"
-#include "Core/UserLearning.h"
+#include "English/ConversionEngine.h"
+#include "English/EnglishSpelling.h"
+#include "Modes/Auto/EnglishTyping.h"
+#include "Modes/Mix/MixComposer.h"
+#include "English/UserLearning.h"
+#include "Keys/Keymap.h"
 #include "Tsf/CandidateListElement.h"
 #include "Tsf/CandidateWindow.h"
 #include "Tsf/CatSounds.h"
@@ -12,9 +14,10 @@
 #include "Tsf/EditSession.h"
 #include "Tsf/TekitoGuids.h"
 #include "Tsf/ModeLangBarItem.h"
-#include "UserData/JapaneseSettings.h"
+#include "Settings/ModeSettings.h"
 #include "UserData/UserDataRepository.h"
 #include "UserData/RuntimeModeState.h"
+#include "UserData/LiveWords.h"
 
 #include <ctfutb.h>
 #include <msctf.h>
@@ -31,7 +34,8 @@ enum class MeaningLanguage;
 namespace tekito::tsf {
 
 // TEKITO's text input processor. Its code is split by area:
-//   TextService.cpp             COM, activation, settings, modes, sinks
+//   TextService.cpp             COM, activation, settings, sinks
+//   TextServiceModes.cpp        profiles, the mode, the mode keys and their keymap
 //   TextServiceKeys.cpp         which keys it takes, the key edit session
 //   TextServiceEnglish.cpp      English input and words looked at again
 //   TextServiceJapanese.cpp     Japanese and Mix input
@@ -116,19 +120,15 @@ private:
     ~TextService();
 
     bool TranslateKey(WPARAM wParam, LPARAM lParam, KeyInput& input);
-    // The English typing keys, whatever the mode.
+    // The English typing keys, whatever the mode (EnglishTyping::TranslateKey).
     bool TranslateEnglishKey(WPARAM wParam, KeyInput& input);
-    // A character key in English: part of a word, punctuation, or anything
-    // else (which ends the word and goes on to the application).
-    bool TranslateEnglishCharacter(wchar_t character, KeyInput& input) const;
     // A SpecialEnd key stays one only when the text before the caret, with
     // it, ends in a spelling or sum; otherwise it becomes the key it would
     // have been. False: the key goes on to the application untouched.
     bool ResolveSpecialKey(ITfContext* context, KeyInput& input);
-    [[nodiscard]] std::optional<SpecialConversions::Ending> SpecialEnding(std::wstring_view preceding,
-                                                                         wchar_t character) const;
-    HRESULT HandleSpecialEnd(ITfContext* context, TfEditCookie editCookie, wchar_t character);
-    HRESULT HandleSmartPunctuation(ITfContext* context, TfEditCookie editCookie, wchar_t character);
+    // English typing's document: the edit session's context
+    // (TextServiceEnglish.cpp).
+    class EnglishEdit;
     // Starts the composition over the `count` characters before the caret.
     HRESULT StartCompositionBefore(ITfContext* context, TfEditCookie editCookie, std::size_t count);
     // Japanese mode: Shift+letter with nothing typed starts an English word
@@ -143,12 +143,15 @@ private:
     HRESULT ApplyDisplayAttribute(ITfContext* context, TfEditCookie editCookie, ITfRange* range,
                                   REFGUID attribute = GUID_TekitoDisplayAttribute);
     HRESULT EndComposition(TfEditCookie editCookie);
+    // Whether the caret is in the composition (or that cannot be told): a
+    // caret the user put elsewhere (a click) is not moved back to it.
+    bool CaretInComposition(ITfContext* context, TfEditCookie editCookie) const;
     // Takes the display attribute off the composition's text.
     void ClearCompositionUnderline(TfEditCookie editCookie);
     HRESULT InsertAtSelection(ITfContext* context, TfEditCookie editCookie,
                               const std::wstring& text);
-    void RefreshCandidates(ITfContext* context, TfEditCookie editCookie);
-    void ShowCandidates(ITfContext* context, TfEditCookie editCookie);
+    // The English candidate list; whether it is shown (Settings may turn it off).
+    bool ShowCandidates(ITfContext* context, TfEditCookie editCookie);
     RECT GetCandidateAnchor(ITfContext* context, TfEditCookie editCookie) const;
     // The caret (or the selection) outside a composition, the composition
     // inside one.
@@ -158,6 +161,11 @@ private:
     void ShowModeIndicator(ITfContext* context);
     void ShowModeBadge(const RECT& caret);
     HRESULT RequestKeyEditSession(ITfContext* context, const KeyInput& input);
+    // A key that ends the word and goes on to the application: in an older
+    // edit control TSF only bridges to (CUAS), the key would reach it before
+    // the word, so the key is held back and sent again after it. Whether it
+    // was.
+    bool SendKeyAfterWord(ITfContext* context, WPARAM wParam, LPARAM lParam);
     void OnCandidateSelected(std::size_t index);
     void SyncRuntimeState();
     void SetInputMode(InputMode mode);
@@ -168,7 +176,10 @@ private:
     void UnadviseThreadManagerSinks();
     void AdviseContextSinks(ITfContext* context);
     void UnadviseContextSinks();
-    void UpdateToggleKey(int key);
+    // The mode keys with Ctrl or Alt, preserved with TSF (they reach a text
+    // service no other way), each under one of kModeKeyGuids; none when off.
+    void UpdatePreservedKeys(bool on = true);
+    std::vector<keys::KeyChord> preservedChords_;
     // Alt+カタカナひらがな turns かな入力 on or off, as in Microsoft IME
     // (UserSettings::japaneseKanaInputKey).
     void UpdateKanaInputKey(bool on);
@@ -179,7 +190,7 @@ private:
     void SyncModeCompartments();
     void ApplySettings();
 
-    // Japanese profile (TextServiceJapanese.cpp).
+    // The mode keys (TextServiceModes.cpp).
     struct ModeKey {
         InputMode mode{InputMode::Direct};
         bool setsInputForm{false};
@@ -188,17 +199,19 @@ private:
         // switch key).
         bool ignored{false};
     };
-    // Keys that switch modes: Hankaku/Zenkaku, Henkan and Muhenkan outside
-    // a composition, Hiragana/Katakana, IME On/Off.
+    // The keymap for the keyboard in use, with the user's changes; whether
+    // it has an Alt pressed alone.
+    void RebuildKeymap();
+    bool altKeys_{false};
+    // A key that switches modes: its row's operation in the states that
+    // hold now (Hankaku/Zenkaku without one is taken and does nothing).
     bool TranslateModeKey(WPARAM wParam, ModeKey& key) const;
-    // Alt pressed alone (UserSettings::altSwitches): the left one to
-    // English, the right one to Japanese (Mix when it comes first).
-    ModeKey AltModeKey(bool right) const;
-    // The mode each Alt is set to go to (UserSettings::altLeftMode,
-    // altRightMode); nothing when it is set to none.
-    std::optional<InputMode> AltMode(bool right) const;
+    // What `chord` does to the mode now; nothing when it is not a mode key.
+    std::optional<ModeKey> ModeKeyFor(keys::KeyChord chord) const;
+    ModeKey ModeKeyOf(keys::Operation operation, std::wstring_view argument) const;
     // TSF does not pass Alt to text services: a keyboard hook on this
-    // thread (the application's own) sees it, while altSwitches is on.
+    // thread (the application's own) sees it, while an Alt pressed alone
+    // has a row in the keymap.
     void UpdateAltHook(bool on);
     // A key the hook saw (its virtual key and flags, as the keyboard hook gives
     // them): whether it is taken from the application (Alt let go after a
@@ -218,9 +231,9 @@ private:
     InputMode ToggledMode() const noexcept;
     // Whether Japanese is a mode here: the Japanese profile, with Japanese
     // input turned on in Settings.
-    bool JapaneseModeAvailable() const noexcept { return japaneseProfile_ && userSettings_.japaneseEnabled; }
+    bool JapaneseModeAvailable() const noexcept { return japaneseProfile_ && userSettings_.japanese.enabled; }
     // Whether Mixed is a mode here: Japanese, with mixed typing on in Settings.
-    bool MixedModeAvailable() const noexcept { return japaneseProfile_ && userSettings_.mixedTypingEnabled; }
+    bool MixedModeAvailable() const noexcept { return japaneseProfile_ && userSettings_.mix.enabled; }
     // Japanese is typed in some mode here (Japanese or Mix).
     bool JapaneseTypingAvailable() const noexcept { return JapaneseModeAvailable() || MixedModeAvailable(); }
     // `mode`, or the one that stands in for it when it is off (Japanese and
@@ -260,13 +273,20 @@ private:
     // Puts `typed` in place of `shown` right before the caret, when it is there.
     void ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCookie, const std::wstring& shown,
                             const std::wstring& typed);
+    // Puts `text` in place of `shown` right before the composition, when it
+    // is there; whether it was.
+    bool ReplaceBeforeComposition(TfEditCookie editCookie, const std::wstring& shown, const std::wstring& text);
     // Inserts `open` and `close` at the selection with the caret between.
     HRESULT InsertPairAtSelection(ITfContext* context, TfEditCookie editCookie, const std::wstring& open,
                                   const std::wstring& close);
+    // After a commit: the caret past the closing bracket of the pair just
+    // put in, when it is right before it (Japanese and Mix).
+    void StepOutOfPair(ITfContext* context, TfEditCookie editCookie);
+    // The closing bracket InsertPairAtSelection put in last, and its text.
+    ComPtr<ITfRange> pairClose_;
+    std::wstring pairCloseText_;
     // The text before the composition, or before the caret without one.
     std::wstring CommitContext(ITfContext* context, TfEditCookie editCookie) const;
-    // Mix: the period on Enter after an English sentence.
-    HRESULT PutEnglishPeriod(ITfContext* context, TfEditCookie editCookie);
     // Ctrl+Backspace right after a Japanese commit: the text back in the composition.
     HRESULT UndoJapaneseCommit(ITfContext* context, TfEditCookie editCookie);
     // Henkan with nothing typed: the selection (or the text just committed) converted again.
@@ -287,8 +307,11 @@ private:
     // The mode shared for the active profile.
     InputMode SharedMode() const noexcept;
     void UpdateActiveProfile();
-    // Puts japaneseUserWords_ into the composer's user dictionary.
+    // Puts japaneseUserWords_ (and the live words) into the composer's
+    // user dictionary.
     void RefreshJapaneseUserWords();
+    // The user's dictionaries with the live words, while they are on.
+    void ApplyLiveWords();
     void SetJapaneseProfile(bool japanese);
     bool ProcessPassesThrough() const noexcept;
     bool LetsKeyThrough(const KeyInput& input) const noexcept;
@@ -310,25 +333,6 @@ private:
     ITfContext* compositionContext_{nullptr};
     DWORD activateFlags_{0};
 
-    std::wstring rawText_;
-    // English: the word Space last left, as written and as typed (the same
-    // when kept as typed), to look at again once the next word is typed
-    // (UserSettings::recheckPreviousWord).
-    std::wstring keptWord_;
-    std::wstring keptTyped_;
-    // English: a word a period or colon put right, with the mark, as shown
-    // and as typed (haruka. for hanuka.): a letter or digit typed right
-    // after it makes it part of an address or a name (haruka.sato@), and it
-    // goes back as typed.
-    std::wstring markFixShown_;
-    std::wstring markFixTyped_;
-    // Puts the word before the composition (`word`, typed as `typed`) right
-    // when the word after it (`following`) shows it was a slip, or another
-    // fix than the one Space made.
-    void RecheckPreviousWord(ITfContext* context, TfEditCookie editCookie, const std::wstring& word,
-                             const std::wstring& typed, const std::wstring& following);
-    CapitalizationOrigin capitalizationOrigin_{CapitalizationOrigin::Unknown};
-    bool sentenceStart_{false};
     // What the composition shows now, and the end of what was typed here
     // since focus or the caret last moved: some applications show TSF only
     // the text since the last composition, so a sentence start is judged
@@ -337,8 +341,16 @@ private:
     std::wstring typedTail_;
     void NoteTyped(std::wstring_view text);
     void NotePassedKey(WPARAM key);
-    InputStateMachine state_;
+    // English typing: English Auto, and an English word typed with Shift
+    // in Japanese.
+    EnglishTyping english_;
+    // The English words as stored, and with the live words (what the
+    // engine reads).
+    UserDictionary storedDictionary_;
     UserDictionary userDictionary_;
+    // The words of the user's TSV files, and whether they are in use.
+    userdata::LiveWordFiles liveWords_;
+    bool liveWordsOn_{false};
     UserLearningStore userLearning_;
     UserLearningProvider userLearningProvider_;
     SocialLearningStore socialLearning_;
@@ -351,6 +363,8 @@ private:
     std::unique_ptr<userdata::IUserDataRepository> settingsRepository_;
     std::unique_ptr<userdata::RuntimeModeState> runtimeMode_;
     userdata::UserSettings userSettings_{};
+    // Which key does what (Article 3).
+    keys::Keymap keymap_{keys::DefaultKeymap()};
     bool settingsLoaded_{false};
     std::uint32_t runtimeModeGeneration_{0};
     std::uint32_t runtimeSettingsGeneration_{0};
@@ -373,29 +387,45 @@ private:
     ComPtr<ITfContext> sinkContext_;
     DWORD textEditSinkCookie_{TF_INVALID_COOKIE};
     DWORD textLayoutSinkCookie_{TF_INVALID_COOKIE};
-    int preservedToggleKey_{0};
     bool updatingCompartments_{false};
 
     // The mode in effect: Convert or Direct, or Japanese in the ja-JP
-    // profile. state_ holds Convert only while English Auto is on.
+    // profile. English typing's state machine holds Convert only while English
+    // Auto is on.
     InputMode mode_{InputMode::Convert};
     bool japaneseProfile_{false};
     // Windows closes a ja-JP profile right after it activates; until the
     // first key, compartment changes are answered with TEKITO's own mode
     // rather than followed.
     bool activationSettling_{false};
-    // An English word typed with Shift in Japanese is being typed; state_
-    // runs in Convert meanwhile.
+    // An English word typed with Shift in Japanese is being typed; English
+    // typing's state machine runs in Convert meanwhile.
     bool englishSegment_{false};
-    // The English composition is a symbol's spelling or a sum (SpecialEnd),
-    // not a word: typing on keeps it as it is, and nothing is learned.
-    bool symbolComposition_{false};
+    // Japanese mode's composer and Mix's, each with its own settings.
     japanese::JapaneseComposer japanese_;
+    mix::MixComposer mix_;
+    // The composer typing goes to: the one holding a composition (until it
+    // is committed, even when the mode changed meanwhile), else the mode's.
+    [[nodiscard]] japanese::JapaneseComposer& Composer() noexcept;
+    [[nodiscard]] const japanese::JapaneseComposer& Composer() const noexcept {
+        return const_cast<TextService*>(this)->Composer();
+    }
+    // For what follows the document or the user rather than the mode (the
+    // text before the caret, the user's words, the kana form).
+    template <typename F>
+    void ForEachComposer(F&& apply) {
+        apply(static_cast<japanese::JapaneseComposer&>(japanese_));
+        apply(static_cast<japanese::JapaneseComposer&>(mix_));
+    }
     UINT_PTR refineTimer_{0};
     UINT_PTR aiTimer_{0};
     // The key OnTestKeyDown finished the word for and let through (Enter in
     // English), so that it is not handled a second time.
     std::optional<std::pair<WPARAM, LPARAM>> keyFinishedInTest_;
+    // That key was held back and sent again after the word (see
+    // SendKeyAfterWord); the one sent again goes straight through.
+    bool keyFinishedInTestResent_{false};
+    std::optional<WPARAM> keyResent_;
     // The text the composer committed last (see CheckJapaneseContext).
     std::wstring lastJapaneseCommit_;
     japanese::JapaneseLearningStore japaneseLearning_;

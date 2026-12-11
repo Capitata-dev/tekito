@@ -83,7 +83,9 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
 
     ResetEngine();
     runtimeMode_.reset();
+    storedDictionary_ = {};
     userDictionary_ = {};
+    liveWordsOn_ = false;
     userLearning_ = {};
     socialLearning_ = {};
     japaneseLearning_.Clear();
@@ -91,7 +93,8 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
     userLearningProvider_.SetEnabled(true);
 
     if (settingsRepository_ && settingsRepository_->Open()) {
-        if (settingsRepository_->Load(userDictionary_)) {
+        if (settingsRepository_->Load(storedDictionary_)) {
+            userDictionary_ = storedDictionary_;
             if (!settingsRepository_->LoadLearning(userLearning_)) {
                 Trace(L"ActivateEx UserLearning load skipped");
             }
@@ -129,7 +132,7 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
     UpdateActiveProfile();
     activationSettling_ = japaneseProfile_;
     mode_ = SharedMode();
-    state_.SetInputMode(mode_ == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
+    english_.Machine().SetInputMode(mode_ == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
     runtimeModeGeneration_ = runtimeMode_->ModeGeneration();
     runtimeSettingsGeneration_ = runtimeMode_->SettingsGeneration();
     runtimeDictionaryGeneration_ = runtimeMode_->DictionaryGeneration();
@@ -160,9 +163,9 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
         return hr;
     }
 
-    UpdateToggleKey(userdata::PreservedSwitchKey(userSettings_.toggleKey, userSettings_.keyboardType));
-    UpdateKanaInputKey(userSettings_.japaneseKanaInputKey && JapaneseModeAvailable());
-    UpdateAltHook(userSettings_.altSwitches);
+    UpdatePreservedKeys();
+    UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
+    UpdateAltHook(altKeys_);
     AdviseThreadManagerSinks();
     SyncModeCompartments();
 
@@ -194,7 +197,7 @@ HRESULT TextService::Deactivate() {
     // taken off) before the text service goes, rather than left behind.
     if (composition_ && compositionContext_ && clientId_ != TF_CLIENTID_NULL) {
         KeyInput input{};
-        input.type = japanese_.IsComposing() ? KeyInput::Type::JapaneseCommit : KeyInput::Type::EndComposition;
+        input.type = Composer().IsComposing() ? KeyInput::Type::JapaneseCommit : KeyInput::Type::EndComposition;
         if (auto* session = new (std::nothrow) KeyEditSession(this, compositionContext_, input)) {
             HRESULT sessionResult = E_FAIL;
             (void)compositionContext_->RequestEditSession(clientId_, session, TF_ES_SYNC | TF_ES_READWRITE,
@@ -202,11 +205,13 @@ HRESULT TextService::Deactivate() {
             session->Release();
         }
     }
+    pairClose_.Reset();
+    pairCloseText_.clear();
     if (settingsLoaded_) SyncRuntimeState();
     if (settingsLoaded_) {
         userdata::UserSettings latestSettings = userSettings_;
         if (settingsRepository_) (void)settingsRepository_->LoadSettings(latestSettings);
-        latestSettings.lastInputMode = runtimeMode_ ? runtimeMode_->Mode() : state_.Mode();
+        latestSettings.lastInputMode = runtimeMode_ ? runtimeMode_->Mode() : english_.Machine().Mode();
         if (runtimeMode_) latestSettings.lastJapaneseProfileMode = runtimeMode_->JapaneseMode();
         latestSettings.japaneseProfileEnglishMode = userSettings_.japaneseProfileEnglishMode;
         userSettings_ = latestSettings;
@@ -232,13 +237,12 @@ HRESULT TextService::Deactivate() {
         candidateElement_->Release();
         candidateElement_ = nullptr;
     }
-    state_.Reset();
-    rawText_.clear();
-    japanese_.Clear();
+    english_.Reset();
+    ForEachComposer([](auto& composer) { composer.Clear(); });
     UnregisterLangBarItem();
     UnadviseContextSinks();
     UnadviseThreadManagerSinks();
-    UpdateToggleKey(0);
+    UpdatePreservedKeys(false);
     UpdateKanaInputKey(false);
     UpdateAltHook(false);
 
@@ -294,8 +298,8 @@ void TextService::SyncRuntimeState() {
             // The engine reads userDictionary_ by reference; refresh it in
             // place rather than rebuilding (a rebuild reloads every Data
             // Pack and stalls typing for seconds).
-            userDictionary_ = std::move(loadedDictionary);
-            if (candidateEngine_) candidateEngine_->RefreshUserDictionary();
+            storedDictionary_ = std::move(loadedDictionary);
+            ApplyLiveWords();
         }
         std::vector<japanese::UserWord> loadedWords;
         if (settingsRepository_->LoadJapaneseUserWords(loadedWords)) {
@@ -306,6 +310,9 @@ void TextService::SyncRuntimeState() {
         if (japaneseProfile_) japanese::ReloadUserRomaji();
         runtimeDictionaryGeneration_ = dictionaryGeneration;
     }
+
+    // The user's TSV files: a script of theirs may have just rewritten one.
+    if (liveWordsOn_ && liveWords_.Refresh(std::chrono::steady_clock::now())) ApplyLiveWords();
 
     const auto learningGeneration = runtimeMode_->LearningGeneration();
     if (learningGeneration != runtimeLearningGeneration_ && settingsLoaded_ &&
@@ -347,132 +354,57 @@ bool TextService::EnsureEngine() {
         Trace(L"Engine creation failed");
         return false;
     }
+    // Mix's English, spelt as Mix's own setting says.
     englishSpelling_ = std::make_unique<EnglishSpelling>(*candidateEngine_);
-    englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.englishSpelling, 0, 2)));
-    japanese_.SetEnglishSpelling(englishSpelling_.get());
+    englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.mix.englishSpelling, 0, 2)));
+    mix_.SetEnglishSpelling(englishSpelling_.get());
+    english_.SetEngine(candidateEngine_.get());
     return true;
 }
 
 void TextService::ResetEngine() {
-    japanese_.SetEnglishSpelling(nullptr);
+    mix_.SetEnglishSpelling(nullptr);
+    english_.SetEngine(nullptr);
     englishSpelling_.reset();
     candidateEngine_.reset();
 }
 
 void TextService::ApplySettings() {
-    UpdateAltHook(userSettings_.altSwitches);
+    RebuildKeymap();
+    if (userSettings_.liveWords != liveWordsOn_) {
+        liveWordsOn_ = userSettings_.liveWords;
+        if (liveWordsOn_) (void)liveWords_.Refresh(std::chrono::steady_clock::now(), {});
+        ApplyLiveWords();
+    }
+    UpdateAltHook(altKeys_);
     userLearningProvider_.SetEnabled(userSettings_.learningEnabled);
-    socialLearningProvider_.SetProfile(userSettings_.socialExpressionRange,
+    socialLearningProvider_.SetProfile(userSettings_.english.socialExpressionRange,
                                        userSettings_.socialPersonalization);
     const bool wasPassingThrough = ProcessPassesThrough();
     processExcludedByUser_ = std::any_of(
         userSettings_.excludedApps.begin(), userSettings_.excludedApps.end(),
         [&](const std::wstring& name) { return _wcsicmp(name.c_str(), processName_.c_str()) == 0; });
-    if (!wasPassingThrough && ProcessPassesThrough() && state_.IsActive()) {
+    if (!wasPassingThrough && ProcessPassesThrough() && english_.Machine().IsActive()) {
         FinishCompositionLater();
     }
     if (threadManager_) {
-        UpdateToggleKey(userdata::PreservedSwitchKey(userSettings_.toggleKey, userSettings_.keyboardType));
-        UpdateKanaInputKey(userSettings_.japaneseKanaInputKey && JapaneseModeAvailable());
+        UpdatePreservedKeys();
+        UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
     }
-    userdata::ApplyJapaneseSettings(japanese_, userSettings_, &japaneseLearning_, mode_ == InputMode::Mixed);
+    userdata::ApplyJapaneseSettings(japanese_, userSettings_, &japaneseLearning_);
+    userdata::ApplyMixSettings(mix_, userSettings_, &japaneseLearning_);
     if (englishSpelling_) {
-        englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.englishSpelling, 0, 2)));
+        englishSpelling_->SetVariety(static_cast<EnglishVariety>(std::clamp(userSettings_.mix.englishSpelling, 0, 2)));
     }
-    const auto rows = static_cast<std::size_t>(userSettings_.candidateRows);
-    state_.SetPageSizes(rows ? rows : 5, rows ? rows : 10);
-    state_.SetDoubleSpacePeriod(userSettings_.doubleSpacePeriod);
+    userdata::ApplyEnglishSettings(english_, userSettings_);
     japanesePage_ = userdata::JapanesePageSize(userSettings_);
 }
 
-void TextService::SetInputMode(InputMode mode) {
-    // Only the Japanese profile has Japanese and Mix, each when it is on.
-    mode = AvailableMode(mode);
-    englishSegment_ = false;
-    const bool finishWord = (mode != InputMode::Convert && state_.IsActive()) ||
-                            (mode != mode_ && japanese_.IsComposing());
-    mode_ = mode;
-    japanese::AttachMixedTyping(japanese_, mode == InputMode::Mixed);
-    userdata::ApplyModeSettings(japanese_, userSettings_, mode == InputMode::Mixed);
-    state_.SetInputMode(mode == InputMode::Convert ? InputMode::Convert : InputMode::Direct);
-    if (japaneseProfile_) {
-        userSettings_.lastJapaneseProfileMode = mode;
-        if (!TypesJapanese(mode)) userSettings_.japaneseProfileEnglishMode = mode;
-    } else {
-        userSettings_.lastInputMode = mode;
-    }
-    if (finishWord) FinishCompositionLater();
-    SyncModeCompartments();
-    if (modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
-}
-
-void TextService::ChangeInputMode(InputMode mode) {
-    activationSettling_ = false;
-    if (runtimeMode_) {
-        if (japaneseProfile_) {
-            runtimeMode_->SetJapaneseMode(mode);
-        } else {
-            runtimeMode_->SetMode(mode == InputMode::Direct ? InputMode::Direct : InputMode::Convert);
-        }
-        runtimeModeGeneration_ = runtimeMode_->ModeGeneration();
-    }
-    SetInputMode(mode);
-}
-
-void TextService::UpdateToggleKey(int key) {
-    if (ProcessPassesThrough()) key = 0;
-    if (key == preservedToggleKey_ || !threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
-    ComPtr<ITfKeystrokeMgr> keystrokeManager;
-    if (FAILED(threadManager_->QueryInterface(IID_PPV_ARGS(keystrokeManager.Put())))) return;
-
-    TF_PRESERVEDKEY preserved{};
-    if (ToggleKeyFor(preservedToggleKey_, preserved)) {
-        keystrokeManager->UnpreserveKey(GUID_TekitoToggleKey, &preserved);
-    }
-    preservedToggleKey_ = 0;
-    if (ToggleKeyFor(key, preserved)) {
-        constexpr wchar_t kDescription[] = L"Turn TEKITO on or off";
-        const HRESULT hr = keystrokeManager->PreserveKey(
-            clientId_, GUID_TekitoToggleKey, &preserved, kDescription,
-            static_cast<ULONG>(std::size(kDescription) - 1));
-        if (SUCCEEDED(hr)) {
-            preservedToggleKey_ = key;
-        } else {
-            TraceHr(L"PreserveKey failed", hr);
-        }
-    }
-}
-
-void TextService::UpdateKanaInputKey(bool on) {
-    if (ProcessPassesThrough() || !japaneseProfile_) on = false;
-    if (on == kanaInputKeyPreserved_ || !threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
-    ComPtr<ITfKeystrokeMgr> keystrokeManager;
-    if (FAILED(threadManager_->QueryInterface(IID_PPV_ARGS(keystrokeManager.Put())))) return;
-    for (const auto& key : kKanaInputKeys) {
-        if (on) {
-            constexpr wchar_t kDescription[] = L"Kana input on or off";
-            (void)keystrokeManager->PreserveKey(clientId_, GUID_TekitoKanaInputKey, &key, kDescription,
-                                                static_cast<ULONG>(std::size(kDescription) - 1));
-        } else {
-            (void)keystrokeManager->UnpreserveKey(GUID_TekitoKanaInputKey, &key);
-        }
-    }
-    kanaInputKeyPreserved_ = on;
-}
-
-void TextService::ToggleKanaInput(ITfContext* context) {
-    // What is being typed is committed as it stands first, as a mode key does.
-    if (context && japanese_.IsComposing()) {
-        KeyInput commit{};
-        commit.type = KeyInput::Type::JapaneseCommit;
-        [[maybe_unused]] const auto ignored = RequestKeyEditSession(context, commit);
-    }
-    userSettings_.japaneseKanaInput = !userSettings_.japaneseKanaInput;
-    // Kept, and every app told: they read the settings again.
-    if (settingsRepository_ && settingsRepository_->SaveSettings(userSettings_) && runtimeMode_) {
-        runtimeMode_->NotifySettingsChanged();
-        runtimeSettingsGeneration_ = runtimeMode_->SettingsGeneration();
-    }
+japanese::JapaneseComposer& TextService::Composer() noexcept {
+    if (japanese_.IsComposing()) return japanese_;
+    if (mix_.IsComposing()) return mix_;
+    if (mode_ == InputMode::Mixed) return mix_;
+    return japanese_;
 }
 
 void TextService::AdviseThreadManagerSinks() {
@@ -640,17 +572,16 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
         compositionContext_ = nullptr;
         compositionText_.clear();
         candidateWindow_.Hide();
-        state_.Reset();
-        rawText_.clear();
-        symbolComposition_ = false;
-        japanese_.Clear();
+        english_.Reset();
+        ForEachComposer([](auto& composer) { composer.Clear(); });
     }
     return S_OK;
 }
 
 HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
-    japanese_.ForgetCommit();
+    ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
     altTap_.reset();
+    keyResent_.reset();
     // Another field: whether it is private is seen as it is typed in.
     if (std::exchange(privateWindowShown_, false) && modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
     badgeOnNextKey_ = focus != nullptr;
@@ -741,10 +672,8 @@ HRESULT TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* compo
         compositionContext_ = nullptr;
     }
     candidateWindow_.Hide();
-    state_.Reset();
-    rawText_.clear();
-    symbolComposition_ = false;
-    japanese_.Clear();
+    english_.Reset();
+    ForEachComposer([](auto& composer) { composer.Clear(); });
     return S_OK;
 }
 

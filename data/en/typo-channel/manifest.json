@@ -1,0 +1,17 @@
+{
+  "pack_id": "typo-channel",
+  "display_name": "Typing Slip Rates",
+  "schema_version": 1,
+  "version": "github-typo-corpus-1.0.0",
+  "language": "en-US",
+  "type": "typo-channel",
+  "file": "channel.tsv",
+  "entry_count": 1168,
+  "sha256": {
+    "file": "8801E5AF7F5C8EFEACB914CB08172E6AA4BBD263666036D3E1B7B0FF32D65A62"
+  },
+  "license": "TEKITO-OWNED (rates); corpus Apache-2.0, MIT, BSD, CC0, Unlicense, CC-BY-4.0, BSL-1.0",
+  "source": "https://github.com/mhagiwara/github-typo-corpus",
+  "notice_file": "NOTICE",
+  "source_version": "1.0.0"
+}

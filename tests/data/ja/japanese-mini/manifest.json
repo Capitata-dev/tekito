@@ -9,14 +9,23 @@
   "file": "dictionary.bin",
   "index_file": "connection.bin",
   "pos_file": "pos.tsv",
-  "entry_count": 3199,
+  "entry_count": 3663,
   "sha256": {
-    "file": "7E6E16EE488E41774F9B4DE8D86767F78326C6DC340B82255547FB98D52BC7EA",
-    "index": "450CBDCC8054A6734FF219F6C5610C082272CC7DD0FCF7FB577416EAA4FAD08E",
-    "pos": "63D42D77827F1B13900C959699D9DEAB924340C14A9FDDC01149C3FC568AACE3"
+    "file": "F64F59A8F18EAE6EAD38D9C82DD30D5BB06AC0B5C345FBE600DCAE4B3F4BB03A",
+    "index": "B4F43CE865FDEA8FE6C648391A3B5D091FA4742EBF66EA591CB33BD51C24A27B",
+    "pos": "7F3EBD0EC16BD6B4A852EC5CC4C56FA0ABC070AC390420AF8C710B0DE4D60485",
+    "dependent-ids": "E8F78425435AB962DD1D67ABAAC51A10E835D0CCB5132DEE4F62AA3A63593C08",
+    "counter-ids": "C46AA68C991DF10DD6F45EBB4239B2EB1B4379A8D9B5042E8FCAF50D26C4C21D",
+    "number-ids": "4C4CBFA62DA11E39951C37283A555B731219E8775EF4896B932EFAD91F581F7A"
   },
   "license": "IPAdic + BSD-3-Clause (Mozc), TEKITO-OWNED",
   "source": "https://github.com/google/mozc/tree/b9c3fcbd6d76b19649ef572324fa9da2559bc18e/src/data",
   "supplemental_source": "scripts/ja/japanese-slang-seeds.tsv",
-  "notice_file": "NOTICE"
+  "notice_file": "NOTICE",
+  "files": [
+    "dictionary.bin",
+    "dependent-ids.txt",
+    "counter-ids.txt",
+    "number-ids.txt"
+  ]
 }

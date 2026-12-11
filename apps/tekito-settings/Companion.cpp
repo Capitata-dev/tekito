@@ -4,10 +4,12 @@
 #include "apps/tekito-settings/CompanionLookup.h"
 
 #include "apps/tekito-settings/CompanionShapes.h"
+#include "Settings/KeySettings.h"
+#include "Settings/UserSettings.h"
+#include "UserData/KeyboardLayout.h"
 #include "UserData/RuntimeModeState.h"
 #include "UserData/UiLanguage.h"
 #include "UserData/UserDataRepository.h"
-#include "UserData/UserSettings.h"
 
 #include <d2d1_1.h>
 #include <ole2.h>
@@ -466,10 +468,13 @@ private:
             return 0;
         case WM_LBUTTONUP:
             if (pressed_) {
-                pressed_ = false;
+                // Read before letting the mouse go: ReleaseCapture sends
+                // WM_CAPTURECHANGED at once, which clears it, so a move
+                // ended as a click and switched the mode.
+                const bool dragged = dragging_;
+                pressed_ = dragging_ = false;
                 ReleaseCapture();
-                if (dragging_) {
-                    dragging_ = false;
+                if (dragged) {
                     if (!KeepOnScreen(place_)) MoveTo(DefaultPlace());
                     SavePlace();
                 } else {
@@ -866,7 +871,11 @@ private:
             bubble_.Hide();
             return;
         }
-        if (first || (shown_ == Shown::Japanese && settings_.japaneseIgnoreCapsLock)) return;
+        // Nothing to say where the mode types letters as if it were off.
+        if (first || (shown_ == Shown::Japanese && settings_.japanese.ignoreCapsLock) ||
+            (shown_ == Shown::Mixed && settings_.mix.ignoreCapsLock)) {
+            return;
+        }
         const bool japanese = tekito::userdata::UseJapaneseUi(settings_.uiLanguage);
         Say(japanese ? L"Caps Lock がオンです" : L"Caps Lock is on",
             japanese ? L"英字が大文字で入力されます" : L"Letters are typed in capitals");
@@ -925,7 +934,9 @@ private:
         const bool japanese = profile_ == Profile::Japanese;
         const auto current = japanese ? tekito::userdata::AvailableMode(settings_, true, runtime_->JapaneseMode())
                                       : runtime_->Mode();
-        SetModeTo(tekito::userdata::NextSwitchMode(settings_, japanese, current));
+        const auto layout = tekito::userdata::UsesJapaneseKeyboard(settings_.keyboardType) ? tekito::keys::Layout::Japanese
+                                                                                         : tekito::keys::Layout::Us;
+        SetModeTo(tekito::userdata::NextKeymapMode(settings_, tekito::userdata::KeymapFor(settings_, layout), japanese, current));
     }
 
     // `next` as the mode of the keyboard it shows, kept as Settings keeps it

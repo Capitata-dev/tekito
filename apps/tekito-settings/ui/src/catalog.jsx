@@ -1,101 +1,215 @@
-// Every setting once: its page, group, the modes it applies to, the keys it
-// stores, and its row. The pages, Home's search (with the tags in tags.js)
-// and All settings are drawn from this list.
+// Every setting once: its page, group, the keys it stores, and its row. The
+// pages, Home's search (with the tags in tags.js) and All settings are drawn
+// from this list. Japanese, Mix and Auto each have their own page with their
+// own settings (UserSettings::japanese, mix, english): what Japanese mode and
+// Mix both have is drawn for each from one definition (typingRows), with
+// each mode's own keys.
 import React from "react";
 import { Button, Card, Check, Details, Heading, Keycaps, LinkRow, Row, Segmented, Select, Slider, Toggle } from "./ui.jsx";
 import {
-  AiModelRow, candidateRowsRange, ExcludedApps, kanjiStop, kanjiStops, LinkedStyle, LinkedToggle, mixPairs, ModeBadges, NumbersRow,
-  PostalCodes, RowsRow, SpecialRow,
-  EncryptionRow, SwitchOrder, switchKeyCaps, wasFound, WidthsRow,
+  AiModelRow, ExcludedApps, kanjiStop, kanjiStops, NumbersRow, PostalCodes, RowsRow, SpecialRow,
+  EncryptionRow, LiveWordsRow, SwitchOrder, switchKeyCaps, wasFound, WidthsRow,
 } from "./rows.jsx";
 
 // The pages in the list's order; All settings and About sit at its foot.
-export const navPages = ["home", "general", "conversion", "slips", "notation", "candidates", "keys", "dictionary"];
+export const navPages = ["home", "general", "japanese", "mixed", "auto", "candidates", "keys", "dictionary"];
 export const footPages = ["all", "about"];
+// The pages of a mode, shown while the mode is on.
+export const modePages = ["japanese", "mixed", "auto"];
+// The other pages' icons (a mode's page has the mode's own).
 export const navIcons = {
-  home: "home", general: "settings", conversion: "translate", slips: "spellcheck", notation: "edit_note",
-  candidates: "list_alt", keys: "keyboard", dictionary: "menu_book", all: "checklist", about: "info",
+  home: "home", general: "settings", candidates: "list_alt", keys: "keyboard", dictionary: "menu_book", all: "checklist", about: "info",
 };
 // The pages drawn from the catalog, and their groups in order.
 export const pageGroups = {
-  general: ["switching", "display", "apps", "general"],
-  conversion: ["convert", "ai", "predict"],
-  slips: ["common", "japanese", "english"],
-  notation: ["japanese", "english"],
+  general: ["switching", "display", "ai", "apps", "general"],
+  japanese: ["convert", "predict", "slips", "notation", "list", "keys"],
+  mixed: ["convert", "predict", "slips", "english", "notation", "list", "display", "keys"],
+  auto: ["slips", "predict", "notation", "keys"],
   candidates: ["look", "list", "extra"],
   keys: ["keyboard", "typing"],
 };
 
 export function catalog(ctx) {
-  const { t, settings: s, setSetting: set, on } = ctx;
+  const { t, settings: s, setSetting: set } = ctx;
   const g = t.general;
   const j = t.japanese;
   const m = t.mixed;
   const a = t.auto;
-  const badges = (modes) => (ctx.multi ? <ModeBadges ids={modes.filter((mode) => on[mode])} /> : null);
-  const head = (title, modes) => (modes ? <>{title}{badges(modes)}</> : title);
-  // A switch: [id, page, group, icon, text, key, options].
+  // A mode's page holds that mode's own settings: each one's row knows it.
+  const modeOf = (page) => (modePages.includes(page) ? page : undefined);
+  // A switch: [id, page, group, icon, text, key, options]. `tag`: the id
+  // its tags are kept under (tags.js), when it is not `id`.
   const toggle = (id, page, group, icon, text, key, opts = {}) => ({
-    id, page, group, keys: [key, ...(opts.keys || [])], title: text.title, about: text.description, modes: opts.modes, detail: opts.detail, show: opts.show,
+    id, page, group, mode: modeOf(page), tag: opts.tag, keys: [key, ...(opts.keys || [])], title: text.title, about: text.description,
+    detail: opts.detail, show: opts.show,
     render: () => (
-      <Row icon={icon} title={head(text.title, opts.modes)} description={text.description} sub={opts.sub?.()}>
+      <Row icon={icon} title={text.title} description={text.description} sub={opts.sub?.()}>
         <Toggle label={text.title} checked={s[key]} disabled={opts.disabled} onChange={(value) => set(key, value)} />
       </Row>
     ),
   });
-  const linked = (id, page, group, icon, text, keys, opts = {}) => ({
-    id, page, group, keys: [...Object.values(keys), ...(opts.keys || [])], title: text.title, about: text.description, modes: Object.keys(keys), detail: opts.detail,
-    linkedKeys: Object.entries(keys).filter(([mode]) => on[mode]).map(([, key]) => key),
-    render: () => (
-      <LinkedToggle id={id} icon={icon} title={text.title} description={text.description} keys={keys} settings={s} setSetting={set}
-        on={on} multi={ctx.multi} sub={opts.sub?.()} />
-    ),
-  });
   const choice = (id, page, group, icon, text, key, options, opts = {}) => ({
-    id, page, group, keys: [key], title: text.title, about: text.description, modes: opts.modes, detail: opts.detail, show: opts.show,
+    id, page, group, mode: modeOf(page), tag: opts.tag, keys: [key, ...(opts.keys || [])], title: text.title, about: text.description,
+    detail: opts.detail, show: opts.show,
     render: () => (
-      <Row icon={icon} title={head(text.title, opts.modes)} description={text.description}>
+      <Row icon={icon} title={text.title} description={text.description} sub={opts.sub?.()}>
         <Segmented label={text.title} value={opts.value ?? s[key]} options={options} onChange={(value) => set(key, value)} />
       </Row>
     ),
   });
-  const ja = ["japanese", "mixed"];
-  const en = ["mixed", "auto"];
+  // Any other row: its fields, with the page's mode.
+  const row = (entry) => ({ ...entry, mode: modeOf(entry.page) });
 
   const startModes = [[0, g.startMode.last]].concat(
     (ctx.japaneseInstalled ? [[1, "japanese"], [2, "mixed"]] : []).concat([[3, "auto"], [4, "direct"]])
-      .filter(([, mode]) => on[mode]).map(([value, mode]) => [value, t.modeNames[mode]]));
+      .filter(([, mode]) => ctx.on[mode]).map(([value, mode]) => [value, t.modeNames[mode]]));
   const toggleKeys = [1, 2, 3].map((value) => {
     const caps = switchKeyCaps(value, ctx.japaneseKeyboard, t);
     return [value, <Keycaps keys={caps} />, caps.join(" + ")];
   }).concat([[0, g.switchKey.none]]);
   const gpus = ctx.aiModels.gpus || [];
-  const setKanji = (put) => async (value) => {
-    if (value <= 6) {
-      await put("japaneseKanjiRange", 3);
-      await put("japaneseKanjiGrade", value);
-    } else {
-      await put("japaneseKanjiRange", value === 7 ? 2 : 0);
-    }
-  };
-  const setNumbers = (put) => async (value) => {
-    await put("japaneseNumberStyle", value);
-    // Digits typed as the style writes them: kanji and official documents'
-    // 1億2,345万 start from half-width digits, not a width chosen before.
-    await put("japaneseDigitWidth", value <= 3 ? value - 1 : 0);
-  };
-  // Japanese mode's ways of writing, with Mix's beside them.
-  const styled = (entry) => ({
-    ...entry,
-    keys: [...entry.keys, ...entry.keys.map((key) => mixPairs[key]).filter(Boolean)],
-    render: () => <LinkedStyle id={entry.id} keys={entry.keys} settings={s} setSetting={set} on={on} render={entry.draw} />,
-  });
-  const styledToggle = (id, page, group, icon, text, key, opts = {}) =>
-    linked(id, page, group, icon, text, { japanese: key, mixed: mixPairs[key] }, opts);
-  const spaceless = !s.spacelessEnglish ? 0 : s.spacelessEnglishAlways ? 2 : 1;
-  const setSpaceless = async (value) => {
-    await set("spacelessEnglish", value > 0);
-    if (value > 0) await set("spacelessEnglishAlways", value === 2);
+  const delays = (values) => values.map((value, index) => [value, [j.delays.none, j.delays.short, j.delays.medium, j.delays.long][index]]);
+  const spellings = a.spelling.options.map((name, value) => [value, name]);
+
+  // What Japanese mode and Mix each have, as rows of the mode's page, set
+  // with the mode's own keys (japaneseX for Japanese mode, mixX for Mix).
+  const typingRows = (page) => {
+    const prefix = page === "mixed" ? "mix" : "japanese";
+    const key = (name) => `${prefix}${name}`;
+    const id = (name) => `${page}.${name}`;
+    // Mix's own wording where it has some.
+    const words = (name) => (page === "mixed" ? { ...j[name], ...m[name] } : j[name]);
+    const both = (name, group, icon, words, keyName, opts = {}) => toggle(id(name), page, group, icon, words, key(keyName), { ...opts, tag: name });
+    const setKanji = async (value) => {
+      if (value <= 6) {
+        await set(key("KanjiRange"), 3);
+        await set(key("KanjiGrade"), value);
+      } else {
+        await set(key("KanjiRange"), value === 7 ? 2 : 0);
+      }
+    };
+    const setNumbers = async (value) => {
+      await set(key("NumberStyle"), value);
+      // Digits typed as the style writes them: kanji and official documents'
+      // 1億2,345万 start from half-width digits, not a width chosen before.
+      await set(key("DigitWidth"), value <= 3 ? value - 1 : 0);
+    };
+    const kanjiDelays = delays([0, 300, 700, 1500]);
+    const stop = kanjiStop(s, prefix);
+    return [
+      // 変換
+      both("live", "convert", "bolt", words("live"), "LiveConversion", {
+        keys: [key("LiveRefine")],
+        sub: () => s[key("LiveConversion")] && (
+          <Check label={j.live.refine} checked={s[key("LiveRefine")]} onChange={(value) => set(key("LiveRefine"), value)} />
+        ),
+      }),
+      both("sentenceCheck", "convert", "notes", j.sentenceCheck, "SentenceCheck", { detail: true }),
+      both("convertFromEnd", "convert", "last_page", j.convertFromEnd, "ConvertFromEnd", { detail: true }),
+      choice(id("letterDelay"), page, "convert", "timer", j.letterDelay, key("LetterDelay"), delays([0, 200, 500, 1000]),
+        { detail: true, tag: "letterDelay" }),
+      choice(id("kanjiDelay"), page, "convert", "hourglass_top", j.kanjiDelay, key("KanjiDelay"), kanjiDelays, {
+        detail: true, tag: "kanjiDelay", keys: [key("KanjiMarker")],
+        sub: () => (s[key("KanjiDelay")] > 0 || s[key("LetterDelay")] > 0) && (
+          <Check label={j.kanjiDelay.marker} checked={s[key("KanjiMarker")]} onChange={(value) => set(key("KanjiMarker"), value)} />
+        ),
+      }),
+      ...(page === "mixed" ? [
+        choice(id("singleVowel"), page, "convert", "text_format", m.singleVowel, "mixSingleVowelKana",
+          [[true, m.singleVowel.kana], [false, m.singleVowel.letter]], { detail: true, tag: "singleVowel" }),
+        choice(id("either"), page, "convert", "translate", m.either, "mixEnglishFirst",
+          [[false, m.either.japanese], [true, m.either.english]], { detail: true, tag: "either" }),
+        toggle(id("rejudge"), page, "convert", "swap_horiz", m.rejudge, "mixRejudgeSettled", { detail: true, tag: "rejudge" }),
+        toggle(id("sentence"), page, "convert", "notes", m.sentence, "mixSentenceCandidate", { detail: true, tag: "sentenceCandidate" }),
+      ] : []),
+
+      // 予測
+      both("prediction", "predict", "lightbulb", words("prediction"), "PredictionEnabled"),
+
+      // 入力ミス
+      both("slipAutoApply", "slips", "spellcheck", j.slipAutoApply, "SlipAutoApply"),
+      both("soundReadings", "slips", "record_voice_over", j.soundReadings, "SoundReadings", { detail: true }),
+      both("spaceless", page === "mixed" ? "english" : "slips", "space_bar", m.spaceless, "SpacelessEnglish",
+        { detail: page !== "mixed" }),
+      ...(page === "mixed" ? [
+        toggle(id("englishCorrection"), page, "english", "spellcheck", m.correction, "mixCorrection", { tag: "englishCorrection" }),
+        choice(id("spelling"), page, "english", "flag", a.spelling, "mixEnglishSpelling", spellings, { tag: "spelling" }),
+        toggle(id("doubled"), page, "english", "repeat", a.doubled, "mixDoubledWordCheck", { detail: true, tag: "doubled" }),
+      ] : []),
+
+      // 表記
+      row({
+        id: id("punctuation"), page, group: "notation", tag: "punctuation", title: j.punctuation.title, keys: [key("Punctuation")],
+        render: () => (
+          <Row icon="edit_note" title={j.punctuation.title}>
+            <Segmented label={j.punctuation.title} value={s[key("Punctuation")]} options={[[0, "、。"], [1, "，．"], [2, "，。"], [3, "、．"]]}
+              onChange={(value) => set(key("Punctuation"), value)} />
+          </Row>
+        ),
+      }),
+      row({
+        id: id("numbers"), page, group: "notation", tag: "numbers", title: j.numbers.title,
+        keys: [key("NumberStyle"), key("DigitWidth"), key("RoughNumbersKanji"), "numberConversion"],
+        render: () => (
+          <NumbersRow settings={s} setSetting={set} prefix={prefix} onChange={setNumbers}
+            options={j.numbers.options.map(([name, example], index) => [index + 1, name, example])} />
+        ),
+      }),
+      row({
+        id: id("widths"), page, group: "notation", tag: "widths", title: t.widths.title,
+        keys: [key("LetterWidth"), key("SymbolWidth"), key("SpaceWidth")],
+        render: () => <WidthsRow settings={s} setSetting={set} prefix={prefix} />,
+      }),
+      row({
+        id: id("kanji"), page, group: "notation", tag: "kanji", title: j.kanji.title,
+        keys: [key("KanjiRange"), key("KanjiGrade"), key("KanjiNames")],
+        render: () => (
+          <Row icon={<span className="row-glyph" aria-hidden="true">漢</span>} title={j.kanji.title} description={j.kanji.description}
+            sub={stop < 8 && (
+              <Check label={j.kanji.names} example={j.kanji.namesExample} checked={s[key("KanjiNames")]}
+                onChange={(value) => set(key("KanjiNames"), value)} />
+            )}>
+            <span style={{ display: "grid", gap: 4 }}>
+              <Slider label={j.kanji.title} value={stop} stops={kanjiStops.map((value, index) => [value, j.kanji.stops[index]])}
+                onChange={setKanji} />
+              <small className="muted">{j.kanji.examples[stop - 1]}</small>
+            </span>
+          </Row>
+        ),
+      }),
+      both("spacing", "notation", "format_letter_spacing", j.spacing, "EnglishSpacing", { detail: true }),
+      both("kanjiVariants", "notation", "ink_highlighter", j.kanjiVariants, "KanjiVariants", { detail: true }),
+
+      // 候補
+      both("firstPageSymbol", "list", "mood", words("firstPageSymbol"), "FirstPageSymbol", { detail: true }),
+      both("typedForms", "list", "text_fields", j.typedForms, "TypedForms", { detail: true }),
+      both("chunks", "list", "segment", j.chunks, "ChunkCandidates", { detail: true }),
+      both("showTypedKeys", "list", "keyboard", j.showTypedKeys, "ShowTypedKeys", { detail: true }),
+
+      // Mix's own look while typing.
+      ...(page === "mixed" ? [
+        toggle(id("mixMarker"), page, "display", "ink_highlighter", m.marker, "mixSettledMarker", { detail: true, tag: "mixMarker" }),
+        toggle(id("mixEnglishUnderline"), page, "display", "format_underlined", m.englishUnderline, "mixEnglishUnderline",
+          { detail: true, tag: "mixEnglishUnderline" }),
+      ] : []),
+
+      // キー
+      ...(page === "japanese" ? [
+        toggle(id("kanaInput"), page, "keys", "keyboard", j.kanaInput, "japaneseKanaInput", {
+          tag: "kanaInput", keys: ["japaneseKanaInputKey"],
+          sub: () => <Check label={j.kanaInput.key} checked={s.japaneseKanaInputKey} onChange={(value) => set("japaneseKanaInputKey", value)} />,
+        }),
+      ] : []),
+      both("brackets", "keys", "data_object", g.brackets, "BracketPairs"),
+      both("capsLock", "keys", "keyboard_capslock", j.capsLock, "IgnoreCapsLock", { detail: true }),
+      both("numpad", "keys", "dialpad", j.numpad, "NumpadDirect", { detail: true }),
+      ...(page === "japanese" ? [
+        toggle(id("casedWords"), page, "keys", "match_case", j.casedWords, "japaneseCasedWords", { detail: true, tag: "casedWords" }),
+      ] : []),
+      both("escStepsBack", "keys", "undo", j.escStepsBack, "EscStepsBack", { detail: true }),
+      both("shiftEnter", "keys", "keyboard_return", j.shiftEnter, "ShiftEnterToFocus", { detail: true }),
+    ];
   };
 
   // Japanese and Mix need the Japanese data: downloaded once the user agrees.
@@ -130,18 +244,18 @@ export function catalog(ctx) {
       detail: ctx.japaneseKeyboard, keys: ["altLeftMode", "altRightMode"],
       sub: () => s.altSwitches && (() => {
         // The modes there are, then none.
-        const a = g.altSwitches;
+        const alt = g.altSwitches;
         const modes = [
-          ...(ctx.japaneseInstalled && on.japanese ? [[0, a.japanese]] : []),
-          ...(ctx.japaneseInstalled && on.mixed ? [[1, a.mixed]] : []),
-          [2, a.auto], [3, a.direct], [4, a.none],
+          ...(ctx.japaneseInstalled && ctx.on.japanese ? [[0, alt.japanese]] : []),
+          ...(ctx.japaneseInstalled && ctx.on.mixed ? [[1, alt.mixed]] : []),
+          [2, alt.auto], [3, alt.direct], [4, alt.none],
         ];
         return (
           <div className="alt-modes">
-            <label>{a.left}</label>
-            <Segmented label={a.left} value={s.altLeftMode} options={modes} onChange={(value) => set("altLeftMode", value)} />
-            <label>{a.right}</label>
-            <Segmented label={a.right} value={s.altRightMode} options={modes} onChange={(value) => set("altRightMode", value)} />
+            <label>{alt.left}</label>
+            <Segmented label={alt.left} value={s.altLeftMode} options={modes} onChange={(value) => set("altLeftMode", value)} />
+            <label>{alt.right}</label>
+            <Segmented label={alt.right} value={s.altRightMode} options={modes} onChange={(value) => set("altRightMode", value)} />
           </div>
         );
       })(),
@@ -178,6 +292,23 @@ export function catalog(ctx) {
       ),
     },
     toggle("modePerApp", "general", "switching", "apps", g.modePerApp, "modePerApp", { detail: true }),
+    {
+      // A look preset puts several look settings at once; the one they match
+      // is shown, Custom when none.
+      id: "lookPreset", page: "general", group: "display", keys: [], title: g.lookPreset.title, about: g.lookPreset.description,
+      render: () => {
+        const presets = ctx.lookPresets || [];
+        const current = presets.findIndex((preset) => Object.entries(preset).every(([key, value]) => s[key] === value));
+        const options = g.lookPreset.names.slice(0, presets.length).map((name, i) => [i, name]);
+        if (current < 0) options.push([-1, g.lookPreset.custom]);
+        return (
+          <Row icon="palette" title={g.lookPreset.title} description={g.lookPreset.description}>
+            <Select label={g.lookPreset.title} value={current} options={options}
+              onChange={(value) => value >= 0 && ctx.applyLookPreset(value)} />
+          </Row>
+        );
+      },
+    },
     toggle("indicator", "general", "display", "tooltip", g.indicator, "modeIndicatorEnabled", {
       keys: ["modeBadgeOnFocus"],
       sub: () => s.modeIndicatorEnabled && (
@@ -185,9 +316,23 @@ export function catalog(ctx) {
       ),
     }),
     toggle("underline", "general", "display", "format_underlined", g.underline, "modeUnderlineColors", { detail: true }),
-    toggle("mixMarker", "general", "display", "ink_highlighter", m.marker, "mixSettledMarker", { detail: true, modes: ["mixed"] }),
-    toggle("mixEnglishUnderline", "general", "display", "format_underlined", m.englishUnderline, "mixEnglishUnderline",
-      { detail: true, modes: ["mixed"] }),
+    // The AI model is one download for both Japanese typing modes.
+    {
+      id: "aiModel", page: "general", group: "ai", keys: ["aiModel", "aiDevice"], title: t.ai.title,
+      show: ctx.japaneseInstalled && (ctx.on.japanese || ctx.on.mixed),
+      render: () => <AiModelRow settings={s} setSetting={set} runAction={ctx.runAction} setConfirm={ctx.setConfirm} aiModels={ctx.aiModels} />,
+    },
+    {
+      id: "aiGpu", page: "general", group: "ai", keys: ["aiGpu"], title: t.ai.device.gpu, detail: true,
+      show: ctx.japaneseInstalled && (ctx.on.japanese || ctx.on.mixed) && (s.aiModel || 0) > 0 && ctx.aiModels.runtime?.windowsMl &&
+        s.aiDevice === 2 && gpus.length > 1,
+      render: () => (
+        <Row icon="memory" title={t.ai.device.gpu}>
+          <Select label={t.ai.device.gpu} value={gpus.some((gpu) => gpu.id === s.aiGpu) ? s.aiGpu : 0}
+            options={[[0, t.ai.device.auto], ...gpus.map((gpu) => [gpu.id, gpu.name])]} onChange={(value) => set("aiGpu", value)} />
+        </Row>
+      ),
+    },
     {
       id: "excludedApps", page: "general", group: "apps", keys: ["excludedApps"], title: g.excluded.title, detail: true,
       render: () => <ExcludedApps settings={s} runAction={ctx.runAction} />,
@@ -204,137 +349,39 @@ export function catalog(ctx) {
     { ...toggle("cat", "general", "general", "pets", g.cat, "catSounds", { detail: true }), hidden: "cat",
       find: ["cat", "ねこ", "猫", "ネコ"] },
 
-    // 変換
-    linked("live", "conversion", "convert", "bolt", j.live, { japanese: "japaneseLiveConversion", mixed: "mixLiveConversion" }, {
-      keys: ["japaneseLiveRefine", "mixLiveRefine"],
-      sub: () => (s.japaneseLiveConversion || s.mixLiveConversion) && (
-        <Check label={j.live.refine} checked={s.japaneseLiveRefine}
-          onChange={async (value) => { await set("japaneseLiveRefine", value); await set("mixLiveRefine", value); }} />
-      ),
-    }),
-    styledToggle("sentenceCheck", "conversion", "convert", "notes", j.sentenceCheck, "japaneseSentenceCheck", { detail: true }),
-    toggle("convertFromEnd", "conversion", "convert", "last_page", j.convertFromEnd, "convertFromEnd", { modes: ja, detail: true }),
-    choice("letterDelay", "conversion", "convert", "timer", j.letterDelay, "japaneseLetterDelay",
-      [[0, j.delays.none], [200, j.delays.short], [500, j.delays.medium], [1000, j.delays.long]], { modes: ja, detail: true }),
-    {
-      ...choice("kanjiDelay", "conversion", "convert", "hourglass_top", j.kanjiDelay, "japaneseKanjiDelay",
-        [[0, j.delays.none], [300, j.delays.short], [700, j.delays.medium], [1500, j.delays.long]], { modes: ja, detail: true }),
-      keys: ["japaneseKanjiDelay", "japaneseKanjiMarker"],
-      render: () => (
-        <Row icon="hourglass_top" title={head(j.kanjiDelay.title, ja)} description={j.kanjiDelay.description}
-          sub={s.japaneseKanjiDelay > 0 || s.japaneseLetterDelay > 0 ? (
-            <Check label={j.kanjiDelay.marker} checked={s.japaneseKanjiMarker} onChange={(value) => set("japaneseKanjiMarker", value)} />
-          ) : null}>
-          <Segmented label={j.kanjiDelay.title} value={s.japaneseKanjiDelay}
-            options={[[0, j.delays.none], [300, j.delays.short], [700, j.delays.medium], [1500, j.delays.long]]}
-            onChange={(value) => set("japaneseKanjiDelay", value)} />
-        </Row>
-      ),
-    },
-    choice("singleVowel", "conversion", "convert", "text_format", m.singleVowel, "mixSingleVowelKana",
-      [[true, m.singleVowel.kana], [false, m.singleVowel.letter]], { modes: ["mixed"], detail: true }),
-    {
-      id: "aiModel", page: "conversion", group: "ai", keys: ["japaneseSentenceModel", "japaneseAiDevice"], title: t.ai.title, modes: ja,
-      render: () => (
-        <AiModelRow settings={s} setSetting={set} runAction={ctx.runAction} setConfirm={ctx.setConfirm} aiModels={ctx.aiModels} badges={badges(ja)} />
-      ),
-    },
-    {
-      id: "aiGpu", page: "conversion", group: "ai", keys: ["japaneseAiGpu"], title: t.ai.device.gpu, modes: ja, detail: true,
-      show: (s.japaneseSentenceModel || 0) > 0 && ctx.aiModels.runtime?.windowsMl && s.japaneseAiDevice === 2 && gpus.length > 1,
-      render: () => (
-        <Row icon="memory" title={t.ai.device.gpu}>
-          <Select label={t.ai.device.gpu} value={gpus.some((gpu) => gpu.id === s.japaneseAiGpu) ? s.japaneseAiGpu : 0}
-            options={[[0, t.ai.device.auto], ...gpus.map((gpu) => [gpu.id, gpu.name])]} onChange={(value) => set("japaneseAiGpu", value)} />
-        </Row>
-      ),
-    },
-    linked("prediction", "conversion", "predict", "lightbulb", j.prediction, { japanese: "japanesePredictionEnabled", mixed: "mixPredictionEnabled" }),
-    toggle("completion", "conversion", "predict", "short_text", a.completion, "completionEnabled", { modes: ["auto"] }),
-    toggle("nextWord", "conversion", "predict", "text_select_end", a.next, "nextWordPrediction", { modes: ["auto"] }),
-    {
-      id: "casual", page: "conversion", group: "predict", keys: ["socialExpressionRange"], title: a.casual.title, modes: ["auto"],
-      render: () => (
-        <Row icon="forum" title={head(a.casual.title, ["auto"])} description={a.casual.description}>
-          <Slider label={a.casual.title} value={s.socialExpressionRange} stops={a.casual.stops.map((name, value) => [value, name])}
-            onChange={(value) => set("socialExpressionRange", value)} />
-        </Row>
-      ),
-    },
-    toggle("phonetic", "conversion", "predict", "record_voice_over", a.phonetic, "japanesePhoneticSuggestionsEnabled",
-      { modes: ["auto"], detail: true }),
+    // 日本語、まぜ打ち
+    ...typingRows("japanese"),
+    ...typingRows("mixed"),
 
-    // 入力ミスの修正
-    styledToggle("slipAutoApply", "slips", "japanese", "spellcheck", j.slipAutoApply, "japaneseSlipAutoApply"),
-    linked("englishCorrection", "slips", "english", "spellcheck", a.correction, { mixed: "mixCorrection", auto: "correctionEnabled" }, {
-      keys: ["capitalizedCorrection"],
+    // Auto
+    toggle("auto.englishCorrection", "auto", "slips", "spellcheck", a.correction, "correctionEnabled", {
+      tag: "englishCorrection", keys: ["capitalizedCorrection"],
       sub: () => s.correctionEnabled && (
         <Check label={a.capitalized.title} example={t.slips.capitalizedExample} checked={s.capitalizedCorrection}
           onChange={(value) => set("capitalizedCorrection", value)} />
       ),
     }),
-    choice("spelling", "slips", "english", "flag", a.spelling, "englishSpelling", a.spelling.options.map((name, value) => [value, name]), { modes: en }),
-    {
-      id: "spaceless", page: "slips", group: "english", keys: ["spacelessEnglish", "spacelessEnglishAlways"], title: a.spaceless.title, modes: en,
+    toggle("auto.atBoundary", "auto", "slips", "wand_stars", a.atBoundary, "correctAtBoundary", { detail: true, tag: "atBoundary" }),
+    choice("auto.spelling", "auto", "slips", "flag", a.spelling, "englishSpelling", spellings, { tag: "spelling" }),
+    toggle("auto.spaceless", "auto", "slips", "space_bar", a.spaceless, "spacelessEnglish", { tag: "spaceless" }),
+    toggle("auto.doubled", "auto", "slips", "repeat", a.doubled, "doubledWordCheck", { detail: true, tag: "doubled" }),
+    toggle("auto.wordBefore", "auto", "slips", "history", a.wordBefore, "wordBeforeCheck", { detail: true, tag: "wordBefore" }),
+    toggle("auto.completion", "auto", "predict", "short_text", a.completion, "completionEnabled", { tag: "completion" }),
+    toggle("auto.nextWord", "auto", "predict", "text_select_end", a.next, "nextWordPrediction", { tag: "nextWord" }),
+    row({
+      id: "auto.casual", page: "auto", group: "predict", tag: "casual", keys: ["socialExpressionRange"], title: a.casual.title,
       render: () => (
-        <Row icon="space_bar" title={head(a.spaceless.title, en)} description={a.spaceless.description}>
-          <Segmented label={a.spaceless.title} value={spaceless} options={t.slips.spaceless.map((name, value) => [value, name])}
-            onChange={setSpaceless} />
-        </Row>
-      ),
-    },
-    toggle("doubled", "slips", "english", "repeat", a.doubled, "doubledWordCheck", { modes: ["auto"], detail: true }),
-    toggle("recheck", "slips", "english", "undo", a.recheck, "recheckPreviousWord", { modes: ["auto"], detail: true }),
-    toggle("enterAsShown", "slips", "common", "keyboard_return", a.enterAsShown, "enterCommitsAsShown", { detail: true }),
-
-    // 表記
-    styled({
-      id: "punctuation", page: "notation", group: "japanese", modes: ja, title: j.punctuation.title, keys: ["japanesePunctuation"],
-      draw: (shown, put) => (
-        <Row icon="edit_note" title={head(j.punctuation.title, ja)}>
-          <Segmented label={j.punctuation.title} value={shown.japanesePunctuation} options={[[0, "、。"], [1, "，．"], [2, "，。"], [3, "、．"]]}
-            onChange={(value) => put("japanesePunctuation", value)} />
+        <Row icon="forum" title={a.casual.title} description={a.casual.description}>
+          <Slider label={a.casual.title} value={s.socialExpressionRange} stops={a.casual.stops.map((name, value) => [value, name])}
+            onChange={(value) => set("socialExpressionRange", value)} />
         </Row>
       ),
     }),
-    styled({
-      id: "numbers", page: "notation", group: "japanese", modes: ja, title: j.numbers.title,
-      keys: ["japaneseNumberStyle", "japaneseDigitWidth", "japaneseRoughNumbersKanji", "numberConversion"],
-      draw: (shown, put) => (
-        <NumbersRow settings={shown} setSetting={put} onChange={setNumbers(put)} badges={badges(ja)}
-          options={j.numbers.options.map(([name, example], index) => [index + 1, name, example])} />
-      ),
-    }),
-    styled({
-      id: "widths", page: "notation", group: "japanese", modes: ja, title: t.widths.title,
-      keys: ["japaneseLetterWidth", "japaneseSymbolWidth", "japaneseSpaceWidth"],
-      draw: (shown, put) => <WidthsRow settings={shown} setSetting={put} badges={badges(ja)} />,
-    }),
-    styled({
-      id: "kanji", page: "notation", group: "japanese", modes: ja, title: j.kanji.title,
-      keys: ["japaneseKanjiRange", "japaneseKanjiGrade", "japaneseKanjiNames"],
-      draw: (shown, put) => {
-        const stop = kanjiStop(shown);
-        return (
-          <Row icon={<span className="row-glyph" aria-hidden="true">漢</span>} title={head(j.kanji.title, ja)} description={j.kanji.description}
-            sub={stop < 8 && (
-              <Check label={j.kanji.names} example={j.kanji.namesExample} checked={shown.japaneseKanjiNames}
-                onChange={(value) => put("japaneseKanjiNames", value)} />
-            )}>
-            <span style={{ display: "grid", gap: 4 }}>
-              <Slider label={j.kanji.title} value={stop} stops={kanjiStops.map((value, index) => [value, j.kanji.stops[index]])}
-                onChange={setKanji(put)} />
-              <small className="muted">{j.kanji.examples[stop - 1]}</small>
-            </span>
-          </Row>
-        );
-      },
-    }),
-    styledToggle("spacing", "notation", "japanese", "format_letter_spacing", j.spacing, "japaneseEnglishSpacing", { detail: true }),
-    styledToggle("kanjiVariants", "notation", "japanese", "ink_highlighter", j.kanjiVariants, "japaneseKanjiVariants", { detail: true }),
-    toggle("period", "notation", "english", "keyboard_return", a.period, "periodOnEnter", { modes: en }),
-    toggle("doubleSpace", "notation", "english", "space_bar", a.doubleSpace, "doubleSpacePeriod", { modes: ["auto"], detail: true }),
-    toggle("smart", "notation", "english", "format_quote", a.smart, "smartPunctuation", { modes: ["auto"], detail: true }),
+    toggle("auto.phonetic", "auto", "predict", "record_voice_over", a.phonetic, "japanesePhoneticSuggestionsEnabled",
+      { detail: true, tag: "phonetic" }),
+    toggle("auto.doubleSpace", "auto", "notation", "space_bar", a.doubleSpace, "doubleSpacePeriod", { detail: true, tag: "doubleSpace" }),
+    toggle("auto.smart", "auto", "notation", "format_quote", a.smart, "smartPunctuation", { detail: true, tag: "smart" }),
+    toggle("auto.brackets", "auto", "keys", "data_object", g.brackets, "bracketPairs", { tag: "brackets" }),
 
     // 候補一覧
     {
@@ -368,20 +415,16 @@ export function catalog(ctx) {
       ),
     }),
     toggle("candidateWindow", "candidates", "list", "list_alt", g.candidateList, "candidateWindowEnabled", { detail: true }),
-    toggle("showTypedKeys", "candidates", "list", "keyboard", j.showTypedKeys, "showTypedKeys", { modes: ja, detail: true }),
     {
       id: "special", page: "candidates", group: "extra", keys: ["dateConversion", "symbolConversion", "calculatorEnabled"], title: t.special.title,
       find: [g.date.title, g.symbols.title, g.calculator.title],
       render: () => <SpecialRow settings={s} setSetting={set} />,
     },
     {
-      id: "postal", page: "candidates", group: "extra", keys: [], title: j.postal.title, modes: ja, show: ctx.japaneseInstalled,
+      id: "postal", page: "candidates", group: "extra", keys: [], title: j.postal.title,
+      show: ctx.japaneseInstalled && (ctx.on.japanese || ctx.on.mixed),
       render: () => <PostalCodes postalCodes={ctx.postalCodes} runAction={ctx.runAction} setConfirm={ctx.setConfirm} />,
     },
-    linked("firstPageSymbol", "candidates", "extra", "mood", j.firstPageSymbol, { japanese: "japaneseFirstPageSymbol", mixed: "mixFirstPageSymbol" },
-      { detail: true }),
-    styledToggle("typedForms", "candidates", "extra", "text_fields", j.typedForms, "japaneseTypedForms", { detail: true }),
-    styledToggle("chunks", "candidates", "extra", "segment", j.chunks, "japaneseChunkCandidates", { detail: true }),
 
     // 辞書と学習 (the page draws its own; these are for All settings, search and AI)
     {
@@ -399,6 +442,11 @@ export function catalog(ctx) {
     toggle("secret", "dictionary", "learning", "lock", t.dictionary.secret, "secretMode"),
     toggle("private", "dictionary", "learning", "lock", t.dictionary.private, "noLearningInPrivate"),
     {
+      id: "liveWords", page: "dictionary", group: "learning", keys: ["liveWords"], title: t.dictionary.liveWords.title,
+      about: t.dictionary.liveWords.description, detail: true,
+      render: () => <LiveWordsRow settings={s} setSetting={set} runAction={ctx.runAction} />,
+    },
+    {
       id: "encryption", page: "dictionary", group: "learning", keys: [], title: t.dictionary.encryption.title, detail: true,
       render: () => <EncryptionRow encryption={ctx.encryption} runAction={ctx.runAction} setConfirm={ctx.setConfirm} />,
     },
@@ -406,33 +454,36 @@ export function catalog(ctx) {
     // キーと入力
     choice("keyboard", "keys", "keyboard", "keyboard_alt", g.keyboard, "keyboardType",
       [[0, g.keyboard.detect], [1, g.keyboard.japanese], [2, g.keyboard.us]]),
-    toggle("kanaInput", "keys", "keyboard", "keyboard", j.kanaInput, "japaneseKanaInput", {
-      modes: ja, keys: ["japaneseKanaInputKey"],
-      sub: () => <Check label={j.kanaInput.key} checked={s.japaneseKanaInputKey} onChange={(value) => set("japaneseKanaInputKey", value)} />,
-    }),
-    toggle("capsLock", "keys", "keyboard", "keyboard_capslock", j.capsLock, "japaneseIgnoreCapsLock", { modes: ja, detail: true }),
-    toggle("numpad", "keys", "keyboard", "dialpad", j.numpad, "japaneseNumpadDirect", { modes: ja, detail: true }),
-    toggle("casedWords", "keys", "typing", "match_case", j.casedWords, "japaneseCasedWords", { modes: ["japanese"], detail: true }),
     {
-      id: "romaji", page: "keys", group: "typing", keys: [], title: j.romaji.title, modes: ja,
-      render: () => <LinkRow icon="table" title={head(j.romaji.title, ja)} description={j.romaji.description} onClick={ctx.openRomaji} />,
+      id: "keyPreset", page: "keys", group: "keyboard", keys: ["keyPreset"], title: t.keymap.preset.title, about: t.keymap.preset.description,
+      render: () => (
+        <Row icon="keyboard" title={t.keymap.preset.title} description={t.keymap.preset.description}>
+          <Select label={t.keymap.preset.title} value={s.keyPreset ?? 0} options={t.keymap.preset.names.map((name, i) => [i, name])}
+            onChange={(value) => set("keyPreset", value)} />
+        </Row>
+      ),
     },
-    toggle("brackets", "keys", "typing", "data_object", g.brackets, "bracketPairs"),
-    toggle("escStepsBack", "keys", "typing", "undo", j.escStepsBack, "escStepsBack", { modes: ja, detail: true }),
-    toggle("shiftEnter", "keys", "typing", "keyboard_return", j.shiftEnter, "shiftEnterCommitsToFocus", { modes: ja, detail: true }),
-    toggle("punctuationCommit", "keys", "typing", "check", j.punctuationCommit, "commitAtPunctuation", { modes: ja, detail: true }),
+    {
+      id: "romaji", page: "keys", group: "typing", keys: [], title: j.romaji.title,
+      show: ctx.japaneseInstalled && (ctx.on.japanese || ctx.on.mixed),
+      render: () => <LinkRow icon="table" title={j.romaji.title} description={j.romaji.description} onClick={ctx.openRomaji} />,
+    },
     {
       id: "keyList", page: "keys", group: "typing", keys: [], title: t.keysRow,
       render: () => <LinkRow icon="keyboard_command_key" title={t.keysRow} onClick={() => ctx.showKeys("all")} />,
     },
+    {
+      id: "keymap", page: "keys", group: "typing", keys: ["keyChanges"], title: t.keymap.edit.title, about: t.keymap.edit.description, detail: true,
+      render: () => <LinkRow icon="edit" title={t.keymap.edit.title} description={t.keymap.edit.description} onClick={ctx.openKeymap} />,
+    },
   ];
 }
 
-// What is shown: its modes on, its own condition met, and an easter egg
+// What is shown: its mode on, its own condition met, and an easter egg
 // only once found.
 export function visible(entry, ctx) {
   if (entry.show === false) return false;
-  if (entry.modes && !entry.modes.some((mode) => ctx.on[mode])) return false;
+  if (entry.mode && !ctx.on[entry.mode]) return false;
   if (entry.hidden) return Boolean(entry.keys.some((key) => ctx.settings[key])) || wasFound(entry.hidden);
   return true;
 }

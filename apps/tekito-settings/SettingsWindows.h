@@ -76,10 +76,8 @@ inline bool ChangeKeyboard(const wchar_t* tip, bool remove) {
 }
 
 inline std::filesystem::path WebViewUserDataDirectory() {
-    wchar_t localAppData[MAX_PATH]{};
-    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) return {};
-    return std::filesystem::path(localAppData) / L"TEKITO" / L"settings-webview";
+    const auto root = tekito::UserDataRoot();
+    return root.empty() ? root : root / L"settings-webview";
 }
 
 // Windows' own input settings Settings can change for the user, as Windows'
