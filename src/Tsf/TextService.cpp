@@ -315,6 +315,8 @@ void TextService::SyncRuntimeState() {
             ApplySettings();
             // Japanese, or mixed typing, was turned off in Settings.
             if (const auto available = AvailableMode(mode_); available != mode_) ChangeInputMode(available);
+            // The button's icon or text may have changed with them.
+            if (modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
         }
         runtimeSettingsGeneration_ = settingsGeneration;
     }
@@ -566,7 +568,8 @@ void TextService::RegisterLangBarItem() {
         [this]() { return privateWindowShown_; },
         [this]() { return userSettings_.desktopCompanion; },
         [this]() { return userSettings_.companionShown; },
-        [this](bool on) { ShowCompanion(on); });
+        [this](bool on) { ShowCompanion(on); },
+        [this]() { return userSettings_.taskbarModeText; });
     if (!item) return;
 
     ComPtr<ModeLangBarItem> ownedItem(item);

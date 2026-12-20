@@ -279,6 +279,9 @@ struct UserSettings {
     // The word being typed underlined in its mode's colour (Mix orange, Auto
     // blue; Japanese as the text).
     bool modeUnderlineColors{true};
+    // The taskbar's mode button shows the mode as text (JA, Mix, EN) in
+    // place of its icon.
+    bool taskbarModeText{false};
     // The mode shown by the caret on the first key typed after focus moves
     // (with modeIndicatorEnabled).
     bool modeBadgeOnFocus{true};

@@ -393,10 +393,8 @@ public:
         // TEKITO_COMPANION_TEXT=<0-2>: the text look in that size, whatever
         // Settings has.
         wchar_t text[4]{};
-        if (GetEnvironmentVariableW(L"TEKITO_COMPANION_TEXT", text, 4) > 0) {
-            settings_.companionLook = 1;
-            settings_.companionSize = std::clamp(_wtoi(text), 0, 2);
-        }
+        if (GetEnvironmentVariableW(L"TEKITO_COMPANION_TEXT", text, 4) > 0) forcedText_ = std::clamp(_wtoi(text), 0, 2);
+        ApplyForcedText();
 #endif
         if (!settings_.desktopCompanion && !preview_) return false;
         // Seeding a new session as Settings does (it may start first).
@@ -980,6 +978,7 @@ private:
             tekito::userdata::UserSettings loaded;
             const auto before = std::tuple{settings_.companionLook, settings_.companionSize, settings_.uiLanguage};
             if (repository_->LoadSettings(loaded)) settings_ = loaded;
+            ApplyForcedText();
             if (!settings_.desktopCompanion && !preview_) {
                 DestroyWindow(hwnd_);
                 return;
@@ -1042,6 +1041,14 @@ private:
         if (GetGUIThreadInfo(0, &info) && info.hwndFocus) GetWindowThreadProcessId(info.hwndFocus, &focused);
         elsewhere_ = typing == 0 || (process != typing && focused != typing);
         return elsewhere_;
+    }
+
+    // The text look forced for a debug build's preview, kept over settings
+    // read again.
+    void ApplyForcedText() {
+        if (forcedText_ < 0) return;
+        settings_.companionLook = 1;
+        settings_.companionSize = forcedText_;
     }
 
     // A setting changed here, kept, and every app told.
@@ -1162,6 +1169,7 @@ private:
         }
         if (repository_->SaveSettings(saved)) {
             settings_ = saved;
+            ApplyForcedText();
             runtime_->NotifySettingsChanged();
         }
         UpdateShown();
@@ -1365,6 +1373,7 @@ private:
     DWORD idleMs_{0};
     int forcedIdleMs_{-1};
     int forcedLook_{-1};
+    int forcedText_{-1};
     bool noSecret_{false};
     bool drowsy_{false};
     float swing_{0.0f};

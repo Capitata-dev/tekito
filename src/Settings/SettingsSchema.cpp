@@ -44,6 +44,7 @@ const Setting kSettings[] = {
     TEKITO_NUMBER(Common, "alt_right_mode", L"altRightMode", altRightMode, 0, 4, nullptr),
     TEKITO_SWITCH(Common, "mode_indicator_enabled", L"modeIndicatorEnabled", modeIndicatorEnabled, nullptr),
     TEKITO_SWITCH(Common, "mode_underline_colors", L"modeUnderlineColors", modeUnderlineColors, nullptr),
+    TEKITO_SWITCH(Common, "taskbar_mode_text", L"taskbarModeText", taskbarModeText, nullptr),
     TEKITO_SWITCH(Common, "mode_badge_on_focus", L"modeBadgeOnFocus", modeBadgeOnFocus, nullptr),
     TEKITO_SWITCH(Common, "mode_per_app", L"modePerApp", modePerApp, nullptr),
     TEKITO_SWITCH(Common, "learning_enabled", L"learningEnabled", learningEnabled, nullptr),

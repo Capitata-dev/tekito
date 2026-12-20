@@ -81,7 +81,8 @@ ModeLangBarItem::ModeLangBarItem(HINSTANCE instance, ModeGetter getMode, ModeSet
                                  ModeGetter toggledMode, Query japaneseProfile,
                                  SettingsLauncher launchSettings, Query japaneseUi, Query mixedAvailable,
                                  Query secret, Switch setSecret, Query privateWindow, Query companionOn,
-                                 Query companionShown, Switch showCompanion)
+                                 Query companionShown, Switch showCompanion,
+                                 Query modeText)
     : instance_(instance),
       getMode_(std::move(getMode)),
       setMode_(std::move(setMode)),
@@ -95,7 +96,8 @@ ModeLangBarItem::ModeLangBarItem(HINSTANCE instance, ModeGetter getMode, ModeSet
       privateWindow_(std::move(privateWindow)),
       companionOn_(std::move(companionOn)),
       companionShown_(std::move(companionShown)),
-      showCompanion_(std::move(showCompanion)) {}
+      showCompanion_(std::move(showCompanion)),
+      modeText_(std::move(modeText)) {}
 
 const wchar_t* ModeLangBarItem::Text(const wchar_t* english, const wchar_t* japanese) const {
     return japaneseUi_ && japaneseUi_() ? japanese : english;
@@ -318,13 +320,19 @@ HRESULT ModeLangBarItem::OnMenuSelect(UINT id) {
 HRESULT ModeLangBarItem::GetIcon(HICON* icon) {
     if (!icon) return E_INVALIDARG;
     const auto mode = Mode();
-    // Auto's and Mix's icons read on either taskbar; the others have a dark
-    // version.
+    // Auto's and Mix's icons read on either taskbar; the others, and the
+    // modes as text, have a dark version.
     darkTaskbar_ = TaskbarIsDark();
-    const int resourceId = mode == InputMode::Mixed ? IDI_MIXED
-                           : TypesJapanese(mode)    ? (darkTaskbar_ ? IDI_JAPANESE_DARK : IDI_JAPANESE)
-                           : mode == InputMode::Direct ? (darkTaskbar_ ? IDI_DIRECT_DARK : IDI_DIRECT)
-                                                       : IDI_AUTO;
+    const bool dark = darkTaskbar_;
+    const int resourceId =
+        ModeText() ? (mode == InputMode::Mixed    ? (dark ? IDI_TEXT_MIXED_DARK : IDI_TEXT_MIXED)
+                      : TypesJapanese(mode)       ? (dark ? IDI_TEXT_JAPANESE_DARK : IDI_TEXT_JAPANESE)
+                      : mode == InputMode::Direct ? (dark ? IDI_TEXT_DIRECT_DARK : IDI_TEXT_DIRECT)
+                                                  : (dark ? IDI_TEXT_AUTO_DARK : IDI_TEXT_AUTO))
+        : mode == InputMode::Mixed    ? IDI_MIXED
+        : TypesJapanese(mode)         ? (dark ? IDI_JAPANESE_DARK : IDI_JAPANESE)
+        : mode == InputMode::Direct   ? (dark ? IDI_DIRECT_DARK : IDI_DIRECT)
+                                      : IDI_AUTO;
     const int size = GetSystemMetrics(SM_CXSMICON);
     *icon = static_cast<HICON>(
         LoadImageW(instance_, MAKEINTRESOURCEW(resourceId), IMAGE_ICON, size, size, LR_DEFAULTCOLOR));

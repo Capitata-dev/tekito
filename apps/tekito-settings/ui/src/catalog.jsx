@@ -316,6 +316,7 @@ export function catalog(ctx) {
       ),
     }),
     toggle("underline", "general", "display", "format_underlined", g.underline, "modeUnderlineColors", { detail: true }),
+    toggle("taskbarText", "general", "display", "abc", g.taskbarText, "taskbarModeText", { detail: true }),
     // The AI model is one download for both Japanese typing modes.
     {
       id: "aiModel", page: "general", group: "ai", keys: ["aiModel", "aiDevice"], title: t.ai.title,

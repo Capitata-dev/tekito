@@ -108,6 +108,7 @@ const settingDefaults = {
   japaneseEnabled: true,
   modeIndicatorEnabled: true,
   modeUnderlineColors: true,
+  taskbarModeText: false,
   modeBadgeOnFocus: true,
   modePerApp: false,
   dateConversion: true,
