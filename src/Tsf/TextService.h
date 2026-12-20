@@ -322,6 +322,10 @@ private:
     bool ProcessPassesThrough() const noexcept;
     bool LetsKeyThrough(const KeyInput& input) const noexcept;
     void OpenSettings();
+    // TEKITO.exe beside the DLL, with `arguments`.
+    void RunApp(const wchar_t* arguments);
+    // The desktop companion shown, or put away for now (the mode menu).
+    void ShowCompanion(bool on);
     // What was typed and what it became, kept for Settings' list of recent
     // conversions (UserSettings::keepRecentConversions), not from private
     // fields.

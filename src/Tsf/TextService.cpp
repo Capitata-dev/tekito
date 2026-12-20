@@ -7,6 +7,30 @@
 // area.
 
 namespace tekito::tsf {
+namespace {
+
+// Whether the window in front, or the one the keys go to (another
+// process's in WebView2 apps), is this process's.
+bool ProcessInFront() {
+    const DWORD self = GetCurrentProcessId();
+    DWORD process = 0;
+    if (const HWND front = GetForegroundWindow(); front && GetWindowThreadProcessId(front, &process) && process == self) {
+        return true;
+    }
+    GUITHREADINFO info{sizeof(info)};
+    return GetGUIThreadInfo(0, &info) && info.hwndFocus && GetWindowThreadProcessId(info.hwndFocus, &process) &&
+           process == self;
+}
+
+// Whether this thread has the window in front or the one the keys go to.
+bool ThreadInFront() {
+    const DWORD self = GetCurrentThreadId();
+    if (const HWND front = GetForegroundWindow(); front && GetWindowThreadProcessId(front, nullptr) == self) return true;
+    GUITHREADINFO info{sizeof(info)};
+    return GetGUIThreadInfo(0, &info) && info.hwndFocus && GetWindowThreadProcessId(info.hwndFocus, nullptr) == self;
+}
+
+}  // namespace
 
 TextService::TextService()
     : userLearningProvider_(userLearning_),
@@ -184,6 +208,9 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
         [this]() {
             if (candidateElement_) candidateElement_->OnListHidden();
         });
+    // Chosen in the app in front: TEKITO types there (the desktop companion
+    // shows).
+    if (runtimeMode_ && ProcessInFront()) runtimeMode_->SetActiveProcess(GetCurrentProcessId());
     Trace(L"ActivateEx ready");
     return S_OK;
 }
@@ -267,6 +294,8 @@ HRESULT TextService::Deactivate() {
     }
     clientId_ = TF_CLIENTID_NULL;
     activateFlags_ = 0;
+    // Put away in the app in front (another keyboard chosen, or it closed).
+    if (runtimeMode_ && ThreadInFront()) runtimeMode_->ClearActiveProcess(GetCurrentProcessId());
     runtimeMode_.reset();
     runtimeModeGeneration_ = 0;
     runtimeSettingsGeneration_ = 0;
@@ -286,6 +315,8 @@ void TextService::SyncRuntimeState() {
             ApplySettings();
             // Japanese, or mixed typing, was turned off in Settings.
             if (const auto available = AvailableMode(mode_); available != mode_) ChangeInputMode(available);
+            // The button's icon or text may have changed with them.
+            if (modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
         }
         runtimeSettingsGeneration_ = settingsGeneration;
     }
@@ -478,21 +509,34 @@ void TextService::NoteConversion(std::wstring reading, std::wstring text) {
     (void)settingsRepository_->AddRecentConversion(conversion, kKept);
 }
 
-void TextService::OpenSettings() {
+void TextService::OpenSettings() { RunApp(L"--settings"); }
+
+void TextService::RunApp(const wchar_t* arguments) {
     wchar_t modulePath[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(g_moduleInstance, modulePath, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) {
-        Trace(L"OpenSettings could not resolve the TSF module path");
+        Trace(L"RunApp could not resolve the TSF module path");
         return;
     }
     // TEKITO.exe sits beside the DLL, both installed and in a build folder.
-    const auto settings =
-        std::filesystem::path(modulePath, modulePath + length).parent_path() / L"TEKITO.exe";
-    const auto result = ShellExecuteW(nullptr, L"open", settings.c_str(), L"--settings",
-                                      settings.parent_path().c_str(), SW_SHOWNORMAL);
+    const auto app = std::filesystem::path(modulePath, modulePath + length).parent_path() / L"TEKITO.exe";
+    const auto result = ShellExecuteW(nullptr, L"open", app.c_str(), arguments, app.parent_path().c_str(), SW_SHOWNORMAL);
     if (reinterpret_cast<INT_PTR>(result) <= 32) {
-        Trace(L"OpenSettings ShellExecute failed");
+        Trace(L"RunApp ShellExecute failed");
     }
+}
+
+void TextService::ShowCompanion(bool on) {
+    // Kept as the companion reads it; every app reads the settings again.
+    userdata::UserSettings latest = userSettings_;
+    if (settingsRepository_) (void)settingsRepository_->LoadSettings(latest);
+    if (!latest.desktopCompanion) return;
+    latest.companionShown = on;
+    if (!settingsRepository_ || !settingsRepository_->SaveSettings(latest)) return;
+    userSettings_.companionShown = on;
+    if (runtimeMode_) runtimeMode_->NotifySettingsChanged();
+    // Started again if it was closed (it runs once only).
+    if (on) RunApp(L"--companion");
 }
 
 void TextService::RegisterLangBarItem() {
@@ -521,7 +565,11 @@ void TextService::RegisterLangBarItem() {
         [this](bool on) {
             if (runtimeMode_) runtimeMode_->SetSecret(on);
         },
-        [this]() { return privateWindowShown_; });
+        [this]() { return privateWindowShown_; },
+        [this]() { return userSettings_.desktopCompanion; },
+        [this]() { return userSettings_.companionShown; },
+        [this](bool on) { ShowCompanion(on); },
+        [this]() { return userSettings_.taskbarModeText; });
     if (!item) return;
 
     ComPtr<ModeLangBarItem> ownedItem(item);
@@ -546,6 +594,7 @@ void TextService::UnregisterLangBarItem() {
 HRESULT TextService::OnSetFocus(BOOL foreground) {
     if (foreground) {
         SyncRuntimeState();
+        if (runtimeMode_) runtimeMode_->SetActiveProcess(GetCurrentProcessId());
     }
     if (!foreground) {
         candidateWindow_.Hide();

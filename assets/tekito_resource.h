@@ -9,6 +9,16 @@
 #define IDI_JAPANESE 105
 #define IDI_JAPANESE_DARK 106
 #define IDI_MIXED 107
+// The modes as text, for Settings' "mode on the taskbar as text"
+// (scripts/build-text-mode-icons.py draws them).
+#define IDI_TEXT_JAPANESE 108
+#define IDI_TEXT_JAPANESE_DARK 109
+#define IDI_TEXT_MIXED 110
+#define IDI_TEXT_MIXED_DARK 111
+#define IDI_TEXT_AUTO 112
+#define IDI_TEXT_AUTO_DARK 113
+#define IDI_TEXT_DIRECT 114
+#define IDI_TEXT_DIRECT_DARK 115
 // M PLUS 1 (SIL OFL 1.1, see assets/fonts/OFL.txt), the TEKITO UI typeface.
 #define IDR_FONT_MPLUS1 601
 // installer/TEKITO_LICENSE.md, shown by Settings > About > License.

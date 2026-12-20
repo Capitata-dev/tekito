@@ -19,6 +19,7 @@ struct SharedRuntimeState {
     volatile LONG learningGeneration;
     volatile LONG japaneseMode;
     volatile LONG secret;
+    volatile LONG activeProcess;
 };
 
 InputMode JapaneseModeFrom(LONG value) noexcept {
@@ -53,6 +54,7 @@ RuntimeModeState::RuntimeModeState(InputMode fallbackMode, const wchar_t* mappin
         InterlockedExchange(&impl_->state->mode, static_cast<LONG>(fallbackMode_));
         InterlockedExchange(&impl_->state->japaneseMode, static_cast<LONG>(japaneseFallbackMode_));
         InterlockedExchange(&impl_->state->secret, 0);
+        InterlockedExchange(&impl_->state->activeProcess, 0);
         InterlockedExchange(&impl_->state->modeGeneration, 1);
         InterlockedExchange(&impl_->state->settingsGeneration, 1);
         InterlockedExchange(&impl_->state->dictionaryGeneration, 1);
@@ -142,6 +144,18 @@ void RuntimeModeState::SetSecret(bool on) noexcept {
     if (InterlockedExchange(&impl_->state->secret, on ? 1 : 0) != (on ? 1 : 0)) {
         InterlockedIncrement(&impl_->state->modeGeneration);
     }
+}
+
+std::uint32_t RuntimeModeState::ActiveProcess() const noexcept {
+    return IsAvailable() ? static_cast<std::uint32_t>(InterlockedCompareExchange(&impl_->state->activeProcess, 0, 0)) : 0;
+}
+
+void RuntimeModeState::SetActiveProcess(std::uint32_t process) noexcept {
+    if (IsAvailable()) InterlockedExchange(&impl_->state->activeProcess, static_cast<LONG>(process));
+}
+
+void RuntimeModeState::ClearActiveProcess(std::uint32_t process) noexcept {
+    if (IsAvailable()) InterlockedCompareExchange(&impl_->state->activeProcess, 0, static_cast<LONG>(process));
 }
 
 void RuntimeModeState::NotifySettingsChanged() noexcept {

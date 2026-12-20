@@ -2,11 +2,12 @@
 // screenshot of the screen around it, so the capture has the acrylic, the
 // shadow and the rounded corners as a user sees them.
 //
-//   tekito_mode_menu_preview.exe <out.bmp> [ja] [keys] [secret]
+//   tekito_mode_menu_preview.exe <out.bmp> [ja] [keys] [secret] [companion]
 //
 // `ja` shows the Japanese labels and the Japanese and Mix modes; `keys`
 // moves the focus with the arrow keys first (the focus ring); `secret` shows
-// secret mode on. TEKITO_PREVIEW_THEME=dark|light picks the theme.
+// secret mode on; `companion` shows the companion's switch (the companion
+// on in Settings, and shown). TEKITO_PREVIEW_THEME=dark|light picks the theme.
 // The menu opens where TEKITO_PREVIEW_POINT ("x,y") says, not at the
 // pointer, so the preview never moves the user's pointer.
 #include "Tsf/ModeMenu.h"
@@ -81,16 +82,18 @@ bool SaveScreenRect(RECT rect, const wchar_t* path) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
-        fwprintf(stderr, L"usage: tekito_mode_menu_preview <out.bmp> [ja] [keys] [secret]\n");
+        fwprintf(stderr, L"usage: tekito_mode_menu_preview <out.bmp> [ja] [keys] [secret] [companion]\n");
         return 2;
     }
     bool japanese = false;
     bool keys = false;
     bool secret = false;
+    bool companion = false;
     for (int i = 2; i < argc; ++i) {
         japanese = japanese || wcscmp(argv[i], L"ja") == 0;
         keys = keys || wcscmp(argv[i], L"keys") == 0;
         secret = secret || wcscmp(argv[i], L"secret") == 0;
+        companion = companion || wcscmp(argv[i], L"companion") == 0;
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -118,6 +121,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     items.push_back({Kind::Separator});
     items.push_back({Kind::Toggle, 6, japanese ? L"シークレットモード" : L"Secret mode", 0, 0xED1A, secret});
+    if (companion) items.push_back({Kind::Toggle, 7, japanese ? L"コンパニオンを表示" : L"Show the companion", 0, 0xE76E, true});
     items.push_back({Kind::Command, 3, japanese ? L"設定" : L"Settings", 0, 0xE713, false});
 
     const std::wstring out = argv[1];
@@ -139,7 +143,7 @@ int wmain(int argc, wchar_t** argv) {
     });
     UINT chosen = 0;
     tekito::tsf::ModeMenu::Show(
-        instance, std::move(items), [&](UINT id) { chosen = id; }, [&](UINT) { return secret; });
+        instance, std::move(items), [&](UINT id) { chosen = id; }, [&](UINT id) { return (id == 6 && secret) || (id == 7 && companion); });
     capture.join();
     DestroyWindow(backdrop);
     wprintf(saved ? L"Saved %ls (chosen %u)\n" : L"No capture (%ls)\n", out.c_str(), chosen);

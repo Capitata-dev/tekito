@@ -316,6 +316,7 @@ export function catalog(ctx) {
       ),
     }),
     toggle("underline", "general", "display", "format_underlined", g.underline, "modeUnderlineColors", { detail: true }),
+    toggle("taskbarText", "general", "display", "abc", g.taskbarText, "taskbarModeText", { detail: true }),
     // The AI model is one download for both Japanese typing modes.
     {
       id: "aiModel", page: "general", group: "ai", keys: ["aiModel", "aiDevice"], title: t.ai.title,
@@ -338,6 +339,15 @@ export function catalog(ctx) {
       render: () => <ExcludedApps settings={s} runAction={ctx.runAction} />,
     },
     toggle("companion", "general", "general", "mood", g.companion, "desktopCompanion", { detail: true }),
+    toggle("companionElsewhere", "general", "general", "keyboard", g.companionElsewhere, "companionHideElsewhere",
+      { detail: true, show: !!s.desktopCompanion }),
+    toggle("companionLocked", "general", "general", "keep", g.companionLocked, "companionLocked",
+      { detail: true, show: !!s.desktopCompanion }),
+    choice("companionLook", "general", "general", "style", g.companionLook, "companionLook",
+      [[0, g.companionLook.character], [1, g.companionLook.text]], { detail: true, show: !!s.desktopCompanion }),
+    choice("companionSize", "general", "general", "format_size", g.companionSize, "companionSize",
+      [[0, g.companionSize.small], [1, g.companionSize.medium], [2, g.companionSize.large]],
+      { detail: true, show: !!s.desktopCompanion }),
     {
       id: "settingsCode", page: "general", group: "general", keys: [], title: t.settingsCode.title, about: t.settingsCode.description,
       detail: true, render: () => ctx.settingsCodeRow(),

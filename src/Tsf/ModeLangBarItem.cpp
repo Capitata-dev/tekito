@@ -23,6 +23,7 @@ constexpr UINT kMenuSettings = 3;
 constexpr UINT kMenuJapanese = 4;
 constexpr UINT kMenuMixed = 5;
 constexpr UINT kMenuSecret = 6;
+constexpr UINT kMenuCompanion = 7;
 
 // Whether the taskbar, where the mode icon shows, is dark (Settings >
 // Personalization > Colors > "Choose your default Windows mode").
@@ -79,7 +80,9 @@ HICON GrayedIcon(HICON source) {
 ModeLangBarItem::ModeLangBarItem(HINSTANCE instance, ModeGetter getMode, ModeSetter setMode,
                                  ModeGetter toggledMode, Query japaneseProfile,
                                  SettingsLauncher launchSettings, Query japaneseUi, Query mixedAvailable,
-                                 Query secret, Switch setSecret, Query privateWindow)
+                                 Query secret, Switch setSecret, Query privateWindow, Query companionOn,
+                                 Query companionShown, Switch showCompanion,
+                                 Query modeText)
     : instance_(instance),
       getMode_(std::move(getMode)),
       setMode_(std::move(setMode)),
@@ -90,7 +93,11 @@ ModeLangBarItem::ModeLangBarItem(HINSTANCE instance, ModeGetter getMode, ModeSet
       mixedAvailable_(std::move(mixedAvailable)),
       secret_(std::move(secret)),
       setSecret_(std::move(setSecret)),
-      privateWindow_(std::move(privateWindow)) {}
+      privateWindow_(std::move(privateWindow)),
+      companionOn_(std::move(companionOn)),
+      companionShown_(std::move(companionShown)),
+      showCompanion_(std::move(showCompanion)),
+      modeText_(std::move(modeText)) {}
 
 const wchar_t* ModeLangBarItem::Text(const wchar_t* english, const wchar_t* japanese) const {
     return japaneseUi_ && japaneseUi_() ? japanese : english;
@@ -191,12 +198,14 @@ void ModeLangBarItem::ShowContextMenu(POINT point) {
         items.push_back({Kind::Separator});
         // Segoe Fluent Icons: Hide (an eye struck through), Settings.
         items.push_back({Kind::Toggle, kMenuSecret, Text(L"Secret mode", L"シークレットモード"), 0, 0xED1A, Secret()});
+        // Emoji2: a smiling face.
+        if (CompanionOn()) items.push_back({Kind::Toggle, kMenuCompanion, Text(L"Show the companion", L"コンパニオンを表示"), 0, 0xE76E, CompanionShown()});
         items.push_back({Kind::Command, kMenuSettings, Text(L"Settings", L"設定"), 0, 0xE713, false});
         // Kept alive while the menu is open (it may be released meanwhile).
         AddRef();
         ModeMenu::Show(
             instance_, std::move(items), [this](UINT id) { OnMenuSelect(id); },
-            [this](UINT id) { return id == kMenuSecret && Secret(); });
+            [this](UINT id) { return (id == kMenuSecret && Secret()) || (id == kMenuCompanion && CompanionShown()); });
         Release();
         return;
     }
@@ -213,6 +222,9 @@ void ModeLangBarItem::ShowContextMenu(POINT point) {
     if (MixedAvailable()) AppendMenuW(menu, flags(InputMode::Mixed), kMenuMixed, Text(L"Mix", L"まぜ打ち"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (Secret() ? MF_CHECKED : 0), kMenuSecret, Text(L"Secret mode", L"シークレットモード"));
+    if (CompanionOn()) {
+        AppendMenuW(menu, MF_STRING | (CompanionShown() ? MF_CHECKED : 0), kMenuCompanion, Text(L"Show the companion", L"コンパニオンを表示"));
+    }
     AppendMenuW(menu, MF_STRING, kMenuSettings, Text(L"Settings...", L"設定..."));
 
     // The menu's owner must be a window of this thread: TrackPopupMenu
@@ -266,6 +278,11 @@ HRESULT ModeLangBarItem::InitMenu(ITfMenu* menu) {
     hr = addItem(kMenuSecret, Secret() ? static_cast<DWORD>(TF_LBMENUF_CHECKED) : 0,
                  Text(L"Secret mode", L"シークレットモード"));
     if (FAILED(hr)) return hr;
+    if (CompanionOn()) {
+        hr = addItem(kMenuCompanion, CompanionShown() ? static_cast<DWORD>(TF_LBMENUF_CHECKED) : 0,
+                     Text(L"Show the companion", L"コンパニオンを表示"));
+        if (FAILED(hr)) return hr;
+    }
     return addItem(kMenuSettings, 0, Text(L"Settings...", L"設定..."));
 }
 
@@ -277,6 +294,10 @@ HRESULT ModeLangBarItem::OnMenuSelect(UINT id) {
     if (id == kMenuSecret) {
         if (setSecret_) setSecret_(!Secret());
         NotifyUpdate();
+        return S_OK;
+    }
+    if (id == kMenuCompanion) {
+        if (showCompanion_ && CompanionOn()) showCompanion_(!CompanionShown());
         return S_OK;
     }
 
@@ -299,13 +320,19 @@ HRESULT ModeLangBarItem::OnMenuSelect(UINT id) {
 HRESULT ModeLangBarItem::GetIcon(HICON* icon) {
     if (!icon) return E_INVALIDARG;
     const auto mode = Mode();
-    // Auto's and Mix's icons read on either taskbar; the others have a dark
-    // version.
+    // Auto's and Mix's icons read on either taskbar; the others, and the
+    // modes as text, have a dark version.
     darkTaskbar_ = TaskbarIsDark();
-    const int resourceId = mode == InputMode::Mixed ? IDI_MIXED
-                           : TypesJapanese(mode)    ? (darkTaskbar_ ? IDI_JAPANESE_DARK : IDI_JAPANESE)
-                           : mode == InputMode::Direct ? (darkTaskbar_ ? IDI_DIRECT_DARK : IDI_DIRECT)
-                                                       : IDI_AUTO;
+    const bool dark = darkTaskbar_;
+    const int resourceId =
+        ModeText() ? (mode == InputMode::Mixed    ? (dark ? IDI_TEXT_MIXED_DARK : IDI_TEXT_MIXED)
+                      : TypesJapanese(mode)       ? (dark ? IDI_TEXT_JAPANESE_DARK : IDI_TEXT_JAPANESE)
+                      : mode == InputMode::Direct ? (dark ? IDI_TEXT_DIRECT_DARK : IDI_TEXT_DIRECT)
+                                                  : (dark ? IDI_TEXT_AUTO_DARK : IDI_TEXT_AUTO))
+        : mode == InputMode::Mixed    ? IDI_MIXED
+        : TypesJapanese(mode)         ? (dark ? IDI_JAPANESE_DARK : IDI_JAPANESE)
+        : mode == InputMode::Direct   ? (dark ? IDI_DIRECT_DARK : IDI_DIRECT)
+                                      : IDI_AUTO;
     const int size = GetSystemMetrics(SM_CXSMICON);
     *icon = static_cast<HICON>(
         LoadImageW(instance_, MAKEINTRESOURCEW(resourceId), IMAGE_ICON, size, size, LR_DEFAULTCOLOR));
