@@ -394,6 +394,10 @@ public:
         // Settings has.
         wchar_t text[4]{};
         if (GetEnvironmentVariableW(L"TEKITO_COMPANION_TEXT", text, 4) > 0) forcedText_ = std::clamp(_wtoi(text), 0, 2);
+        // TEKITO_COMPANION_UI=<1|2>: in English or Japanese, whatever
+        // Settings has.
+        wchar_t ui[4]{};
+        if (GetEnvironmentVariableW(L"TEKITO_COMPANION_UI", ui, 4) > 0) forcedUi_ = std::clamp(_wtoi(ui), 1, 2);
         ApplyForcedText();
 #endif
         if (!settings_.desktopCompanion && !preview_) return false;
@@ -600,15 +604,30 @@ private:
 
     [[nodiscard]] bool TextLook() const { return settings_.companionLook == 1; }
 
-    // The mode's name: what the menu calls it, or off for another keyboard.
-    [[nodiscard]] std::wstring Label() const {
+    // The text look's names, as an IME toolbar has them: Japanese (with
+    // かな while かな入力 is on), Mix, English Auto, English Direct, and off
+    // for another keyboard.
+    enum Name { kJapanese, kJapaneseKana, kMix, kAuto, kDirect, kOff, kNames };
+    [[nodiscard]] std::wstring NameOf(int name) const {
         const bool japanese = tekito::userdata::UseJapaneseUi(settings_.uiLanguage);
-        if (profile_ == Profile::None) return japanese ? L"\u30aa\u30d5" : L"Off";
+        switch (name) {
+        case kJapanese: return japanese ? L"\u65e5\u672c\u8a9e" : L"Japanese";
+        case kJapaneseKana: return japanese ? L"\u65e5\u672c\u8a9e \u304b\u306a" : L"Japanese Kana";
+        case kMix: return japanese ? L"\u307e\u305c\u6253\u3061" : L"Mix";
+        case kAuto: return L"English Auto";
+        case kDirect: return L"English Direct";
+        default: return japanese ? L"\u30aa\u30d5" : L"Off";
+        }
+    }
+
+    // The mode's name now.
+    [[nodiscard]] std::wstring Label() const {
+        if (profile_ == Profile::None) return NameOf(kOff);
         switch (shown_) {
-        case Shown::Japanese: return japanese ? L"\u65e5\u672c\u8a9e" : L"Japanese";
-        case Shown::Mixed: return japanese ? L"\u307e\u305c\u6253\u3061" : L"Mix";
-        case Shown::Off: return L"Direct";
-        default: return L"Auto";
+        case Shown::Japanese: return NameOf(settings_.japanese.kanaInput ? kJapaneseKana : kJapanese);
+        case Shown::Mixed: return NameOf(kMix);
+        case Shown::Off: return NameOf(kDirect);
+        default: return NameOf(kAuto);
         }
     }
 
@@ -639,12 +658,9 @@ private:
             format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         }
-        const bool japanese = tekito::userdata::UseJapaneseUi(settings_.uiLanguage);
-        const std::wstring names[] = {japanese ? L"\u65e5\u672c\u8a9e" : L"Japanese",
-                                      japanese ? L"\u307e\u305c\u6253\u3061" : L"Mix", L"Auto", L"Direct",
-                                      japanese ? L"\u30aa\u30d5" : L"Off"};
         float widest = 0.0f;
-        for (const auto& name : names) {
+        for (int i = 0; i < kNames; ++i) {
+            const std::wstring name = NameOf(i);
             ComPtr<IDWriteTextLayout> layout;
             DWRITE_TEXT_METRICS metrics{};
             if (SUCCEEDED(dwrite_->CreateTextLayout(name.c_str(), static_cast<UINT32>(name.size()), labelFormat_.Get(),
@@ -697,8 +713,8 @@ private:
         target_->FillRoundedRectangle(plate, brush.Get());
         brush->SetColor(dark_ ? Color(0xffffff, 0.14f) : Color(0x000000, 0.14f));
         target_->DrawRoundedRectangle(plate, brush.Get(), 1.0f);
-        // Direct and other keyboards' off: grayed, as nothing is converted.
-        const bool off = profile_ == Profile::None || shown_ == Shown::Off;
+        // Another keyboard's: grayed, as TEKITO is not typing.
+        const bool off = profile_ == Profile::None;
         brush->SetColor(off ? (dark_ ? Color(0xa0a0a0) : Color(0x767676)) : (dark_ ? Color(0xffffff) : Color(0x1a1a1a)));
         // Secret mode: an eye struck through (as the taskbar menu has it)
         // before the name; the name stays in the middle.
@@ -1043,9 +1059,10 @@ private:
         return elsewhere_;
     }
 
-    // The text look forced for a debug build's preview, kept over settings
-    // read again.
+    // The text look and language forced for a debug build's preview, kept
+    // over settings read again.
     void ApplyForcedText() {
+        if (forcedUi_ > 0) settings_.uiLanguage = forcedUi_;
         if (forcedText_ < 0) return;
         settings_.companionLook = 1;
         settings_.companionSize = forcedText_;
@@ -1374,6 +1391,7 @@ private:
     int forcedIdleMs_{-1};
     int forcedLook_{-1};
     int forcedText_{-1};
+    int forcedUi_{0};
     bool noSecret_{false};
     bool drowsy_{false};
     float swing_{0.0f};
