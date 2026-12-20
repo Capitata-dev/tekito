@@ -459,7 +459,7 @@ void JapaneseComposer::SetPrecedingText(std::wstring_view text) {
 
 void JapaneseComposer::SyncConverter() const {
     if (!converter_) return;
-    converter_->SetEdgeContext(precedingText_.empty() ? recentText_ : precedingText_);
+    converter_->SetEdgeContext(RerankerContext());
     converter_->UseReadingAlternations(soundReadings_);
 }
 

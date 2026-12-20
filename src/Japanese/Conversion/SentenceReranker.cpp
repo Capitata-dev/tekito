@@ -208,11 +208,12 @@ std::vector<std::uint32_t> SentenceReranker::Pieces(std::wstring_view text) cons
     const std::size_t n = starts.size() - 1;
     std::vector<Best> best(n + 1);
     best[0].score = 0;
+    const std::wstring_view normalizedView(normalized);
     for (std::size_t i = 0; i < n; ++i) {
         if (best[i].score == kNone) continue;
         bool single = false;
         for (std::size_t j = i + 1; j <= n && starts[j] - starts[i] <= longestPiece_; ++j) {
-            const auto found = pieces_.find(normalized.substr(starts[i], starts[j] - starts[i]));
+            const auto found = pieces_.find(normalizedView.substr(starts[i], starts[j] - starts[i]));
             if (found == pieces_.end()) continue;
             single = single || j == i + 1;
             const double score = best[i].score + found->second.score;
@@ -243,139 +244,77 @@ std::vector<std::uint32_t> SentenceReranker::Pieces(std::wstring_view text) cons
     return ids;
 }
 
-SentenceReranker::State SentenceReranker::Start(std::wstring_view context) const {
+SentenceReranker::State SentenceReranker::Start(std::wstring_view context, Scratch& scratch) const {
     State state{std::vector<float>(hidden_, 0.0f), std::vector<float>(hidden_, 0.0f)};
     // As trained: the context's last pieces, then the separator.
     constexpr std::size_t kContextPieces = 24;
     if (!context.empty()) {
         const auto pieces = Pieces(context);
         const std::size_t from = pieces.size() > kContextPieces ? pieces.size() - kContextPieces : 0;
-        for (std::size_t i = from; i < pieces.size(); ++i) state = Step(state, pieces[i]);
+        for (std::size_t i = from; i < pieces.size(); ++i) state = Step(state, pieces[i], scratch);
     }
-    return Step(state, separator_);
+    return Step(state, separator_, scratch);
 }
 
-SentenceReranker::State SentenceReranker::Step(const State& state, std::uint32_t piece) const {
+SentenceReranker::State SentenceReranker::Step(const State& state, std::uint32_t piece, Scratch& scratch) const {
     // The piece's embedding, and both inputs as int8.
-    std::vector<float> x(embed_);
+    scratch.x.resize(embed_);
     const std::int8_t* row = embedding_ + std::size_t{piece} * embed_;
-    for (std::uint32_t e = 0; e < embed_; ++e) x[e] = embeddingScale_[piece] * row[e];
-    std::vector<std::int8_t> qx, qh;
-    const float sx = Quantize(x, qx);
-    const float sh = Quantize(state.h, qh);
+    const float embScale = embeddingScale_[piece];
+    for (std::uint32_t e = 0; e < embed_; ++e) scratch.x[e] = embScale * row[e];
+    const float sx = Quantize(scratch.x, scratch.qx);
+    const float sh = Quantize(state.h, scratch.qh);
     const std::size_t gates = 4 * std::size_t{hidden_};
-    std::vector<std::int32_t> fromInput(gates), fromHidden(gates);
-    DotRows(inputWeights_, gates, embed_, qx.data(), fromInput.data());
-    DotRows(hiddenWeights_, gates, hidden_, qh.data(), fromHidden.data());
-    std::vector<float> g(gates);
+    scratch.fromInput.resize(gates);
+    scratch.fromHidden.resize(gates);
+    DotRows(inputWeights_, gates, embed_, scratch.qx.data(), scratch.fromInput.data());
+    DotRows(hiddenWeights_, gates, hidden_, scratch.qh.data(), scratch.fromHidden.data());
+    scratch.g.resize(gates);
     for (std::size_t j = 0; j < gates; ++j) {
-        g[j] = bias_[j] + inputScale_[j] * sx * static_cast<float>(fromInput[j]) +
-               hiddenScale_[j] * sh * static_cast<float>(fromHidden[j]);
+        scratch.g[j] = bias_[j] + inputScale_[j] * sx * static_cast<float>(scratch.fromInput[j]) +
+                       hiddenScale_[j] * sh * static_cast<float>(scratch.fromHidden[j]);
     }
     // PyTorch's order: input, forget, cell, output.
     State next{std::vector<float>(hidden_), std::vector<float>(hidden_)};
     for (std::uint32_t k = 0; k < hidden_; ++k) {
-        const float input = Sigmoid(g[k]);
-        const float forget = Sigmoid(g[hidden_ + k]);
-        const float cell = std::tanh(g[2 * hidden_ + k]);
-        const float output = Sigmoid(g[3 * hidden_ + k]);
+        const float input = Sigmoid(scratch.g[k]);
+        const float forget = Sigmoid(scratch.g[hidden_ + k]);
+        const float cell = std::tanh(scratch.g[2 * hidden_ + k]);
+        const float output = Sigmoid(scratch.g[3 * hidden_ + k]);
         next.c[k] = forget * state.c[k] + input * cell;
         next.h[k] = output * std::tanh(next.c[k]);
     }
     return next;
 }
 
-void SentenceReranker::NextLogits(const State& state, std::vector<float>& logits, float& logSum) const {
-    std::vector<float> projected(embed_);
-    for (std::uint32_t e = 0; e < embed_; ++e) {
-        const float* row = projection_ + std::size_t{e} * hidden_;
-        float sum = projectionBias_[e];
-        for (std::uint32_t k = 0; k < hidden_; ++k) sum += row[k] * state.h[k];
-        projected[e] = sum;
-    }
-    std::vector<std::int8_t> q;
-    const float sp = Quantize(projected, q);
-    std::vector<std::int32_t> dots(vocab_);
-    DotRows(embedding_, vocab_, embed_, q.data(), dots.data());
+void SentenceReranker::NextLogits(const State& state, Scratch& scratch, std::vector<float>& logits,
+                                  float& logSum) const {
+    scratch.projected.resize(embed_);
+    DotRowsFloat(projection_, embed_, hidden_, state.h.data(), projectionBias_, scratch.projected.data());
+    const float sp = Quantize(scratch.projected, scratch.qp);
+    scratch.dots.resize(vocab_);
+    DotRows(embedding_, vocab_, embed_, scratch.qp.data(), scratch.dots.data());
     logits.resize(vocab_);
-    float largest = -std::numeric_limits<float>::infinity();
-    for (std::uint32_t r = 0; r < vocab_; ++r) {
-        logits[r] = embeddingScale_[r] * sp * static_cast<float>(dots[r]);
-        largest = std::max(largest, logits[r]);
-    }
+    const float largest = ScaleAndMax(scratch.dots.data(), embeddingScale_, sp, vocab_, logits.data());
     logSum = largest + std::log(SumExp(logits.data(), vocab_, largest));
 }
-std::vector<double> SentenceReranker::LogProbabilities(std::span<const std::wstring> sentences,
-                                                       std::wstring_view context, Memory* memory) const {
+
+std::vector<double> SentenceReranker::Evaluate(std::span<const std::wstring> sentences, std::wstring_view context,
+                                               Memory* memory, bool relative) const {
     std::vector<double> result(sentences.size(), 0.0);
     if (!IsOpen() || sentences.empty()) return result;
-    if (memory) {
-        // At most this many pieces kept (each read one holds the model's
-        // state): past it, all is read again.
-        constexpr std::size_t kMostNodes = 2048;
-        auto& nodes = memory->nodes_;
-        if (nodes.empty() || memory->context_ != context || nodes.size() > kMostNodes) {
-            nodes.clear();
-            memory->context_ = std::wstring(context);
-            auto& root = nodes.emplace_back();
-            root.fresh = false;
-            root.state = Start(context);
-        }
-        std::vector<std::size_t> ends(sentences.size());
-        for (std::size_t s = 0; s < sentences.size(); ++s) {
-            auto pieces = Pieces(sentences[s]);
-            pieces.push_back(end_);
-            std::size_t at = 0;
-            for (const std::uint32_t piece : pieces) {
-                std::size_t next = 0;
-                for (const std::size_t child : nodes[at].children) {
-                    if (nodes[child].piece == piece) next = child;
-                }
-                if (next == 0) {
-                    next = nodes.size();
-                    nodes[at].children.push_back(next);
-                    Memory::Node child;
-                    child.piece = piece;
-                    child.parent = at;
-                    nodes.push_back(std::move(child));
-                }
-                at = next;
-            }
-            ends[s] = at;
-        }
-        // Each piece not read yet, after its parent (which comes first), as
-        // LogProbabilities reads them below: the same numbers.
-        std::vector<float> logits;
-        for (std::size_t at = 0; at < nodes.size(); ++at) {
-            const bool freshChild = std::any_of(nodes[at].children.begin(), nodes[at].children.end(),
-                                                [&](std::size_t child) { return nodes[child].fresh; });
-            if (!freshChild) continue;
-            if (!nodes[at].state) {
-                std::vector<std::size_t> path;
-                for (std::size_t up = at; !nodes[up].state; up = nodes[up].parent) path.push_back(up);
-                for (auto it = path.rbegin(); it != path.rend(); ++it) {
-                    nodes[*it].state = Step(*nodes[nodes[*it].parent].state, nodes[*it].piece);
-                }
-            }
-            float logSum = 0;
-            NextLogits(*nodes[at].state, logits, logSum);
-            for (const std::size_t child : nodes[at].children) {
-                if (!nodes[child].fresh) continue;
-                nodes[child].logProbability = nodes[at].logProbability + logits[nodes[child].piece] - logSum;
-                nodes[child].fresh = false;
-            }
-        }
-        for (std::size_t s = 0; s < sentences.size(); ++s) result[s] = nodes[ends[s]].logProbability;
-        return result;
+    Scratch scratch;
+    Memory local;
+    Memory& store = memory ? *memory : local;
+    constexpr std::size_t kMostNodes = 2048;
+    auto& nodes = store.nodes_;
+    if (nodes.empty() || store.context_ != context || nodes.size() > kMostNodes) {
+        nodes.clear();
+        store.context_ = std::wstring(context);
+        auto& root = nodes.emplace_back();
+        root.scored = true;
+        root.state = Start(context, scratch);
     }
-    // The sentences' pieces as a tree: what they share at the start is
-    // read once.
-    struct Node {
-        std::uint32_t piece{0};
-        std::vector<std::size_t> children;
-        double logProbability{0};
-    };
-    std::vector<Node> nodes(1);
     std::vector<std::size_t> ends(sentences.size());
     for (std::size_t s = 0; s < sentences.size(); ++s) {
         auto pieces = Pieces(sentences[s]);
@@ -389,28 +328,82 @@ std::vector<double> SentenceReranker::LogProbabilities(std::span<const std::wstr
             if (next == 0) {
                 next = nodes.size();
                 nodes[at].children.push_back(next);
-                nodes.push_back({piece, {}, 0});
+                Memory::Node child;
+                child.piece = piece;
+                child.parent = at;
+                nodes.push_back(std::move(child));
             }
             at = next;
         }
         ends[s] = at;
     }
-    std::vector<float> logits;
-    // Depth first, each node's state passed down once.
-    std::vector<std::pair<std::size_t, State>> stack;
-    stack.emplace_back(0, Start(context));
-    while (!stack.empty()) {
-        auto [at, state] = std::move(stack.back());
-        stack.pop_back();
-        float logSum = 0;
-        NextLogits(state, logits, logSum);
-        for (const std::size_t child : nodes[at].children) {
-            nodes[child].logProbability = nodes[at].logProbability + logits[nodes[child].piece] - logSum;
-            if (!nodes[child].children.empty()) stack.emplace_back(child, Step(state, nodes[child].piece));
+    // Lowest common ancestor of all sentences in this call: when only score
+    // differences matter (`relative`), edges above `lca` contribute the exact
+    // same constant to every sentence and need no NextLogits() call.
+    std::size_t lca = 0;
+    if (relative && !ends.empty()) {
+        auto pathToRoot = [&](std::size_t node) {
+            std::vector<std::size_t> path;
+            for (std::size_t u = node;; u = nodes[u].parent) {
+                path.push_back(u);
+                if (u == 0) break;
+            }
+            std::reverse(path.begin(), path.end());
+            return path;
+        };
+        auto common = pathToRoot(ends[0]);
+        std::size_t depth = common.size();
+        for (std::size_t s = 1; s < ends.size() && depth > 1; ++s) {
+            const auto path = pathToRoot(ends[s]);
+            std::size_t k = 0;
+            const std::size_t limit = std::min(depth, path.size());
+            while (k < limit && common[k] == path[k]) ++k;
+            depth = k;
+        }
+        lca = depth > 0 ? common[depth - 1] : 0;
+    }
+    // Mark nodes strictly below `lca` that belong to this batch and still
+    // need edgeLogProb.
+    std::vector<std::uint8_t> needed(nodes.size(), 0);
+    for (const std::size_t end : ends) {
+        for (std::size_t u = end; u != lca && !needed[u]; u = nodes[u].parent) {
+            needed[u] = 1;
+            if (u == 0) break;
         }
     }
-    for (std::size_t s = 0; s < sentences.size(); ++s) result[s] = nodes[ends[s]].logProbability;
+    for (std::size_t at = 0; at < nodes.size(); ++at) {
+        const bool needHere = std::any_of(nodes[at].children.begin(), nodes[at].children.end(),
+                                          [&](std::size_t child) { return needed[child] && !nodes[child].scored; });
+        if (!needHere) continue;
+        if (!nodes[at].state) {
+            std::vector<std::size_t> path;
+            for (std::size_t up = at; !nodes[up].state; up = nodes[up].parent) path.push_back(up);
+            for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                nodes[*it].state = Step(*nodes[nodes[*it].parent].state, nodes[*it].piece, scratch);
+            }
+        }
+        float logSum = 0;
+        NextLogits(*nodes[at].state, scratch, scratch.logits, logSum);
+        for (const std::size_t child : nodes[at].children) {
+            if (nodes[child].scored) continue;
+            nodes[child].edgeLogProb = static_cast<double>(scratch.logits[nodes[child].piece] - logSum);
+            nodes[child].scored = true;
+        }
+    }
+    for (std::size_t s = 0; s < sentences.size(); ++s) {
+        double sum = 0.0;
+        for (std::size_t u = ends[s]; u != lca; u = nodes[u].parent) {
+            sum += nodes[u].edgeLogProb;
+            if (u == 0) break;
+        }
+        result[s] = sum;
+    }
     return result;
+}
+
+std::vector<double> SentenceReranker::LogProbabilities(std::span<const std::wstring> sentences,
+                                                       std::wstring_view context, Memory* memory) const {
+    return Evaluate(sentences, context, memory, false);
 }
 
 std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, std::size_t ranked,
@@ -421,7 +414,7 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
     if (!IsOpen() || count + (sentences.size() - ranked) < 2 || count == 0) return 0;
     std::vector<std::wstring> read(sentences.begin(), sentences.begin() + static_cast<std::ptrdiff_t>(count));
     read.insert(read.end(), sentences.begin() + static_cast<std::ptrdiff_t>(ranked), sentences.end());
-    const auto logProbabilities = LogProbabilities(read, context, memory);
+    const auto logProbabilities = Evaluate(read, context, memory, true);
     const double readChars = static_cast<double>(CodePoints(sentences[0]) + (rampWithContext_ ? CodePoints(context) : 0));
     const double ramp = rampChars_ > 0 ? std::min(1.0, readChars / static_cast<double>(rampChars_)) : 1.0;
     std::size_t best = 0;
@@ -444,15 +437,19 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
 
 SentenceReranker::Reader::Reader(const SentenceReranker& model, std::wstring_view context) : model_(model) {
     auto& root = nodes_.emplace_back();
-    if (model_.IsOpen()) root.state = model_.Start(context);
+    if (model_.IsOpen()) {
+        Scratch scratch;
+        root.state = model_.Start(context, scratch);
+    }
 }
 
 const SentenceReranker::State& SentenceReranker::Reader::StateOf(std::size_t node) {
     // The nearest node with its state, then down from there.
     std::vector<std::size_t> path;
     for (std::size_t at = node; !nodes_[at].state; at = nodes_[at].parent) path.push_back(at);
+    Scratch scratch;
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
-        nodes_[*it].state = model_.Step(*nodes_[nodes_[*it].parent].state, nodes_[*it].piece);
+        nodes_[*it].state = model_.Step(*nodes_[nodes_[*it].parent].state, nodes_[*it].piece, scratch);
     }
     return *nodes_[node].state;
 }
@@ -461,6 +458,7 @@ double SentenceReranker::Reader::LogProbability(std::wstring_view text, bool end
     if (!model_.IsOpen()) return 0.0;
     auto pieces = model_.Pieces(text);
     if (end) pieces.push_back(model_.end_);
+    Scratch scratch;
     std::size_t at = 0;
     for (const std::uint32_t piece : pieces) {
         std::size_t next = 0;
@@ -470,7 +468,7 @@ double SentenceReranker::Reader::LogProbability(std::wstring_view text, bool end
         if (next == 0) {
             if (nodes_[at].logits.empty()) {
                 const State& state = StateOf(at);
-                model_.NextLogits(state, nodes_[at].logits, nodes_[at].logSum);
+                model_.NextLogits(state, scratch, nodes_[at].logits, nodes_[at].logSum);
             }
             next = nodes_.size();
             Node child;

@@ -22,6 +22,15 @@ enum class Simd { None, Ssse3, Avx2 };
 void DotRows(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vector,
              std::int32_t* out) noexcept;
 
+// Each of `rows` rows of `matrix` (n floats each, n a multiple of 8) dotted
+// with `vector` plus `bias[r]` (when non-null), into `out`.
+void DotRowsFloat(const float* matrix, std::size_t rows, std::size_t n, const float* vector, const float* bias,
+                  float* out) noexcept;
+
+// out[i] = scales[i] * scale * dots[i], returning max(out).
+[[nodiscard]] float ScaleAndMax(const std::int32_t* dots, const float* scales, float scale, std::size_t n,
+                                float* out) noexcept;
+
 // `values` as int8 and the scale that gives them back.
 float Quantize(const std::vector<float>& values, std::vector<std::int8_t>& out);
 

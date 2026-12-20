@@ -480,7 +480,7 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
     // the learned weights; others by the sentence model and the prior.
     const bool weighed = sentenceWeights_.on && !signals.empty();
     std::vector<std::pair<double, double>> scored;
-    std::size_t chosen = reranker_->Choose(checked, byCost, wholePenalty_, precedingText_,
+    std::size_t chosen = reranker_->Choose(checked, byCost, wholePenalty_, RerankerContext(),
                                            keepFeatures_ || weighed ? &scored : nullptr, &rerankerMemory_);
     if (!weighed && chosen != 0 && chosen < checked.size()) {
         const auto& pick = chosen < byCost ? sentences[chosen] : sentences[combined + chosen - byCost];
@@ -564,7 +564,7 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
     if (chosen >= byCost) chosen += combined - byCost;
     if (beamWidth_ > 0 && deltas && reranker_->IsOpen()) {
         // Phrase by phrase: each start read once, the likeliest kept.
-        SentenceReranker::Reader reader(*reranker_, precedingText_);
+        SentenceReranker::Reader reader(*reranker_, RerankerContext());
         const auto asRead = [](std::wstring text) { return ForSentenceModel(std::move(text)); };
         struct Start {
             std::vector<std::size_t> picks;

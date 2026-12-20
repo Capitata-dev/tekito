@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 // GCC and Clang compile intrinsics only in functions built for them (MSVC
 // takes them anywhere); each kernel is its own function, so the rest stays
@@ -115,10 +116,53 @@ float SumExp(const float* x, std::size_t n, float shift) noexcept {
 namespace {
 
 TEKITO_TARGET("avx2")
+std::int32_t HorizontalSum256(__m256i sum) noexcept {
+    __m128i half = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
+    half = _mm_add_epi32(half, _mm_shuffle_epi32(half, _MM_SHUFFLE(1, 0, 3, 2)));
+    half = _mm_add_epi32(half, _mm_shuffle_epi32(half, _MM_SHUFFLE(2, 3, 0, 1)));
+    return _mm_cvtsi128_si32(half);
+}
+
+TEKITO_TARGET("avx2")
+float HorizontalSumPs256(__m256 sum) noexcept {
+    __m128 half = _mm_add_ps(_mm256_castps256_ps128(sum), _mm256_extractf128_ps(sum, 1));
+    half = _mm_add_ps(half, _mm_movehl_ps(half, half));
+    half = _mm_add_ss(half, _mm_shuffle_ps(half, half, 1));
+    return _mm_cvtss_f32(half);
+}
+
+TEKITO_TARGET("avx2")
 void DotRowsAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vector,
                  std::int32_t* out) noexcept {
     const __m256i ones = _mm256_set1_epi16(1);
-    for (std::size_t r = 0; r < rows; ++r) {
+    std::size_t r = 0;
+    for (; r + 4 <= rows; r += 4) {
+        const std::int8_t* row0 = matrix + r * n;
+        const std::int8_t* row1 = row0 + n;
+        const std::int8_t* row2 = row1 + n;
+        const std::int8_t* row3 = row2 + n;
+        __m256i sum0 = _mm256_setzero_si256();
+        __m256i sum1 = _mm256_setzero_si256();
+        __m256i sum2 = _mm256_setzero_si256();
+        __m256i sum3 = _mm256_setzero_si256();
+        for (std::size_t i = 0; i < n; i += 32) {
+            const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(vector + i));
+            const __m256i av = _mm256_abs_epi8(v);
+            const __m256i w0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row0 + i));
+            const __m256i w1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row1 + i));
+            const __m256i w2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row2 + i));
+            const __m256i w3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row3 + i));
+            sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(_mm256_maddubs_epi16(av, _mm256_sign_epi8(w0, v)), ones));
+            sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(_mm256_maddubs_epi16(av, _mm256_sign_epi8(w1, v)), ones));
+            sum2 = _mm256_add_epi32(sum2, _mm256_madd_epi16(_mm256_maddubs_epi16(av, _mm256_sign_epi8(w2, v)), ones));
+            sum3 = _mm256_add_epi32(sum3, _mm256_madd_epi16(_mm256_maddubs_epi16(av, _mm256_sign_epi8(w3, v)), ones));
+        }
+        out[r] = HorizontalSum256(sum0);
+        out[r + 1] = HorizontalSum256(sum1);
+        out[r + 2] = HorizontalSum256(sum2);
+        out[r + 3] = HorizontalSum256(sum3);
+    }
+    for (; r < rows; ++r) {
         const std::int8_t* row = matrix + r * n;
         __m256i sum = _mm256_setzero_si256();
         for (std::size_t i = 0; i < n; i += 32) {
@@ -127,11 +171,62 @@ void DotRowsAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, con
             const __m256i pairs = _mm256_maddubs_epi16(_mm256_abs_epi8(v), _mm256_sign_epi8(w, v));
             sum = _mm256_add_epi32(sum, _mm256_madd_epi16(pairs, ones));
         }
-        __m128i half = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
-        half = _mm_add_epi32(half, _mm_shuffle_epi32(half, _MM_SHUFFLE(1, 0, 3, 2)));
-        half = _mm_add_epi32(half, _mm_shuffle_epi32(half, _MM_SHUFFLE(2, 3, 0, 1)));
-        out[r] = _mm_cvtsi128_si32(half);
+        out[r] = HorizontalSum256(sum);
     }
+}
+
+TEKITO_TARGET("avx2")
+void DotRowsFloatAvx2(const float* matrix, std::size_t rows, std::size_t n, const float* vector, const float* bias,
+                      float* out) noexcept {
+    std::size_t r = 0;
+    for (; r + 4 <= rows; r += 4) {
+        const float* row0 = matrix + r * n;
+        const float* row1 = row0 + n;
+        const float* row2 = row1 + n;
+        const float* row3 = row2 + n;
+        __m256 sum0 = _mm256_setzero_ps();
+        __m256 sum1 = _mm256_setzero_ps();
+        __m256 sum2 = _mm256_setzero_ps();
+        __m256 sum3 = _mm256_setzero_ps();
+        for (std::size_t i = 0; i < n; i += 8) {
+            const __m256 v = _mm256_loadu_ps(vector + i);
+            sum0 = _mm256_add_ps(sum0, _mm256_mul_ps(_mm256_loadu_ps(row0 + i), v));
+            sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(_mm256_loadu_ps(row1 + i), v));
+            sum2 = _mm256_add_ps(sum2, _mm256_mul_ps(_mm256_loadu_ps(row2 + i), v));
+            sum3 = _mm256_add_ps(sum3, _mm256_mul_ps(_mm256_loadu_ps(row3 + i), v));
+        }
+        out[r] = (bias ? bias[r] : 0.0f) + HorizontalSumPs256(sum0);
+        out[r + 1] = (bias ? bias[r + 1] : 0.0f) + HorizontalSumPs256(sum1);
+        out[r + 2] = (bias ? bias[r + 2] : 0.0f) + HorizontalSumPs256(sum2);
+        out[r + 3] = (bias ? bias[r + 3] : 0.0f) + HorizontalSumPs256(sum3);
+    }
+    for (; r < rows; ++r) {
+        const float* row = matrix + r * n;
+        __m256 sum = _mm256_setzero_ps();
+        for (std::size_t i = 0; i < n; i += 8) {
+            sum = _mm256_add_ps(sum, _mm256_mul_ps(_mm256_loadu_ps(row + i), _mm256_loadu_ps(vector + i)));
+        }
+        out[r] = (bias ? bias[r] : 0.0f) + HorizontalSumPs256(sum);
+    }
+}
+
+TEKITO_TARGET("avx2")
+float ScaleAndMaxAvx2(const std::int32_t* dots, const float* scales, float scale, std::size_t n, float* out,
+                      std::size_t& i) noexcept {
+    const __m256 vs = _mm256_set1_ps(scale);
+    __m256 vmax = _mm256_set1_ps(-3.402823466e+38f);
+    for (; i + 8 <= n; i += 8) {
+        const __m256 d = _mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(dots + i)));
+        const __m256 s = _mm256_mul_ps(_mm256_loadu_ps(scales + i), vs);
+        const __m256 v = _mm256_mul_ps(s, d);
+        _mm256_storeu_ps(out + i, v);
+        vmax = _mm256_max_ps(vmax, v);
+    }
+    alignas(32) float lanes[8];
+    _mm256_store_ps(lanes, vmax);
+    float largest = lanes[0];
+    for (int k = 1; k < 8; ++k) largest = std::max(largest, lanes[k]);
+    return largest;
 }
 
 TEKITO_TARGET("ssse3")
@@ -171,6 +266,31 @@ void DotRows(const std::int8_t* matrix, std::size_t rows, std::size_t n, const s
         for (std::size_t i = 0; i < n; ++i) sum += static_cast<std::int32_t>(matrix[r * n + i]) * vector[i];
         out[r] = sum;
     }
+}
+
+void DotRowsFloat(const float* matrix, std::size_t rows, std::size_t n, const float* vector, const float* bias,
+                  float* out) noexcept {
+    if (CurrentSimd() == Simd::Avx2 && n % 8 == 0) {
+        DotRowsFloatAvx2(matrix, rows, n, vector, bias, out);
+        return;
+    }
+    for (std::size_t r = 0; r < rows; ++r) {
+        const float* row = matrix + r * n;
+        float sum = bias ? bias[r] : 0.0f;
+        for (std::size_t i = 0; i < n; ++i) sum += row[i] * vector[i];
+        out[r] = sum;
+    }
+}
+
+float ScaleAndMax(const std::int32_t* dots, const float* scales, float scale, std::size_t n, float* out) noexcept {
+    std::size_t i = 0;
+    float largest = -std::numeric_limits<float>::infinity();
+    if (CurrentSimd() == Simd::Avx2 && n >= 8) largest = ScaleAndMaxAvx2(dots, scales, scale, n, out, i);
+    for (; i < n; ++i) {
+        out[i] = scales[i] * scale * static_cast<float>(dots[i]);
+        largest = std::max(largest, out[i]);
+    }
+    return largest;
 }
 
 // `values` as int8 and the scale that gives them back.

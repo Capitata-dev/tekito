@@ -6,7 +6,7 @@
 namespace tekito::japanese {
 
 bool JapaneseComposer::FixSlips() {
-    auto fix = BestSlipFix(Keys(false), phrases_, context_, WordsWithEnglish(), precedingText_, &rerankerMemory_);
+    auto fix = BestSlipFix(Keys(false), phrases_, context_, WordsWithEnglish(), RerankerContext(), &rerankerMemory_);
     if (!fix) return false;
     phrases_ = std::move(fix->phrases);
     conversionReading_ = std::move(fix->reading);
@@ -260,7 +260,7 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
                 for (const auto& p : phrases_) shown += PhraseText(p);
                 std::vector<std::wstring> sentences{shown};
                 for (const auto& c : wholeInput) sentences.push_back(c.text);
-                const auto scores = reranker_->LogProbabilities(sentences, precedingText_, &rerankerMemory_);
+                const auto scores = reranker_->LogProbabilities(sentences, RerankerContext(), &rerankerMemory_);
                 // ln p: ありがとうございます over ありがようございます by 10 and
                 // more; 会議 over 介護 by a few.
                 constexpr double kWholeSlipLikely = 6.0;
@@ -307,7 +307,7 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
                 constexpr double kResplitNats = 0.0;
                 std::vector<std::wstring> sentences{shownText};
                 for (std::size_t i = 0; i < heads.size() && i < kHeads; ++i) sentences.push_back(heads[i].text + rest);
-                const auto scores = reranker_->LogProbabilities(sentences, precedingText_, &rerankerMemory_);
+                const auto scores = reranker_->LogProbabilities(sentences, RerankerContext(), &rerankerMemory_);
                 for (std::size_t i = 2; i < scores.size(); ++i) {
                     if (scores[i] > scores[head + 1]) head = i - 1;
                 }

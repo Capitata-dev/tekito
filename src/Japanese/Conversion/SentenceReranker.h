@@ -71,14 +71,34 @@ private:
         std::uint32_t id;
         float score;
     };
+    struct PieceHash {
+        using is_transparent = void;
+        std::size_t operator()(std::wstring_view text) const noexcept {
+            return std::hash<std::wstring_view>{}(text);
+        }
+    };
+    struct PieceEqual {
+        using is_transparent = void;
+        bool operator()(std::wstring_view a, std::wstring_view b) const noexcept { return a == b; }
+    };
     struct State {
         std::vector<float> h, c;
     };
+    struct Scratch {
+        std::vector<float> x, g, projected, logits;
+        std::vector<std::int8_t> qx, qh, qp;
+        std::vector<std::int32_t> fromInput, fromHidden, dots;
+    };
 
-    [[nodiscard]] State Start(std::wstring_view context = {}) const;
-    [[nodiscard]] State Step(const State& state, std::uint32_t piece) const;
+    [[nodiscard]] State Start(std::wstring_view context, Scratch& scratch) const;
+    [[nodiscard]] State Step(const State& state, std::uint32_t piece, Scratch& scratch) const;
     // ln p of every piece after `state`'s, as logits less their log-sum.
-    void NextLogits(const State& state, std::vector<float>& logits, float& logSum) const;
+    void NextLogits(const State& state, Scratch& scratch, std::vector<float>& logits, float& logSum) const;
+    // Log probabilities of `sentences` after `context`; when `relative` is
+    // true, skips scoring the common prefix shared by all sentences (all
+    // returned scores shift by the same constant, so differences are exact).
+    [[nodiscard]] std::vector<double> Evaluate(std::span<const std::wstring> sentences, std::wstring_view context,
+                                               Memory* memory, bool relative) const;
 
     MappedFile file_;
     std::uint32_t vocab_{0}, embed_{0}, hidden_{0};
@@ -95,7 +115,7 @@ private:
     const float* projection_{nullptr};
     const float* projectionBias_{nullptr};
 
-    std::unordered_map<std::wstring, Piece> pieces_;
+    std::unordered_map<std::wstring, Piece, PieceHash, PieceEqual> pieces_;
     std::size_t longestPiece_{0};
     std::uint32_t bytePiece_[256]{};
     std::uint32_t separator_{3}, end_{2};
@@ -114,9 +134,9 @@ private:
         std::uint32_t piece{0};
         std::size_t parent{0};
         std::vector<std::size_t> children;
-        double logProbability{0};
-        // Not read yet: its log probability is to be worked out.
-        bool fresh{true};
+        double edgeLogProb{0};
+        // False until edgeLogProb has been computed from parent's state.
+        bool scored{false};
         std::optional<State> state;
     };
     std::wstring context_;

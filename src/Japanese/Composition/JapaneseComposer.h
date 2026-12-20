@@ -450,6 +450,11 @@ public:
     // What was committed lately, as the AI model reads it before the
     // sentence (SetAiJudge); in memory only, and gone with ForgetContext.
     [[nodiscard]] const std::wstring& RecentText() const noexcept { return recentText_; }
+    // The text before the caret as read from the app, or what TEKITO just
+    // committed when the app gave none.
+    [[nodiscard]] const std::wstring& RerankerContext() const noexcept {
+        return precedingText_.empty() ? recentText_ : precedingText_;
+    }
     // Evaluations: what the writer wrote just before, as if committed.
     void SetRecentText(std::wstring text) { recentText_ = std::move(text); }
     // The text before the caret in the document, read as typing starts: it

@@ -3155,6 +3155,51 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
     const std::wstring alone[] = {L"今日は☃"};
     Require(reranker.Choose(alone) == 0, "one sentence is kept");
 
+    // Relative Choose() skips scoring the shared prefix and agrees with full
+    // LogProbabilities() on score differences, even when Memory is reused
+    // across calls with different common-prefix depths.
+    {
+        tekito::japanese::SentenceReranker::Memory memory;
+        const std::wstring sharedLong[] = {L"abc 12 今日は☃", L"abc 12 abc 12"};
+        const std::wstring sharedShort[] = {L"abc 12 今日は☃", L"今日は☃"};
+        const auto fullLong = reranker.LogProbabilities(sharedLong, L"abc", nullptr);
+        std::vector<std::pair<double, double>> relLong;
+        const std::size_t pickLong = reranker.Choose(sharedLong, 2, 0.0, L"abc", &relLong, &memory);
+        Require(relLong.size() == 2, "relative Choose fills scores");
+        Require(std::abs((relLong[1].first - relLong[0].first) - (fullLong[1] - fullLong[0])) < 1e-6,
+                "relative score delta matches full log probabilities on shared prefix");
+        Require(pickLong == reranker.Choose(sharedLong, 2, 0.0, L"abc", nullptr, nullptr),
+                "Choice with memory matches stateless Choice");
+        // Now call with a shallower common prefix on the same Memory, then
+        // full LogProbabilities() on the same Memory to verify unscored cached
+        // prefix edges are filled in on demand.
+        std::vector<std::pair<double, double>> relShort;
+        const std::size_t pickShort = reranker.Choose(sharedShort, 2, 0.0, L"abc", &relShort, &memory);
+        const auto fullShort = reranker.LogProbabilities(sharedShort, L"abc", &memory);
+        const auto fullShortFresh = reranker.LogProbabilities(sharedShort, L"abc", nullptr);
+        Require(pickShort == reranker.Choose(sharedShort, 2, 0.0, L"abc", nullptr, nullptr),
+                "Choice with shallower prefix matches stateless Choice");
+        Require(std::abs((relShort[1].first - relShort[0].first) - (fullShortFresh[1] - fullShortFresh[0])) < 1e-6,
+                "relative score delta matches after shallower prefix");
+        Require(std::abs(fullShort[0] - fullShortFresh[0]) < 1e-6 &&
+                    std::abs(fullShort[1] - fullShortFresh[1]) < 1e-6,
+                "full LogProbabilities fills unscored cached prefix edges");
+    }
+
+    // RerankerContext falls back to recentText_ when precedingText_ is empty.
+    {
+        JapaneseComposer ctx(&table);
+        RequireText(ctx.RerankerContext(), L"", "context starts empty");
+        ctx.SetRecentText(L"直前の文");
+        RequireText(ctx.RerankerContext(), L"直前の文", "falls back to recent committed text");
+        ctx.SetPrecedingText(L"アプリの文");
+        RequireText(ctx.RerankerContext(), L"アプリの文", "prefers preceding text from the app");
+        ctx.SetPrecedingText(L"");
+        RequireText(ctx.RerankerContext(), L"直前の文", "falls back again when app text is empty");
+        ctx.ForgetContext();
+        RequireText(ctx.RerankerContext(), L"", "ForgetContext clears both");
+    }
+
     // The composer: the check only picks among the phrases' candidates, and
     // its switch turns it off.
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
