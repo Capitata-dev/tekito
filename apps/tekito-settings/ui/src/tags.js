@@ -44,6 +44,10 @@ export const settingTags = {
   // 一般: apps and the rest
   excludedApps: [...ALL, "apps"],
   companion: ["look"],
+  companionElsewhere: ["look"],
+  companionLocked: ["look"],
+  companionLook: ["look"],
+  companionSize: ["look"],
   settingsCode: [],
   language: ["look"],
   // 変換

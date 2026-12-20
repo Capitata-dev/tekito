@@ -71,6 +71,11 @@ const Setting kSettings[] = {
     TEKITO_SWITCH(Common, "rainbow_accent", L"rainbowAccent", rainbowAccent, nullptr),
     TEKITO_SWITCH(Common, "cat_sounds", L"catSounds", catSounds, nullptr),
     TEKITO_SWITCH(Common, "desktop_companion", L"desktopCompanion", desktopCompanion, nullptr),
+    TEKITO_SWITCH(Common, "desktop_companion_shown", nullptr, companionShown, nullptr),
+    TEKITO_SWITCH(Common, "desktop_companion_hide_elsewhere", L"companionHideElsewhere", companionHideElsewhere, nullptr),
+    TEKITO_SWITCH(Common, "desktop_companion_locked", L"companionLocked", companionLocked, nullptr),
+    TEKITO_NUMBER(Common, "desktop_companion_look", L"companionLook", companionLook, 0, 1, nullptr),
+    TEKITO_NUMBER(Common, "desktop_companion_size", L"companionSize", companionSize, 0, 2, nullptr),
     TEKITO_NUMBER(Common, "ui_language", L"uiLanguage", uiLanguage, 0, 2, nullptr),
     // Kept by TEKITO itself: the modes last used.
     Setting{"default_input_mode", nullptr, SettingGroup::Common, false, 0, 0,

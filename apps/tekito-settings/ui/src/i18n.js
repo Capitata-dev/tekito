@@ -102,6 +102,10 @@ const en = {
     language: { title: "Language", system: "Match Windows" },
     rainbow: { title: "Rainbow", description: "The accent color goes round the rainbow." },
     companion: { title: "Rubi, the desktop companion", description: "Shows the mode in its color, and what a word dropped on it reads and means." },
+    companionElsewhere: { title: "Hide the companion with other keyboards", description: "The companion is hidden while another keyboard is in use." },
+    companionLocked: { title: "Keep the companion in place", description: "Dragging no longer moves it." },
+    companionLook: { title: "Companion look", description: "Text shows the mode by name, without color or motion.", character: "Character", text: "Text" },
+    companionSize: { title: "Companion size", small: "Small", medium: "Medium", large: "Large" },
     cat: { title: "Cat", description: "Each key you type meows." },
     excluded: {
       title: "Apps where TEKITO is off",
@@ -553,6 +557,10 @@ const ja = {
     language: { title: "表示言語", system: "Windows に合わせる" },
     rainbow: { title: "レインボー", description: "アクセントカラーが虹色に変わり続けます" },
     companion: { title: "コンパニオンのルビ", description: "今のモードが色で表示され、ドラッグした言葉の読みと意味を調べられます" },
+    companionElsewhere: { title: "ほかのキーボードではコンパニオンを隠す", description: "TEKITO 以外のキーボードを使っている間は表示されません" },
+    companionLocked: { title: "コンパニオンの位置を固定", description: "ドラッグしても動きません" },
+    companionLook: { title: "コンパニオンの見た目", description: "文字では、色や動きなしでモード名が表示されます", character: "キャラクター", text: "文字" },
+    companionSize: { title: "コンパニオンの大きさ", small: "小", medium: "中", large: "大" },
     cat: { title: "ねこ", description: "キーを押すたびに、ねこが鳴きます" },
     excluded: {
       title: "TEKITO を使わないアプリ",

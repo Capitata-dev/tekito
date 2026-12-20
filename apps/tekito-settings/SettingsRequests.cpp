@@ -35,6 +35,8 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
             known = false;
         } else {
             setting->set(settings_, setting->isSwitch ? (value ? 1 : 0) : integerValue);
+            // Turned on: shown, even if it was put away before.
+            if (key == L"desktopCompanion" && value) settings_.companionShown = true;
             // Off: the kept conversions go too (0: all of them).
             if (key == L"keepRecentConversions" && !value && repository_) (void)repository_->ForgetRecentConversion(0);
         }

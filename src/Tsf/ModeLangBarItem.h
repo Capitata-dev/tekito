@@ -24,7 +24,7 @@ public:
     ModeLangBarItem(HINSTANCE instance, ModeGetter getMode, ModeSetter setMode,
                     ModeGetter toggledMode, Query japaneseProfile, SettingsLauncher launchSettings,
                     Query japaneseUi, Query mixedAvailable, Query secret, Switch setSecret,
-                    Query privateWindow);
+                    Query privateWindow, Query companionOn, Query companionShown, Switch showCompanion);
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override;
     ULONG STDMETHODCALLTYPE AddRef() override;
@@ -55,6 +55,10 @@ private:
     [[nodiscard]] bool Secret() const { return secret_ && secret_(); }
     // Typing in a private window, where nothing is learned (as Settings has it).
     [[nodiscard]] bool PrivateWindow() const { return privateWindow_ && privateWindow_(); }
+    // The desktop companion: turned on in Settings, then shown or put away
+    // from the menu.
+    [[nodiscard]] bool CompanionOn() const { return companionOn_ && companionOn_(); }
+    [[nodiscard]] bool CompanionShown() const { return companionShown_ && companionShown_(); }
     [[nodiscard]] const wchar_t* Text(const wchar_t* english, const wchar_t* japanese) const;
     void ShowContextMenu(POINT point);
 
@@ -71,6 +75,9 @@ private:
     Query secret_;
     Switch setSecret_;
     Query privateWindow_;
+    Query companionOn_;
+    Query companionShown_;
+    Switch showCompanion_;
     ITfLangBarItemSink* sink_{nullptr};
 };
 

@@ -3530,6 +3530,13 @@ void TestRuntimeModeState() {
             "secret mode is shared by every client, as a mode change");
     first.SetSecret(false);
     Require(!second.Secret(), "and turned off for all");
+    Require(second.ActiveProcess() == 0, "no process types with TEKITO at first");
+    first.SetActiveProcess(40);
+    Require(second.ActiveProcess() == 40, "the process TEKITO types in is shared");
+    second.ClearActiveProcess(41);
+    Require(first.ActiveProcess() == 40, "put away in another process, it stays");
+    second.ClearActiveProcess(40);
+    Require(first.ActiveProcess() == 0, "put away there, none");
 }
 
 }  // namespace

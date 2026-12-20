@@ -321,6 +321,19 @@ struct UserSettings {
     // The companion on the desktop (TEKITO.exe --companion, started with
     // Windows while on).
     bool desktopCompanion{false};
+    // While it is on: shown, or put away for now (its own menu and the
+    // taskbar mode button's); turning it on shows it.
+    bool companionShown{true};
+    // Hidden while the app in front types with a keyboard other than
+    // TEKITO's.
+    bool companionHideElsewhere{true};
+    // Dragging leaves it where it is.
+    bool companionLocked{false};
+    // 0 = the character; 1 = the mode's name as text, in the Windows theme,
+    // still.
+    int companionLook{0};
+    // 0 = small, 1 = medium, 2 = large.
+    int companionSize{1};
     // The last Japanese conversions are kept (in user.db, the newest 30,
     // none from private windows) for Settings to list and report.
     bool keepRecentConversions{true};

@@ -12,6 +12,7 @@
 #include "UserData/UserDataRepository.h"
 
 #include <d2d1_1.h>
+#include <dwrite.h>
 #include <ole2.h>
 #include <shellapi.h>
 #include <wrl/client.h>
@@ -28,6 +29,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 using Microsoft::WRL::ComPtr;
@@ -46,13 +48,17 @@ constexpr wchar_t kPlaceKey[] = L"Software\\TEKITO\\Companion";
 constexpr float kSize = 88.0f;
 constexpr float kHeadroom = 0.08f;
 constexpr float kCornerGap = 24.0f;
+// Small, medium and large (Settings): the character's size, and the text
+// look's height, in DIPs.
+constexpr float kCharacterSizes[] = {64.0f, kSize, 112.0f};
+constexpr float kTextHeights[] = {22.0f, 28.0f, 36.0f};
 // Pixels the pointer moves before a press becomes a drag.
 constexpr int kDragSlop = 4;
 constexpr UINT kFrameMilliseconds = 33;
 constexpr UINT_PTR kFrameTimer = 1;
 // Settings, secret mode and full-screen apps are looked at every second.
 constexpr UINT_PTR kCheckTimer = 2;
-constexpr UINT kCheckMilliseconds = 1000;
+constexpr UINT kCheckMilliseconds = 250;
 
 // As on Home (mascot.jsx, styles.css), in the drawing's units and seconds.
 constexpr float kLinePen = 30.0f;
@@ -96,6 +102,7 @@ constexpr UINT kMenuSecret = 3;
 constexpr UINT kMenuWords = 4;
 constexpr UINT kMenuReport = 5;
 constexpr UINT kMenuLookUp = 6;
+constexpr UINT kMenuLock = 7;
 constexpr UINT kMenuMode = 16;
 
 // The mode it shows with its color, as the taskbar's mode icons: Auto blue
@@ -213,6 +220,15 @@ bool AnimationsEnabled() {
     BOOL enabled = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
     return enabled != FALSE;
+}
+
+// Apps in the dark theme (Windows settings), as the notes beside it go.
+bool DarkApps() {
+    DWORD value = 1;
+    DWORD size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS &&
+           value == 0;
 }
 
 // Full-screen apps, presentations and quiet hours: no companion over them.
@@ -374,6 +390,13 @@ public:
         if (GetEnvironmentVariableW(L"TEKITO_COMPANION_LOOK", look, 4) > 0) forcedLook_ = std::clamp(_wtoi(look), 0, 3);
         // TEKITO_COMPANION_FIDGETS=1: something of its own every 2 to 3 seconds.
         if (GetEnvironmentVariableW(L"TEKITO_COMPANION_FIDGETS", nullptr, 0) > 0) fidgetEvery_ = {2.0, 3.0};
+        // TEKITO_COMPANION_TEXT=<0-2>: the text look in that size, whatever
+        // Settings has.
+        wchar_t text[4]{};
+        if (GetEnvironmentVariableW(L"TEKITO_COMPANION_TEXT", text, 4) > 0) {
+            settings_.companionLook = 1;
+            settings_.companionSize = std::clamp(_wtoi(text), 0, 2);
+        }
 #endif
         if (!settings_.desktopCompanion && !preview_) return false;
         // Seeding a new session as Settings does (it may start first).
@@ -384,9 +407,12 @@ public:
             tekito::userdata::StartMode(settings_, settings_.lastJapaneseProfileMode));
         modeGeneration_ = runtime_->ModeGeneration();
         settingsGeneration_ = runtime_->SettingsGeneration();
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf())) || !BuildShapes()) {
+        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf())) || !BuildShapes() ||
+            FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                       reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
             return false;
         }
+        dark_ = DarkApps();
 
         WNDCLASSEXW windowClass{sizeof(windowClass)};
         windowClass.lpfnWndProc = &Companion::WindowProc;
@@ -459,7 +485,9 @@ private:
             if (pressed_) {
                 POINT now;
                 GetCursorPos(&now);
-                if (!dragging_ && (std::abs(now.x - pressedAt_.x) > kDragSlop || std::abs(now.y - pressedAt_.y) > kDragSlop)) {
+                // Kept in place: a press is a click only.
+                if (!dragging_ && !settings_.companionLocked &&
+                    (std::abs(now.x - pressedAt_.x) > kDragSlop || std::abs(now.y - pressedAt_.y) > kDragSlop)) {
                     dragging_ = true;
                     bubble_.Hide();
                 }
@@ -537,8 +565,12 @@ private:
 
     void Resize(UINT dpi) {
         scale_ = static_cast<float>(dpi ? dpi : 96) / 96.0f;
-        width_ = static_cast<int>(std::lround(kSize * scale_));
-        height_ = static_cast<int>(std::lround(kSize * (1 + kHeadroom) * scale_));
+        const int size = std::clamp(settings_.companionSize, 0, 2);
+        drawn_.clear();
+        if (!TextLook() || !SizeText(kTextHeights[size])) {
+            width_ = static_cast<int>(std::lround(kCharacterSizes[size] * scale_));
+            height_ = static_cast<int>(std::lround(kCharacterSizes[size] * (1 + kHeadroom) * scale_));
+        }
         if (bitmap_) {
             SelectObject(memory_, previous_);
             DeleteObject(bitmap_);
@@ -564,6 +596,130 @@ private:
         zBrush_.Reset();
         target_->CreateSolidColorBrush(Color(tekito::companion::kRingStops[1].rgb), &zBrush_);
         return zBrush_ && SUCCEEDED(target_->CreateSolidColorBrush(Color(0xffffff), &white_));
+    }
+
+    // --- the text look --------------------------------------------------
+
+    [[nodiscard]] bool TextLook() const { return settings_.companionLook == 1; }
+
+    // The mode's name: what the menu calls it, or off for another keyboard.
+    [[nodiscard]] std::wstring Label() const {
+        const bool japanese = tekito::userdata::UseJapaneseUi(settings_.uiLanguage);
+        if (profile_ == Profile::None) return japanese ? L"\u30aa\u30d5" : L"Off";
+        switch (shown_) {
+        case Shown::Japanese: return japanese ? L"\u65e5\u672c\u8a9e" : L"Japanese";
+        case Shown::Mixed: return japanese ? L"\u307e\u305c\u6253\u3061" : L"Mix";
+        case Shown::Off: return L"Direct";
+        default: return L"Auto";
+        }
+    }
+
+    // The text look's fonts, and its window as wide as the longest name
+    // (with room for secret mode's mark), `height` DIPs high. False if the
+    // fonts are not there.
+    bool SizeText(float height) {
+        labelFormat_.Reset();
+        markFormat_.Reset();
+        const float pixels = height * scale_;
+        // Windows 11's icon font, or Windows 10's.
+        ComPtr<IDWriteFontCollection> fonts;
+        UINT32 index = 0;
+        BOOL found = FALSE;
+        const wchar_t* icons = L"Segoe Fluent Icons";
+        if (SUCCEEDED(dwrite_->GetSystemFontCollection(&fonts)) && SUCCEEDED(fonts->FindFamilyName(icons, &index, &found)) &&
+            !found) {
+            icons = L"Segoe MDL2 Assets";
+        }
+        if (FAILED(dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                             DWRITE_FONT_STRETCH_NORMAL, pixels * 0.5f, L"ja-jp", &labelFormat_)) ||
+            FAILED(dwrite_->CreateTextFormat(icons, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                             DWRITE_FONT_STRETCH_NORMAL, pixels * 0.45f, L"ja-jp", &markFormat_))) {
+            return false;
+        }
+        for (auto* format : {labelFormat_.Get(), markFormat_.Get()}) {
+            format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+        const bool japanese = tekito::userdata::UseJapaneseUi(settings_.uiLanguage);
+        const std::wstring names[] = {japanese ? L"\u65e5\u672c\u8a9e" : L"Japanese",
+                                      japanese ? L"\u307e\u305c\u6253\u3061" : L"Mix", L"Auto", L"Direct",
+                                      japanese ? L"\u30aa\u30d5" : L"Off"};
+        float widest = 0.0f;
+        for (const auto& name : names) {
+            ComPtr<IDWriteTextLayout> layout;
+            DWRITE_TEXT_METRICS metrics{};
+            if (SUCCEEDED(dwrite_->CreateTextLayout(name.c_str(), static_cast<UINT32>(name.size()), labelFormat_.Get(),
+                                                    10000.0f, pixels, &layout)) &&
+                SUCCEEDED(layout->GetMetrics(&metrics))) {
+                widest = std::max(widest, metrics.widthIncludingTrailingWhitespace);
+            }
+        }
+        markWidth_ = pixels * 0.6f;
+        padding_ = pixels * 0.36f;
+        width_ = static_cast<int>(std::ceil(widest + markWidth_ + padding_ * 2));
+        height_ = static_cast<int>(std::lround(pixels));
+        return true;
+    }
+
+    // The mode's name on a plate in the Windows theme; drawn again only
+    // when something shown changes.
+    void DrawPlate() {
+        POINT pointer;
+        GetCursorPos(&pointer);
+        hover_ = pointer.x >= place_.x && pointer.x < place_.x + width_ && pointer.y >= place_.y &&
+                 pointer.y < place_.y + height_;
+        const bool lit = hover_ || dragging_ || dropHover_;
+        const std::wstring label = Label();
+        std::wstring key = label;
+        key += secret_ ? L'S' : L'-';
+        key += lit ? L'H' : L'-';
+        key += dark_ ? L'D' : L'-';
+        if (key == drawn_) return;
+        drawn_ = key;
+
+        const RECT bounds{0, 0, width_, height_};
+        target_->BindDC(memory_, &bounds);
+        target_->BeginDraw();
+        target_->Clear(D2D1::ColorF(0, 0, 0, 0));
+        target_->SetTransform(D2D1::Matrix3x2F::Identity());
+        // Text on a see-through window: grayscale, not ClearType.
+        target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        ComPtr<ID2D1SolidColorBrush> brush;
+        target_->CreateSolidColorBrush(Color(0xffffff), &brush);
+        if (!brush) {
+            target_->EndDraw();
+            return;
+        }
+        const float w = static_cast<float>(width_);
+        const float h = static_cast<float>(height_);
+        const float radius = h * 0.28f;
+        const D2D1_ROUNDED_RECT plate{{0.5f, 0.5f, w - 0.5f, h - 0.5f}, radius, radius};
+        brush->SetColor(dark_ ? (lit ? Color(0x383838) : Color(0x2c2c2c)) : (lit ? Color(0xf3f3f3) : Color(0xffffff)));
+        target_->FillRoundedRectangle(plate, brush.Get());
+        brush->SetColor(dark_ ? Color(0xffffff, 0.14f) : Color(0x000000, 0.14f));
+        target_->DrawRoundedRectangle(plate, brush.Get(), 1.0f);
+        // Direct and other keyboards' off: grayed, as nothing is converted.
+        const bool off = profile_ == Profile::None || shown_ == Shown::Off;
+        brush->SetColor(off ? (dark_ ? Color(0xa0a0a0) : Color(0x767676)) : (dark_ ? Color(0xffffff) : Color(0x1a1a1a)));
+        // Secret mode: an eye struck through (as the taskbar menu has it)
+        // before the name; the name stays in the middle.
+        if (secret_) {
+            const wchar_t mark[] = {wchar_t(0xED1A), 0};
+            target_->DrawTextW(mark, 1, markFormat_.Get(), D2D1::RectF(padding_ * 0.6f, 0, padding_ * 0.6f + markWidth_, h),
+                               brush.Get());
+        }
+        target_->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), labelFormat_.Get(),
+                           D2D1::RectF(markWidth_ * 0.5f, 0, w - markWidth_ * 0.5f, h), brush.Get(),
+                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        if (target_->EndDraw() == D2DERR_RECREATE_TARGET) {
+            target_.Reset();
+            white_.Reset();
+            zBrush_.Reset();
+            drawn_.clear();
+            return;
+        }
+        Show();
     }
 
     // The gradients in `look`'s colors, turned to `hue` degrees while
@@ -634,6 +790,10 @@ private:
         if (!hwnd_ || hidden_ || !memory_ || !EnsureTarget()) return;
         using namespace tekito::companion;
         CheckModes();
+        if (TextLook() && labelFormat_) {
+            DrawPlate();
+            return;
+        }
         const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count();
         constexpr double kPi = 3.14159265358979;
 
@@ -818,12 +978,22 @@ private:
         if (runtime_->SettingsGeneration() != settingsGeneration_) {
             settingsGeneration_ = runtime_->SettingsGeneration();
             tekito::userdata::UserSettings loaded;
+            const auto before = std::tuple{settings_.companionLook, settings_.companionSize, settings_.uiLanguage};
             if (repository_->LoadSettings(loaded)) settings_ = loaded;
             if (!settings_.desktopCompanion && !preview_) {
                 DestroyWindow(hwnd_);
                 return;
             }
+            // Another look or size (or the names in another language): its
+            // bottom right stays where it was.
+            if (before != std::tuple{settings_.companionLook, settings_.companionSize, settings_.uiLanguage}) {
+                const POINT corner{place_.x + width_, place_.y + height_};
+                Resize(GetDpiForWindow(hwnd_));
+                if (!KeepOnScreen({corner.x - width_, corner.y - height_})) MoveTo(DefaultPlace());
+                SavePlace();
+            }
         }
+        dark_ = DarkApps();
         rainbow_ = settings_.rainbowAccent;
         // How long since any key or pointer was used (not which: Windows
         // keeps the time), for sleepy and asleep; it wakes with a hop.
@@ -834,7 +1004,7 @@ private:
             if (drowsy_ && !drowsy) Cheer();
             drowsy_ = drowsy;
         }
-        if (ScreenBusy()) {
+        if (Away()) {
             if (!hidden_) {
                 hidden_ = true;
                 frameTimer_ = false;
@@ -847,6 +1017,42 @@ private:
             Draw();
             ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
         }
+    }
+
+    // Out of sight: put away, a full-screen app in front, or (as Settings
+    // has it) the app in front typing with another keyboard.
+    bool Away() {
+        if (!settings_.companionShown && !preview_) return true;
+        if (ScreenBusy()) return true;
+        return settings_.companionHideElsewhere && !preview_ && Elsewhere();
+    }
+
+    // Whether the app in front types with a keyboard other than TEKITO's:
+    // TEKITO keeps the process it types in. The window the keys go to counts
+    // too (another process's in WebView2 apps). Its own windows (its menu,
+    // its notes) leave it as it was.
+    bool Elsewhere() {
+        const HWND front = GetForegroundWindow();
+        DWORD process = 0;
+        if (!front || !GetWindowThreadProcessId(front, &process)) return elsewhere_;
+        if (process == GetCurrentProcessId()) return elsewhere_;
+        const DWORD typing = runtime_->ActiveProcess();
+        GUITHREADINFO info{sizeof(info)};
+        DWORD focused = 0;
+        if (GetGUIThreadInfo(0, &info) && info.hwndFocus) GetWindowThreadProcessId(info.hwndFocus, &focused);
+        elsewhere_ = typing == 0 || (process != typing && focused != typing);
+        return elsewhere_;
+    }
+
+    // A setting changed here, kept, and every app told.
+    template <typename Change>
+    void SaveSetting(Change change) {
+        tekito::userdata::UserSettings current;
+        if (!repository_->LoadSettings(current)) return;
+        change(current);
+        if (!repository_->SaveSettings(current)) return;
+        change(settings_);
+        runtime_->NotifySettingsChanged();
     }
 
     void CheckModes() {
@@ -974,7 +1180,8 @@ private:
     }
 
     // Right-click: the modes of the keyboard it shows, secret mode, adding a
-    // word, reporting a wrong conversion, Settings, and hiding it.
+    // word, reporting a wrong conversion, Settings, keeping it in place, and
+    // putting it away.
     void ShowMenu() {
         const bool japanese = tekito::userdata::UseJapaneseUi(settings_.uiLanguage);
         HMENU menu = CreatePopupMenu();
@@ -1009,7 +1216,9 @@ private:
         AppendMenuW(menu, MF_STRING, kMenuReport, japanese ? L"誤変換を報告する" : L"Report a wrong conversion");
         AppendMenuW(menu, MF_STRING, kMenuSettings, japanese ? L"設定を開く" : L"Open Settings");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kMenuHide, japanese ? L"ルビを非表示にする" : L"Hide Rubi");
+        AppendMenuW(menu, MF_STRING | (settings_.companionLocked ? MF_CHECKED : 0), kMenuLock,
+                    japanese ? L"位置を固定" : L"Keep in place");
+        AppendMenuW(menu, MF_STRING, kMenuHide, japanese ? L"コンパニオンを非表示にする" : L"Hide the companion");
         POINT at;
         GetCursorPos(&at);
         SetForegroundWindow(hwnd_);
@@ -1034,15 +1243,14 @@ private:
             OpenSettings(L"about");
         } else if (chosen == kMenuSettings) {
             OpenSettings();
+        } else if (chosen == kMenuLock) {
+            SaveSetting([](tekito::userdata::UserSettings& s) { s.companionLocked = !s.companionLocked; });
         } else if (chosen == kMenuHide) {
-            // The setting off, as from Settings.
-            tekito::userdata::UserSettings current;
-            if (repository_->LoadSettings(current)) {
-                current.desktopCompanion = false;
-                if (repository_->SaveSettings(current)) runtime_->NotifySettingsChanged();
-            }
-            SetCompanionAtStartup(false);
-            DestroyWindow(hwnd_);
+            // Put away for now, the setting left on: the taskbar mode
+            // button's menu shows it again.
+            Say(japanese ? L"タスクバーのモードメニューから再表示できます" : L"Show it again from the taskbar mode menu", L"", 5.0);
+            SaveSetting([](tekito::userdata::UserSettings& s) { s.companionShown = false; });
+            Check();
         }
     }
 
@@ -1102,6 +1310,14 @@ private:
     std::uint32_t settingsGeneration_{0};
 
     ComPtr<ID2D1Factory> factory_;
+    ComPtr<IDWriteFactory> dwrite_;
+    // The text look's fonts and measures (SizeText), and what it last drew.
+    ComPtr<IDWriteTextFormat> labelFormat_;
+    ComPtr<IDWriteTextFormat> markFormat_;
+    float markWidth_{0.0f};
+    float padding_{0.0f};
+    std::wstring drawn_;
+    bool dark_{false};
     ComPtr<ID2D1DCRenderTarget> target_;
     ComPtr<ID2D1PathGeometry> body_;
     ComPtr<ID2D1PathGeometry> ring_;
@@ -1159,6 +1375,8 @@ private:
     bool secret_{false};
     bool hover_{false};
     bool hidden_{false};
+    // The app in front typed with another keyboard when last known.
+    bool elsewhere_{false};
     bool frameTimer_{false};
     bool pressed_{false};
     bool dragging_{false};
