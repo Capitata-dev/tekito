@@ -176,7 +176,7 @@ $settingsStatic = @(Get-ChildItem -LiteralPath $settingsSource -Recurse -File |
 foreach ($required in "notices/THIRD_PARTY_NOTICES.md", "assets/candidates/glass-light.png") {
     if ($settingsStatic -notcontains $required) { throw "Settings page file is missing: $required" }
 }
-$settingsFiles = @("index.html") + @([regex]::Matches($settingsIndex, "assets/[^`"']+") | ForEach-Object { $_.Value }) +
+$settingsFiles = @("index.html") + @([regex]::Matches($settingsIndex, "assets/[^`"')\s]+") | ForEach-Object { $_.Value }) +
     $settingsStatic
 foreach ($file in $settingsFiles | Select-Object -Unique) {
     $source = Resolve-ChildPath $settingsSource $file
