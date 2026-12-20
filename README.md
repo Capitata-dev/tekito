@@ -217,7 +217,7 @@ shows every setting on one page.
 
 Your dictionary and what TEKITO learns can be encrypted under
 **Settings → Dictionary & learning**, with a recovery code. Rubi, TEKITO's companion,
-can also sit in a corner of the desktop, showing the mode in its color and
+can also sit in a corner of the desktop, showing the mode in its color or by name and
 what a word dropped on it reads and means (**Settings → General**). Settings,
 the setup program and TEKITO's messages are in English and Japanese.
 
@@ -232,7 +232,7 @@ NPU. See [the privacy notice](PRIVACY.md).
 
 ## Install
 
-Download `TEKITO-1.2.0-full-installer.exe` from
+Download `TEKITO-1.2.1-full-installer.exe` from
 [Releases](https://github.com/Capitata-dev/tekito/releases/latest) and run it.
 
 - **Add Japanese input** (on when Windows shows Japanese) downloads the
