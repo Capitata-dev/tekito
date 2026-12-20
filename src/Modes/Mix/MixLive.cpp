@@ -297,7 +297,7 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
 }
 
 std::optional<std::wstring> MixComposer::MixLiveText() const {
-    if (!mixLive_ || !chunkJudge_ || !converter_ || !Typing() || IsConverted() || caret_ != units_.size() ||
+    if (!mixLive_ || !chunkJudge_ || !converter_ || !Typing() || IsConverted() || !AtTypingEnd() ||
         mixKanaShown_ || HasAscii() || KanaTyped() || AddressShown()) {
         return std::nullopt;
     }

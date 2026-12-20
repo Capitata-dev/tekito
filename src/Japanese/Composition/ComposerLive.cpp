@@ -326,7 +326,7 @@ void JapaneseComposer::ShowLiveAtEnd() {
     if (!Live()) return;
     // The kana while the caret is inside the text; converted again once it
     // is back at the end.
-    kanaView_ = caret_ != units_.size();
+    kanaView_ = !AtTypingEnd();
     UpdateLive();
 }
 

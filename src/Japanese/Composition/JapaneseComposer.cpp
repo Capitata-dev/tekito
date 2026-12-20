@@ -492,6 +492,7 @@ void JapaneseComposer::ClearChunk() noexcept {
     conversionReading_.clear();
     readingKeys_.clear();
     caret_ = 0;
+    autoClosers_ = 0;
     pending_.clear();
     phrases_.clear();
     focus_ = 0;
