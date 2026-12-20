@@ -282,9 +282,15 @@ private:
     // After a commit: the caret past the closing bracket of the pair just
     // put in, when it is right before it (Japanese and Mix).
     void StepOutOfPair(ITfContext* context, TfEditCookie editCookie);
-    // The closing bracket InsertPairAtSelection put in last, and its text.
+    // Backspace with the caret between the pair InsertPairAtSelection just
+    // put in, nothing between them: whether it is so, and with `drop`, both
+    // brackets taken out (in every typing mode).
+    bool EmptyPairBackspace(ITfContext* context, WPARAM key, bool drop);
+    // The closing bracket InsertPairAtSelection put in last, and its text and
+    // its opening bracket's. Forgotten when the caret is moved by a key.
     ComPtr<ITfRange> pairClose_;
     std::wstring pairCloseText_;
+    std::wstring pairOpenText_;
     // The text before the composition, or before the caret without one.
     std::wstring CommitContext(ITfContext* context, TfEditCookie editCookie) const;
     // Ctrl+Backspace right after a Japanese commit: the text back in the composition.

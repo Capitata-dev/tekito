@@ -65,6 +65,11 @@ HRESULT TextService::OnTestKeyDown(ITfContext* context, WPARAM wParam, LPARAM lP
         *eaten = TRUE;
         return S_OK;
     }
+    // Backspace in an empty pair just put in: both brackets go (OnKeyDown).
+    if (EmptyPairBackspace(context, wParam, false)) {
+        *eaten = TRUE;
+        return S_OK;
+    }
     KeyInput input{};
     if (!TranslateKey(wParam, lParam, input) || !ResolveSpecialKey(context, input)) {
         *eaten = FALSE;
@@ -119,6 +124,11 @@ HRESULT TextService::OnKeyDown(ITfContext* context, WPARAM wParam, LPARAM lParam
     ModeKey modeKey;
     if (TranslateModeKey(wParam, modeKey)) {
         ApplyModeKey(context, modeKey);
+        *eaten = TRUE;
+        return S_OK;
+    }
+    if (EmptyPairBackspace(context, wParam, true)) {
+        NotePassedKey(VK_BACK);
         *eaten = TRUE;
         return S_OK;
     }
@@ -303,6 +313,8 @@ void TextService::NotePassedKey(WPARAM key) {
             NoteTyped(std::wstring_view(buffer, 1));
         } else {
             typedTail_.clear();
+            // The caret may have left the bracket pair just put in.
+            pairClose_.Reset();
         }
         break;
     }

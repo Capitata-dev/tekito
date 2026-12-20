@@ -192,6 +192,7 @@ HRESULT TextService::InsertPairAtSelection(ITfContext* context, TfEditCookie edi
     // goes before it.
     pairClose_.Reset();
     pairCloseText_.clear();
+    pairOpenText_ = open;
     ComPtr<ITfRange> closing;
     LONG shifted = 0;
     if (SUCCEEDED(inserted->Clone(closing.Put())) &&
@@ -232,6 +233,55 @@ HRESULT TextService::InsertPairAtSelection(ITfContext* context, TfEditCookie edi
         (void)SendInput(static_cast<UINT>(keys.size()), keys.data(), sizeof(INPUT));
     }
     return S_OK;
+}
+
+bool TextService::EmptyPairBackspace(ITfContext* context, WPARAM key, bool drop) {
+    if (key != VK_BACK || composition_ || !pairClose_ || pairOpenText_.empty() || !context ||
+        (GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000)) {
+        return false;
+    }
+    bool empty = false;
+    auto* session = new (std::nothrow) ReadEditSession([&](TfEditCookie editCookie) {
+        if (ReadRangeText(pairClose_.Get(), editCookie) != pairCloseText_) return;
+        TF_SELECTION selection{};
+        ULONG fetched = 0;
+        if (FAILED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) ||
+            fetched != 1 || !selection.range) {
+            return;
+        }
+        ComPtr<ITfRange> caret;
+        caret.Attach(selection.range);
+        BOOL collapsed = FALSE;
+        LONG order = 1;
+        if (FAILED(caret->IsEmpty(editCookie, &collapsed)) || !collapsed ||
+            FAILED(caret->CompareStart(editCookie, pairClose_.Get(), TF_ANCHOR_START, &order)) || order != 0) {
+            return;
+        }
+        // The opening bracket right before the caret, and the pair from it
+        // to the closing bracket's end.
+        ComPtr<ITfRange> pair;
+        LONG shifted = 0;
+        const auto open = static_cast<LONG>(pairOpenText_.size());
+        if (FAILED(caret->Clone(pair.Put())) || FAILED(pair->ShiftStart(editCookie, -open, &shifted, nullptr)) ||
+            shifted != -open || ReadRangeText(pair.Get(), editCookie) != pairOpenText_ ||
+            FAILED(pair->ShiftEndToRange(editCookie, pairClose_.Get(), TF_ANCHOR_END))) {
+            return;
+        }
+        empty = true;
+        if (drop) empty = SUCCEEDED(pair->SetText(editCookie, 0, L"", 0));
+    });
+    if (!session) return false;
+    HRESULT result = E_FAIL;
+    const HRESULT hr =
+        context->RequestEditSession(clientId_, session, TF_ES_SYNC | (drop ? TF_ES_READWRITE : TF_ES_READ), &result);
+    session->Release();
+    if (FAILED(hr) || FAILED(result)) return false;
+    if (drop && empty) {
+        pairClose_.Reset();
+        pairCloseText_.clear();
+        pairOpenText_.clear();
+    }
+    return empty;
 }
 
 HRESULT TextService::InsertAtSelection(ITfContext* context, TfEditCookie editCookie,
