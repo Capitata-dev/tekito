@@ -15,12 +15,13 @@ void JapaneseComposer::Insert(wchar_t key) {
         if (IsConverted() && !preview_) SettleAll();
         kanaView_ = false;
         listOpen_ = false;
-        if (!JoinSoundMark(key) && !FeedAscii(key)) {
+        if (!TypeOverCloser(key) && !JoinSoundMark(key) && !FeedAscii(key)) {
             RejoinConsonant(key);
             Feed(key);
         }
         // Typed inside the text (the caret moved back): kana until the end.
-        kanaView_ = caret_ != units_.size();
+        // Between a pair just put in, typing is at the end.
+        kanaView_ = !AtTypingEnd();
         UpdateLive();
         UpdatePredictions();
         return;
@@ -29,11 +30,25 @@ void JapaneseComposer::Insert(wchar_t key) {
     // typing continues from the typed kana.
     phrases_.clear();
     listOpen_ = false;
-    if (!JoinSoundMark(key) && !FeedAscii(key)) {
+    if (!TypeOverCloser(key) && !JoinSoundMark(key) && !FeedAscii(key)) {
         RejoinConsonant(key);
         Feed(key);
     }
     UpdatePredictions();
+}
+
+std::size_t JapaneseComposer::ClosersShown() const {
+    return AutoClosers() > 0 ? ReadingOffset(units_.size()) - ReadingOffset(caret_) : 0;
+}
+
+bool JapaneseComposer::TypeOverCloser(wchar_t key) {
+    const std::size_t closers = AutoClosers();
+    if (closers == 0 || units_[caret_].kana != TypedAlone(key)) return false;
+    // Keys still pending go in first, before the bracket.
+    FlushAll();
+    ++caret_;
+    autoClosers_ = closers - 1;
+    return true;
 }
 
 bool JapaneseComposer::JoinSoundMark(wchar_t key) {
@@ -289,6 +304,7 @@ std::size_t JapaneseComposer::SplitAt(std::size_t offset) {
 
 void JapaneseComposer::MoveCaret(int delta) {
     if ((IsConverted() && !IsLivePreview()) || !Typing()) return;
+    autoClosers_ = 0;
     LeaveLivePreview();
     FlushAll();
     predictions_.clear();
@@ -307,11 +323,16 @@ std::size_t JapaneseComposer::CaretOffset() const {
         // At the end, after the space English is shown with (Mix).
         std::size_t end = 0;
         for (const auto& segment : segments) end += segment.text.size();
+        // Live, typing between a pair: before its closing brackets.
+        if (IsLivePreview()) end -= std::min(end, ClosersShown());
         return end;
     }
     if (!segments.empty() && segments.front().settled) settled = segments.front().text.size();
     if (const auto address = AddressShown()) return settled + address->size();
-    if (const auto live = LiveChunkShown()) return settled + (ConversionWaits() ? DisplayTyping().size() : live->size());
+    if (const auto live = LiveChunkShown()) {
+        if (ConversionWaits()) return settled + DisplayTyping().size();
+        return settled + live->size() - std::min(live->size(), ClosersShown());
+    }
     if (const auto letters = LettersShown()) return settled + letters->size();
     if (FreshUnits() > 0) return settled + DisplayTyping().size();
     return settled + ReadingOffset(caret_) + pending_.size();
@@ -321,6 +342,7 @@ void JapaneseComposer::Delete() {
     if ((IsConverted() && !IsLivePreview()) || !Typing()) return;
     LeaveLivePreview();
     FlushAll();
+    if (const std::size_t closers = AutoClosers()) autoClosers_ = closers - 1;
     if (caret_ >= units_.size()) {
         ShowLiveAtEnd();
         return;
@@ -342,6 +364,7 @@ void JapaneseComposer::Backspace() {
         if (!preview_) SettleAll();
         if (!pending_.empty()) {
             pending_.pop_back();
+        } else if (DropEmptyPair()) {
         } else if (caret_ > 0) {
             auto& last = units_[caret_ - 1];
             last.kana.pop_back();
@@ -363,6 +386,10 @@ void JapaneseComposer::Backspace() {
     }
     if (!pending_.empty()) {
         pending_.pop_back();
+        UpdatePredictions();
+        return;
+    }
+    if (DropEmptyPair()) {
         UpdatePredictions();
         return;
     }
@@ -468,17 +495,28 @@ std::wstring JapaneseComposer::TypedAlone(wchar_t key) const {
     return ApplyTypingStyle(ToFullWidthAscii(typed));
 }
 
-std::optional<std::pair<std::wstring, std::wstring>> JapaneseComposer::BracketPair(wchar_t key) const {
+namespace {
+
+// The bracket that closes `open`, when it opens one.
+std::optional<wchar_t> ClosingBracket(std::wstring_view open) {
     constexpr std::pair<wchar_t, wchar_t> kPairs[] = {
         {L'\x300C', L'\x300D'}, {L'\x300E', L'\x300F'}, {L'\xFF08', L'\xFF09'}, {L'\x3010', L'\x3011'},
         {L'\xFF3B', L'\xFF3D'}, {L'\xFF5B', L'\xFF5D'}, {L'\x3008', L'\x3009'}, {L'\x300A', L'\x300B'},
         {L'\x3014', L'\x3015'}, {L'(', L')'},           {L'[', L']'},           {L'{', L'}'}};
-    const std::wstring typed = TypedAlone(key);
-    if (typed.size() != 1) return std::nullopt;
-    for (const auto& [open, close] : kPairs) {
-        if (typed.front() == open) return std::pair{typed, std::wstring(1, close)};
+    if (open.size() != 1) return std::nullopt;
+    for (const auto& [opening, closing] : kPairs) {
+        if (open.front() == opening) return closing;
     }
     return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<std::pair<std::wstring, std::wstring>> JapaneseComposer::BracketPair(wchar_t key) const {
+    const std::wstring typed = TypedAlone(key);
+    const auto close = ClosingBracket(typed);
+    if (!close) return std::nullopt;
+    return std::pair{typed, std::wstring(1, *close)};
 }
 
 bool JapaneseComposer::InsertBracketPair(wchar_t key) {
@@ -487,10 +525,37 @@ bool JapaneseComposer::InsertBracketPair(wchar_t key) {
     for (wchar_t c = 0x21; pair && c < 0x7F && !closeKey; ++c) {
         if (TypedAlone(c) == pair->second) closeKey = c;
     }
+    // Typing at the end, the pair's closing bracket stays with it: typing
+    // between them is typing at the end (live conversion converts it), and
+    // its key steps over it.
+    const bool atEnd = AtTypingEnd();
+    const std::size_t closers = AutoClosers();
+    autoClosers_ = 0;
     Insert(key);
     if (!closeKey) return false;
     Insert(*closeKey);
-    MoveCaret(-1);
+    if (!pending_.empty()) {
+        // Not one bracket on its own: as typed, the caret moved back.
+        MoveCaret(-1);
+        return true;
+    }
+    --caret_;
+    autoClosers_ = atEnd ? closers + 1 : 0;
+    predictions_.clear();
+    chosenPrediction_.reset();
+    ShowLiveAtEnd();
+    return true;
+}
+
+bool JapaneseComposer::DropEmptyPair() {
+    const std::size_t closers = AutoClosers();
+    if (closers == 0 || !pending_.empty() || caret_ == 0) return false;
+    const auto close = ClosingBracket(units_[caret_ - 1].kana);
+    if (!close || units_[caret_].kana != std::wstring(1, *close)) return false;
+    units_.erase(units_.begin() + static_cast<std::ptrdiff_t>(caret_) - 1,
+                 units_.begin() + static_cast<std::ptrdiff_t>(caret_) + 1);
+    --caret_;
+    autoClosers_ = closers - 1;
     return true;
 }
 

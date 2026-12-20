@@ -25,7 +25,7 @@ void MixComposer::Insert(wchar_t key) {
     key = TakeCapital(key);
     phrases_.clear();
     listOpen_ = false;
-    if (!JoinSoundMark(key) && !FeedAscii(key)) {
+    if (!TypeOverCloser(key) && !JoinSoundMark(key) && !FeedAscii(key)) {
         RejoinConsonant(key);
         Feed(key);
     }

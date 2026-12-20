@@ -183,8 +183,9 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
     FlushAll();
     predictions_.clear();
     chosenPrediction_.reset();
-    // Back from a conversion, typing goes on at the end.
-    caret_ = units_.size();
+    // Back from a conversion, typing goes on at the end (between a pair
+    // just put in, before its closing bracket).
+    caret_ = units_.size() - AutoClosers();
     const std::wstring reading = Reading();
     conversionReading_ = reading;
     readingKeys_.assign(reading.size() + 1, std::wstring::npos);

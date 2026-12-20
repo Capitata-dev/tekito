@@ -834,6 +834,22 @@ protected:
     // it), and the conversion shown again once the caret is at the end.
     void LeaveLivePreview();
     void ShowLiveAtEnd();
+    // The closing brackets a pair put in (InsertBracketPair) that are still
+    // right after the caret, at the end of the text.
+    [[nodiscard]] std::size_t AutoClosers() const noexcept {
+        return autoClosers_ > 0 && caret_ + autoClosers_ == units_.size() ? autoClosers_ : 0;
+    }
+    // Typing at the end of the text: the caret there, or before only the
+    // closing brackets a pair put in.
+    [[nodiscard]] bool AtTypingEnd() const noexcept { return caret_ + AutoClosers() == units_.size(); }
+    // How many characters those closing brackets take in the text shown.
+    [[nodiscard]] std::size_t ClosersShown() const;
+    // The key of a pair's closing bracket typed right before it: the caret
+    // steps over it, as an editor does. Whether it did.
+    bool TypeOverCloser(wchar_t key);
+    // Backspace right after an opening bracket whose pair put its closing
+    // one right after it: both go. Whether they did.
+    bool DropEmptyPair();
     // What is shown is RefineLive's for the keys typed.
     [[nodiscard]] bool LiveRefined() const;
     // Live: the whole text converted again as Space converts it before live
@@ -1061,6 +1077,8 @@ protected:
     bool keysShown_{false};
     // Esc showed the kana: typing brings the live conversion back.
     bool kanaView_{false};
+    // How many closing brackets a pair put in after the caret (AutoClosers).
+    std::size_t autoClosers_{0};
     // The first phrases, and the reading they cover, that stay as they are.
     std::size_t settledPhrases_{0};
     std::size_t settledLength_{0};

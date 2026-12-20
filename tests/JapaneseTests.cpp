@@ -1074,6 +1074,41 @@ void TestLiveConversion(const RomajiTable& table, const MiniPack& pack) {
     RequireText(composer.Preedit(), plain.Preedit(), "Space after a pending key shows the conversion first");
     Require(composer.FocusedSelection() == 0, "its first candidate");
     composer.Clear();
+
+    // A bracket pair put in while typing: typing between the brackets is
+    // typing at the end, so it is converted, not left as kana.
+    {
+        JapaneseComposer typing(&table);
+        typing.SetConverter(&converter);
+        typing.SetLiveConversion(true);
+        Type(typing, L"watashino");
+        Require(typing.InsertBracketPair(L'('), "the pair goes in");
+        Type(typing, L"namae");
+        RequireText(typing.Preedit(), L"私の（名前）", "typed between the brackets, converted");
+        Require(typing.CaretOffset() == 5, "the caret before the closing bracket");
+        Type(typing, L")");
+        RequireText(typing.ReportReading(), L"わたしの（なまえ）", "its key steps over the closing bracket");
+        Require(typing.CaretOffset() == 6, "the caret after it");
+        Type(typing, L"ha");
+        RequireText(typing.Preedit(), L"私の（名前）は", "typing goes on after it");
+        RequireText(typing.Commit(), L"私の（名前）は", "committed converted");
+
+        // Backspace right after the opening bracket takes the pair out.
+        Type(typing, L"namae");
+        (void)typing.InsertBracketPair(L'(');
+        typing.Backspace();
+        RequireText(typing.ReportReading(), L"なまえ", "Backspace takes an empty pair out");
+        typing.Clear();
+
+        // The caret moved: the closing bracket is plain text, typed again.
+        Type(typing, L"namae");
+        (void)typing.InsertBracketPair(L'(');
+        typing.MoveCaret(-1);
+        typing.MoveCaret(1);
+        Type(typing, L")");
+        RequireText(typing.ReportReading(), L"なまえ（））", "after the caret moved, its key types one more");
+        typing.Clear();
+    }
 }
 
 // Shift+letter: letters as typed, in half-width, until committed.
@@ -1650,6 +1685,17 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         for (const auto& segment : live.Segments()) shown += segment.text;
         Require((shown.starts_with(L"push") || shown.starts_with(L"Push")) && shown.size() < std::wstring(L"pushsimasita").size(),
                 "live conversion shows the English word and the Japanese after it converted, not all letters");
+        // Between a bracket pair put in while typing, still converted.
+        live.Clear();
+        Type(live, L"watashino");
+        Require(live.InsertBracketPair(L'('), "the pair goes in");
+        Type(live, L"namae");
+        RequireText(SegmentsText(live).find(L"\xFF08") != std::wstring::npos && SegmentsText(live).find(L"\x540D") != std::wstring::npos
+                        ? L"converted"
+                        : SegmentsText(live),
+                    L"converted", "Mix live conversion converts between a bracket pair");
+        Type(live, L")ha");
+        RequireText(live.ReportReading(), L"わたしの（なまえ）は", "its key steps over the closing bracket in Mix");
         // A key still pending shows after the conversion (変換 then k), as in
         // Japanese mode; it is not hidden until it makes kana.
         live.Clear();
