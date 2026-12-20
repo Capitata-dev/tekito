@@ -398,6 +398,9 @@ public:
         // Settings has.
         wchar_t ui[4]{};
         if (GetEnvironmentVariableW(L"TEKITO_COMPANION_UI", ui, 4) > 0) forcedUi_ = std::clamp(_wtoi(ui), 1, 2);
+        // TEKITO_COMPANION_DARK=<0|1>: in the light or dark theme.
+        wchar_t dark[4]{};
+        if (GetEnvironmentVariableW(L"TEKITO_COMPANION_DARK", dark, 4) > 0) forcedDark_ = _wtoi(dark) == 1 ? 1 : 0;
         ApplyForcedText();
 #endif
         if (!settings_.desktopCompanion && !preview_) return false;
@@ -414,7 +417,7 @@ public:
                                        reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
             return false;
         }
-        dark_ = DarkApps();
+        dark_ = forcedDark_ >= 0 ? forcedDark_ == 1 : DarkApps();
 
         WNDCLASSEXW windowClass{sizeof(windowClass)};
         windowClass.lpfnWndProc = &Companion::WindowProc;
@@ -1008,7 +1011,7 @@ private:
                 SavePlace();
             }
         }
-        dark_ = DarkApps();
+        dark_ = forcedDark_ >= 0 ? forcedDark_ == 1 : DarkApps();
         rainbow_ = settings_.rainbowAccent;
         // How long since any key or pointer was used (not which: Windows
         // keeps the time), for sleepy and asleep; it wakes with a hop.
@@ -1392,6 +1395,7 @@ private:
     int forcedLook_{-1};
     int forcedText_{-1};
     int forcedUi_{0};
+    int forcedDark_{-1};
     bool noSecret_{false};
     bool drowsy_{false};
     float swing_{0.0f};
