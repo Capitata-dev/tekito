@@ -10,8 +10,8 @@ const en = {
   settings: "Settings",
   menu: "Show or fold the page list",
   pages: {
-    home: "Home", general: "General", candidates: "Candidate list",
-    keys: "Keys & typing", dictionary: "Dictionary & learning", all: "All settings", about: "About",
+    home: "Home", typing: "Typing & conversion", keys: "Keys & switching", appearance: "Look & display",
+    dictionary: "Dictionary & learning", system: "System", all: "All settings", about: "About",
     romaji: "Romaji table", keymap: "Change the keys", japanese: "Japanese", mixed: "Mix", auto: "Auto", ai: "AI",
   },
   tags: {
@@ -42,12 +42,25 @@ const en = {
   keyNames: { hankaku: "Hankaku/Zenkaku", henkan: "Henkan", muhenkan: "Muhenkan", hiragana: "Hiragana" },
 
   groups: {
-    switching: "Switching", display: "While typing", apps: "Apps", general: "General", convert: "Conversion", ai: "AI",
-    predict: "Predictions", english: "English", look: "Look", list: "Display", extra: "Extra candidates",
-    keyboard: "Keyboard", typing: "Typing", slips: "Typos", notation: "Formatting", keys: "Keys",
+    switching: "Mode switching", display: "While typing", apps: "Apps", general: "More", convert: "Conversion & predictions", ai: "AI",
+    predict: "Predictions & completion", english: "English", look: "Candidate window", list: "Candidate content", extra: "Extra conversions",
+    keyboard: "Keyboard", typing: "Shortcuts & tables", slips: "Typos & correction", notation: "Formatting", keys: "Mode key behavior",
+    mixSpecial: "Mix behavior", companion: "Desktop companion (Rubi)", systemApps: "Windows & apps", systemGeneral: "Sharing & language",
   },
   home: {
     openIn: (page) => `Open ${page}`,
+    openInMode: (page, mode) => `Open ${page} (${mode})`,
+    modesTitle: "Input modes",
+    quickTitle: "Quick settings",
+    modeActive: "On",
+    modeOff: "Off",
+    modeDesc: {
+      japanese: "Kanji conversion",
+      mixed: "Japanese & English without switching",
+      auto: "English typo fix & completion",
+      direct: "Plain keystrokes",
+    },
+    changedCount: (n) => `${n} changed`,
     greetings: ["Search settings by name or tag.", "Which setting are you looking for?", "Which setting would you like to change?"],
   },
 
@@ -62,7 +75,7 @@ const en = {
     addBody: (bytes) => `${bytes ? `About ${Math.round(bytes / 1e6)} MB is downloaded from TEKITO's release on GitHub. ` : ""}Japanese and Mix become available, and Windows' language settings get TEKITO as a Japanese keyboard.`,
     download: "Download", added: "Japanese is added",
   },
-  all: { every: "All", changed: (n) => `Changed (${n})`, reset: "Reset to default", none: "No settings are changed." },
+  all: { every: "All", changed: (n) => `Changed (${n})`, reset: "Reset to default", none: "No settings are changed.", filter: "Filter settings" },
 
   general: {
     switchKey: { title: "Switch key", none: "None" },
@@ -154,7 +167,7 @@ const en = {
       saved: "Saved.",
       removed: "Back to the standard row.",
       removeLabel: (keys) => `Remove ${keys}`,
-      back: "Keys & typing",
+      back: "Keys & switching",
     },
     postal: {
       title: "Postal codes to addresses",
@@ -240,6 +253,12 @@ const en = {
     marker: { title: "Marker on the sentence before Enter", description: "Marks the sentence not yet entered in orange." },
     englishUnderline: { title: "Underline English", description: "Underlines what is taken as English in blue, and what could be either language with a blue dashed line." },
     spaceless: { title: "Suggest spaces in English typed without them", description: "e.g. seeyouonmonday → See you on Monday" },
+    copyFromJapanese: {
+      button: "Copy from Japanese",
+      title: "Copy Japanese mode settings to Mix?",
+      message: "Copies conversion, formatting, candidate, and key preferences from Japanese mode into Mix. Mix-specific options stay as they are.",
+      done: "Copied settings from Japanese mode.",
+    },
   },
 
   auto: {
@@ -264,7 +283,7 @@ const en = {
   keymap: {
     preset: { title: "Key settings", description: "The keys of the Japanese input you know.", names: ["TEKITO", "AT style", "MS style"] },
     edit: { title: "Change the keys", description: "Choose what each key does." },
-    back: "Keys & typing",
+    back: "Keys & switching",
     when: "When",
     key: "Key",
     action: "Action",
@@ -466,8 +485,8 @@ const ja = {
   settings: "設定",
   menu: "ページ一覧の表示を切り替え",
   pages: {
-    home: "ホーム", general: "一般", candidates: "候補一覧",
-    keys: "キーと入力", dictionary: "辞書と学習", all: "すべての設定", about: "情報",
+    home: "ホーム", typing: "入力と変換", keys: "キーと切り替え", appearance: "見た目と表示",
+    dictionary: "辞書と学習", system: "システム", all: "すべての設定", about: "情報",
     romaji: "ローマ字表", keymap: "キーの割り当て", japanese: "日本語", mixed: "まぜ打ち", auto: "Auto", ai: "AI",
   },
   tags: {
@@ -498,12 +517,25 @@ const ja = {
   keyNames: { hankaku: "半角/全角", henkan: "変換", muhenkan: "無変換", hiragana: "ひらがな" },
 
   groups: {
-    switching: "切り替え", display: "入力中の表示", apps: "アプリ", general: "全般", convert: "変換", ai: "AI",
-    predict: "予測と補完", english: "英語", look: "見た目", list: "表示", extra: "追加の候補",
-    keyboard: "キーボード", typing: "入力", slips: "入力ミス", notation: "表記", keys: "キー",
+    switching: "モードの切り替え", display: "入力中の表示", apps: "アプリ", general: "その他", convert: "変換と予測", ai: "AI モデル",
+    predict: "予測と補完", english: "英語", look: "候補ウィンドウ", list: "候補の内容", extra: "追加の変換",
+    keyboard: "キーボードと配列", typing: "キー割り当て・ローマ字", slips: "入力ミスの修正", notation: "表記ルール", keys: "このモードのキー動作",
+    mixSpecial: "まぜ打ち固有の動作", companion: "コンパニオン（ルビ）", systemApps: "Windows とアプリ", systemGeneral: "共有と言語",
   },
   home: {
     openIn: (page) => `${page}を開く`,
+    openInMode: (page, mode) => `${page}（${mode}）を開く`,
+    modesTitle: "入力モード",
+    quickTitle: "よく使う設定",
+    modeActive: "有効",
+    modeOff: "オフ",
+    modeDesc: {
+      japanese: "かな漢字変換",
+      mixed: "日本語と英語を切り替えずに入力",
+      auto: "英語のスペル修正・補完",
+      direct: "変換なしでそのまま入力",
+    },
+    changedCount: (n) => `${n} 件を変更中`,
     greetings: ["設定を名前やタグで探せます。", "どの設定をお探しですか？", "変えたい設定はどれですか？"],
   },
 
@@ -518,7 +550,7 @@ const ja = {
     addBody: (bytes) => `${bytes ? `GitHub の TEKITO のリリースから約 ${Math.round(bytes / 1e6)} MB がダウンロードされます。` : ""}日本語とまぜ打ちのモードが使えるようになり、Windows の言語設定には TEKITO が日本語のキーボードとして追加されます。`,
     download: "ダウンロード", added: "日本語を追加しました",
   },
-  all: { every: "すべて", changed: (n) => `変更した設定（${n}）`, reset: "既定に戻す", none: "変更した設定はありません。" },
+  all: { every: "すべて", changed: (n) => `変更した設定（${n}）`, reset: "既定に戻す", none: "変更した設定はありません。", filter: "設定を絞り込む" },
 
   general: {
     switchKey: { title: "切り替えキー", none: "なし" },
@@ -610,7 +642,7 @@ const ja = {
       saved: "保存しました。",
       removed: "標準の行に戻しました。",
       removeLabel: (keys) => `${keys} を削除`,
-      back: "キーと入力",
+      back: "キーと切り替え",
     },
     postal: {
       title: "郵便番号から住所に変換",
@@ -696,6 +728,12 @@ const ja = {
     marker: { title: "確定前の文にマーカー", description: "Enter で確定するまでの文が、オレンジのマーカーで表示されます" },
     englishUnderline: { title: "英語に下線", description: "英語として扱われた部分に青い下線、どちらの言語とも読める部分に青い破線が表示されます" },
     spaceless: { title: "空白なしの英文に空白を入れた候補を表示する", description: "例：seeyouonmonday → See you on Monday" },
+    copyFromJapanese: {
+      button: "日本語の設定をコピー",
+      title: "日本語モードの設定をまぜ打ちにコピーしますか？",
+      message: "変換・表記・候補・キーの基本設定を日本語モードからまぜ打ちへコピーします。まぜ打ち固有の設定はそのまま残ります。",
+      done: "日本語モードの設定をコピーしました。",
+    },
   },
 
   auto: {
@@ -720,7 +758,7 @@ const ja = {
   keymap: {
     preset: { title: "キー設定", description: "使い慣れた日本語入力と同じキー操作にできます。", names: ["TEKITO", "AT スタイル", "MS スタイル"] },
     edit: { title: "キーの割り当て", description: "キーごとの操作を変更できます。" },
-    back: "キーと入力",
+    back: "キーと切り替え",
     when: "場面",
     key: "キー",
     action: "操作",
