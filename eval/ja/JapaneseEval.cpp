@@ -709,7 +709,7 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
             composer.SetPrecedingText(context);
             previousText = (group == previousGroup ? previousText : std::wstring()) +
                            (row.expected.empty() ? std::wstring() : row.expected.front());
-            if (previousText.size() > 120) previousText.erase(0, previousText.size() - 120);
+            if (previousText.size() > 200) previousText.erase(0, previousText.size() - 200);
             previousGroup = group;
         }
         // Each row on its own: Enter (live) commits, which would lead the

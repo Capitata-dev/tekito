@@ -437,6 +437,7 @@ public:
     void SetPrecedingText(std::wstring_view text);
     virtual void ForgetContext() noexcept {
         precedingText_.clear();
+        rerankerPreceding_.clear();
         context_ = 0;
         textContext_ = 0;
         contextWords_.clear();
@@ -453,7 +454,7 @@ public:
     // The text before the caret as read from the app, or what TEKITO just
     // committed when the app gave none.
     [[nodiscard]] const std::wstring& RerankerContext() const noexcept {
-        return precedingText_.empty() ? recentText_ : precedingText_;
+        return rerankerPreceding_.empty() ? recentText_ : rerankerPreceding_;
     }
     // Evaluations: what the writer wrote just before, as if committed.
     void SetRecentText(std::wstring text) { recentText_ = std::move(text); }
@@ -1055,6 +1056,7 @@ protected:
     std::vector<std::wstring> contextWords_;
     std::wstring recentText_;
     std::wstring precedingText_;
+    std::wstring rerankerPreceding_;
     std::size_t focus_{0};
     bool listOpen_{false};
     bool live_{false};

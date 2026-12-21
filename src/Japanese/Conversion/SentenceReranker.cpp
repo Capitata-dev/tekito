@@ -15,8 +15,26 @@ namespace tekito::japanese {
 namespace {
 
 constexpr char kMagic[4] = {'T', 'K', 'R', 'R'};
-constexpr std::uint32_t kVersion = 1;
+constexpr std::uint32_t kVersion1 = 1;
+constexpr std::uint32_t kVersion2 = 2;
+constexpr std::uint32_t kArchTransformer = 1;
 constexpr wchar_t kSpace = L'\x2581';  // SentencePiece's ▁ for a space
+
+void ApplyRope(float* vec, std::uint32_t heads, std::uint32_t headDim, const float* cosRow,
+               const float* sinRow) noexcept {
+    const std::uint32_t half = headDim / 2;
+    for (std::uint32_t h = 0; h < heads; ++h) {
+        float* head = vec + std::size_t{h} * headDim;
+        for (std::uint32_t j = 0; j < half; ++j) {
+            const float x0 = head[2 * j];
+            const float x1 = head[2 * j + 1];
+            const float c = cosRow[j];
+            const float s = sinRow[j];
+            head[2 * j] = x0 * c - x1 * s;
+            head[2 * j + 1] = x0 * s + x1 * c;
+        }
+    }
+}
 
 enum PieceType : int { kNormal = 1, kUnknown = 2, kControl = 3, kUserDefined = 4, kByte = 6 };
 
@@ -80,26 +98,18 @@ std::size_t CodePoints(std::wstring_view text) noexcept {
 
 }  // namespace
 
-bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
-    vocab_ = 0;
-    if (!file_.Open(packDirectory / L"reranker.bin")) return false;
-    const std::uint8_t* data = file_.Data();
-    const std::size_t size = file_.Size();
-    std::size_t at = 0;
+bool SentenceReranker::OpenV1(const std::uint8_t* data, std::size_t size, std::size_t at, std::uint32_t& vocabOut,
+                              std::uint32_t& embedOut, std::uint32_t& hiddenOut) {
     const auto read = [&](void* out, std::size_t bytes) {
         if (at + bytes > size) return false;
         std::memcpy(out, data + at, bytes);
         at += bytes;
         return true;
     };
-    char magic[4]{};
-    std::uint32_t header[5]{};
+    std::uint32_t header[4]{};
     float settings[5]{};
-    if (!read(magic, 4) || std::memcmp(magic, kMagic, 4) != 0 || !read(header, sizeof header) ||
-        header[0] != kVersion || !read(settings, sizeof settings)) {
-        return false;
-    }
-    const std::uint32_t vocab = header[1], embed = header[2], hidden = header[3], top = header[4];
+    if (!read(header, sizeof header) || !read(settings, sizeof settings)) return false;
+    const std::uint32_t vocab = header[0], embed = header[1], hidden = header[2], top = header[3];
     // Sizes a model of this kind has (and no product of them overflows).
     if (vocab == 0 || vocab > (1u << 24) || embed == 0 || embed > 4096 || hidden == 0 || hidden > 4096 ||
         embed % 16 != 0 || hidden % 16 != 0 || top == 0 || top > 64) {
@@ -107,8 +117,6 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     }
     prior_.resize(top);
     if (!read(prior_.data(), top * sizeof(float))) return false;
-    // Once one section is not there whole, none after it is either: a pack
-    // cut short is turned away, whichever section it ends in.
     bool cut = false;
     const auto section = [&](std::size_t bytes) -> const std::uint8_t* {
         at = (at + 63) / 64 * 64;
@@ -131,6 +139,15 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     const auto* projection = section(std::size_t{embed} * hidden * sizeof(float));
     const auto* projectionBias = section(std::size_t{embed} * sizeof(float));
     if (cut || !projectionBias || at != size) return false;
+    version_ = kVersion1;
+    arch_ = 0;
+    selfNormalized_ = false;
+    contextPieces_ = 24;
+    outBias_ = nullptr;
+    transformerLayers_.clear();
+    finalNorm_ = nullptr;
+    ropeCos_.clear();
+    ropeSin_.clear();
     embedding_ = reinterpret_cast<const std::int8_t*>(embedding);
     embeddingScale_ = reinterpret_cast<const float*>(embeddingScale);
     inputWeights_ = reinterpret_cast<const std::int8_t*>(inputWeights);
@@ -145,6 +162,133 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     rampChars_ = settings[2];
     margin_ = settings[3];
     unknownScore_ = settings[4];
+    vocabOut = vocab;
+    embedOut = embed;
+    hiddenOut = hidden;
+    return true;
+}
+
+bool SentenceReranker::OpenV2(const std::uint8_t* data, std::size_t size, std::size_t at, std::uint32_t& vocabOut,
+                              std::uint32_t& embedOut) {
+    const auto read = [&](void* out, std::size_t bytes) {
+        if (at + bytes > size) return false;
+        std::memcpy(out, data + at, bytes);
+        at += bytes;
+        return true;
+    };
+    std::uint32_t header[11]{};
+    float settings[6]{};
+    if (!read(header, sizeof header) || !read(settings, sizeof settings)) return false;
+    const std::uint32_t arch = header[0], flags = header[1], vocab = header[2], embed = header[3];
+    const std::uint32_t layers = header[4], heads = header[5], kvHeads = header[6], ffnDim = header[7];
+    const std::uint32_t contextPieces = header[8], maxSeq = header[9], top = header[10];
+    if (arch != kArchTransformer || vocab == 0 || vocab > (1u << 24) || embed == 0 || embed > 4096 ||
+        embed % 16 != 0 || layers == 0 || layers > 32 || heads == 0 || kvHeads == 0 || heads % kvHeads != 0 ||
+        embed % heads != 0 || ffnDim == 0 || ffnDim > 16384 || ffnDim % 16 != 0 || maxSeq == 0 || maxSeq > 4096 ||
+        top > 64) {
+        return false;
+    }
+    const std::uint32_t headDim = embed / heads;
+    if (headDim % 2 != 0) return false;
+    const std::uint32_t kvDim = kvHeads * headDim;
+    prior_.resize(top);
+    if (top > 0 && !read(prior_.data(), top * sizeof(float))) return false;
+    bool cut = false;
+    const auto section = [&](std::size_t bytes) -> const std::uint8_t* {
+        at = (at + 63) / 64 * 64;
+        if (cut || at > size || bytes > size - at) {
+            cut = true;
+            return nullptr;
+        }
+        const std::uint8_t* start = data + at;
+        at += bytes;
+        return start;
+    };
+    const auto* embedding = section(std::size_t{vocab} * embed);
+    const auto* embeddingScale = section(std::size_t{vocab} * sizeof(float));
+    const auto* outBias = section(std::size_t{vocab} * sizeof(float));
+    std::vector<TransformerLayer> parsedLayers(layers);
+    const std::size_t qkvRows = std::size_t{embed} + 2 * std::size_t{kvDim};
+    const std::size_t guRows = 2 * std::size_t{ffnDim};
+    for (std::uint32_t l = 0; l < layers; ++l) {
+        auto& layer = parsedLayers[l];
+        layer.attnNorm = reinterpret_cast<const float*>(section(std::size_t{embed} * sizeof(float)));
+        layer.wqkv = reinterpret_cast<const std::int8_t*>(section(qkvRows * embed));
+        layer.wqkvScale = reinterpret_cast<const float*>(section(qkvRows * sizeof(float)));
+        layer.wo = reinterpret_cast<const std::int8_t*>(section(std::size_t{embed} * embed));
+        layer.woScale = reinterpret_cast<const float*>(section(std::size_t{embed} * sizeof(float)));
+        layer.ffnNorm = reinterpret_cast<const float*>(section(std::size_t{embed} * sizeof(float)));
+        layer.wgu = reinterpret_cast<const std::int8_t*>(section(guRows * embed));
+        layer.wguScale = reinterpret_cast<const float*>(section(guRows * sizeof(float)));
+        layer.wdown = reinterpret_cast<const std::int8_t*>(section(std::size_t{embed} * ffnDim));
+        layer.wdownScale = reinterpret_cast<const float*>(section(std::size_t{embed} * sizeof(float)));
+    }
+    const auto* finalNorm = reinterpret_cast<const float*>(section(std::size_t{embed} * sizeof(float)));
+    if (cut || !finalNorm || at != size) return false;
+
+    version_ = kVersion2;
+    arch_ = arch;
+    selfNormalized_ = (flags & 1u) != 0;
+    layers_ = layers;
+    heads_ = heads;
+    kvHeads_ = kvHeads;
+    headDim_ = headDim;
+    kvDim_ = kvDim;
+    ffnDim_ = ffnDim;
+    contextPieces_ = contextPieces;
+    maxSeq_ = maxSeq;
+    ropeTheta_ = settings[0] > 0.0f ? settings[0] : 10000.0f;
+    scale_ = settings[1];
+    weight_ = settings[2];
+    rampChars_ = settings[3];
+    margin_ = settings[4];
+    unknownScore_ = settings[5];
+
+    embedding_ = reinterpret_cast<const std::int8_t*>(embedding);
+    embeddingScale_ = reinterpret_cast<const float*>(embeddingScale);
+    outBias_ = reinterpret_cast<const float*>(outBias);
+    transformerLayers_ = std::move(parsedLayers);
+    finalNorm_ = finalNorm;
+
+    const std::uint32_t half = headDim_ / 2;
+    ropeCos_.resize(std::size_t{maxSeq_} * half);
+    ropeSin_.resize(std::size_t{maxSeq_} * half);
+    for (std::uint32_t p = 0; p < maxSeq_; ++p) {
+        for (std::uint32_t j = 0; j < half; ++j) {
+            const double inv = 1.0 / std::pow(static_cast<double>(ropeTheta_), 2.0 * j / static_cast<double>(headDim_));
+            const double angle = static_cast<double>(p) * inv;
+            ropeCos_[std::size_t{p} * half + j] = static_cast<float>(std::cos(angle));
+            ropeSin_[std::size_t{p} * half + j] = static_cast<float>(std::sin(angle));
+        }
+    }
+    vocabOut = vocab;
+    embedOut = embed;
+    return true;
+}
+
+bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
+    vocab_ = 0;
+    if (!file_.Open(packDirectory / L"reranker.bin")) return false;
+    const std::uint8_t* data = file_.Data();
+    const std::size_t size = file_.Size();
+    std::size_t at = 0;
+    const auto read = [&](void* out, std::size_t bytes) {
+        if (at + bytes > size) return false;
+        std::memcpy(out, data + at, bytes);
+        at += bytes;
+        return true;
+    };
+    char magic[4]{};
+    std::uint32_t version = 0;
+    if (!read(magic, 4) || std::memcmp(magic, kMagic, 4) != 0 || !read(&version, sizeof version)) return false;
+    std::uint32_t vocab = 0, embed = 0, hidden = 0;
+    if (version == kVersion1) {
+        if (!OpenV1(data, size, at, vocab, embed, hidden)) return false;
+    } else if (version == kVersion2) {
+        if (!OpenV2(data, size, at, vocab, embed)) return false;
+    } else {
+        return false;
+    }
 
     // pieces.tsv: id, type, score, piece.
     std::ifstream pieces(packDirectory / L"pieces.tsv", std::ios::binary);
@@ -287,8 +431,184 @@ SentenceReranker::State SentenceReranker::Step(const State& state, std::uint32_t
     return next;
 }
 
+SentenceReranker::State SentenceReranker::StartTransformer(std::wstring_view context, std::vector<float>& ctxK,
+                                                           std::vector<float>& ctxV, std::size_t& ctxLen,
+                                                           Scratch& scratch) const {
+    ctxK.clear();
+    ctxV.clear();
+    ctxLen = 0;
+    const std::size_t stepStride = std::size_t{layers_} * kvDim_;
+    scratch.histK.clear();
+    scratch.histV.clear();
+    if (!context.empty() && contextPieces_ > 0) {
+        const auto pieces = Pieces(context);
+        const std::size_t from = pieces.size() > contextPieces_ ? pieces.size() - contextPieces_ : 0;
+        const std::size_t count = pieces.size() - from;
+        ctxK.reserve(count * stepStride);
+        ctxV.reserve(count * stepStride);
+        for (std::size_t i = from; i < pieces.size(); ++i) {
+            State s = StepTransformer(pieces[i], ctxLen, ctxK.data(), ctxV.data(), ctxLen, scratch.histK,
+                                      scratch.histV, scratch);
+            ctxK.insert(ctxK.end(), s.k.begin(), s.k.end());
+            ctxV.insert(ctxV.end(), s.v.begin(), s.v.end());
+            ++ctxLen;
+        }
+    }
+    return StepTransformer(separator_, ctxLen, ctxK.data(), ctxV.data(), ctxLen, scratch.histK, scratch.histV,
+                           scratch);
+}
+
+SentenceReranker::State SentenceReranker::StepTransformer(std::uint32_t piece, std::size_t pos, const float* ctxK,
+                                                          const float* ctxV, std::size_t ctxLen,
+                                                          const std::vector<const float*>& histK,
+                                                          const std::vector<const float*>& histV,
+                                                          Scratch& scratch) const {
+    const std::size_t stepStride = std::size_t{layers_} * kvDim_;
+    const std::size_t qkvRows = std::size_t{embed_} + 2 * std::size_t{kvDim_};
+    const std::size_t guRows = 2 * std::size_t{ffnDim_};
+    const std::uint32_t groupSize = heads_ / kvHeads_;
+    const float invSqrtD = 1.0f / std::sqrt(static_cast<float>(headDim_));
+    const std::size_t ropePos = std::min(pos, std::size_t{maxSeq_} - 1);
+    const float* cosRow = ropeCos_.data() + ropePos * (headDim_ / 2);
+    const float* sinRow = ropeSin_.data() + ropePos * (headDim_ / 2);
+
+    scratch.x.resize(embed_);
+    const std::int8_t* embRow = embedding_ + std::size_t{piece} * embed_;
+    const float embScale = embeddingScale_[piece];
+    for (std::uint32_t e = 0; e < embed_; ++e) scratch.x[e] = embScale * static_cast<float>(embRow[e]);
+
+    State next;
+    next.pos = pos;
+    next.k.resize(stepStride);
+    next.v.resize(stepStride);
+    next.h.resize(embed_);
+
+    scratch.norm.resize(embed_);
+    scratch.qkv.resize(qkvRows);
+    scratch.attnOut.resize(embed_);
+    scratch.ffn.resize(ffnDim_);
+    const std::size_t totalKeys = ctxLen + histK.size() + 1;
+    scratch.scores.resize(totalKeys);
+
+    for (std::uint32_t l = 0; l < layers_; ++l) {
+        const auto& layer = transformerLayers_[l];
+        RmsNorm(scratch.x.data(), layer.attnNorm, embed_, 1e-6f, scratch.norm.data());
+        const float sn = Quantize(scratch.norm, scratch.qx);
+        scratch.dots.resize(qkvRows);
+        DotRows(layer.wqkv, qkvRows, embed_, scratch.qx.data(), scratch.dots.data());
+        for (std::size_t i = 0; i < qkvRows; ++i) {
+            scratch.qkv[i] = layer.wqkvScale[i] * sn * static_cast<float>(scratch.dots[i]);
+        }
+        float* q = scratch.qkv.data();
+        float* curK = next.k.data() + std::size_t{l} * kvDim_;
+        float* curV = next.v.data() + std::size_t{l} * kvDim_;
+        std::memcpy(curK, scratch.qkv.data() + embed_, std::size_t{kvDim_} * sizeof(float));
+        std::memcpy(curV, scratch.qkv.data() + embed_ + kvDim_, std::size_t{kvDim_} * sizeof(float));
+        ApplyRope(q, heads_, headDim_, cosRow, sinRow);
+        ApplyRope(curK, kvHeads_, headDim_, cosRow, sinRow);
+
+        const std::size_t layerOff = std::size_t{l} * kvDim_;
+        for (std::uint32_t h = 0; h < heads_; ++h) {
+            const float* qh = q + std::size_t{h} * headDim_;
+            const std::size_t kvhOff = std::size_t{h / groupSize} * headDim_;
+            float maxScore = -std::numeric_limits<float>::infinity();
+            std::size_t t = 0;
+            for (std::size_t i = 0; i < ctxLen; ++i, ++t) {
+                const float* kh = ctxK + i * stepStride + layerOff + kvhOff;
+                const float sc = DotFloat(qh, kh, headDim_) * invSqrtD;
+                scratch.scores[t] = sc;
+                maxScore = std::max(maxScore, sc);
+            }
+            for (std::size_t i = 0; i < histK.size(); ++i, ++t) {
+                const float* kh = histK[i] + layerOff + kvhOff;
+                const float sc = DotFloat(qh, kh, headDim_) * invSqrtD;
+                scratch.scores[t] = sc;
+                maxScore = std::max(maxScore, sc);
+            }
+            {
+                const float sc = DotFloat(qh, curK + kvhOff, headDim_) * invSqrtD;
+                scratch.scores[t] = sc;
+                maxScore = std::max(maxScore, sc);
+            }
+            float sumExp = 0.0f;
+            for (std::size_t i = 0; i < totalKeys; ++i) {
+                const float w = std::exp(scratch.scores[i] - maxScore);
+                scratch.scores[i] = w;
+                sumExp += w;
+            }
+            const float invSum = 1.0f / sumExp;
+            float* oh = scratch.attnOut.data() + std::size_t{h} * headDim_;
+            std::fill(oh, oh + headDim_, 0.0f);
+            t = 0;
+            for (std::size_t i = 0; i < ctxLen; ++i, ++t) {
+                const float w = scratch.scores[t] * invSum;
+                const float* vh = ctxV + i * stepStride + layerOff + kvhOff;
+                AddScaledFloat(oh, vh, w, headDim_);
+            }
+            for (std::size_t i = 0; i < histV.size(); ++i, ++t) {
+                const float w = scratch.scores[t] * invSum;
+                const float* vh = histV[i] + layerOff + kvhOff;
+                AddScaledFloat(oh, vh, w, headDim_);
+            }
+            {
+                const float w = scratch.scores[t] * invSum;
+                const float* vh = curV + kvhOff;
+                AddScaledFloat(oh, vh, w, headDim_);
+            }
+        }
+
+        const float sa = Quantize(scratch.attnOut, scratch.qx);
+        scratch.dots.resize(embed_);
+        DotRows(layer.wo, embed_, embed_, scratch.qx.data(), scratch.dots.data());
+        for (std::uint32_t e = 0; e < embed_; ++e) {
+            scratch.x[e] += layer.woScale[e] * sa * static_cast<float>(scratch.dots[e]);
+        }
+
+        RmsNorm(scratch.x.data(), layer.ffnNorm, embed_, 1e-6f, scratch.norm.data());
+        const float s2 = Quantize(scratch.norm, scratch.qx);
+        scratch.dots.resize(guRows);
+        DotRows(layer.wgu, guRows, embed_, scratch.qx.data(), scratch.dots.data());
+        for (std::uint32_t j = 0; j < ffnDim_; ++j) {
+            const float gate = layer.wguScale[j] * s2 * static_cast<float>(scratch.dots[j]);
+            const float up = layer.wguScale[ffnDim_ + j] * s2 * static_cast<float>(scratch.dots[ffnDim_ + j]);
+            scratch.ffn[j] = (gate * Sigmoid(gate)) * up;
+        }
+        const float sf = Quantize(scratch.ffn, scratch.qx);
+        scratch.dots.resize(embed_);
+        DotRows(layer.wdown, embed_, ffnDim_, scratch.qx.data(), scratch.dots.data());
+        for (std::uint32_t e = 0; e < embed_; ++e) {
+            scratch.x[e] += layer.wdownScale[e] * sf * static_cast<float>(scratch.dots[e]);
+        }
+    }
+
+    RmsNorm(scratch.x.data(), finalNorm_, embed_, 1e-6f, next.h.data());
+    return next;
+}
+
+double SentenceReranker::ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept {
+    const std::int8_t* row = embedding_ + std::size_t{piece} * embed_;
+    const float dot = DotFloatInt8(state.h.data(), row, embed_);
+    const float bias = outBias_ ? outBias_[piece] : 0.0f;
+    return static_cast<double>(embeddingScale_[piece] * dot + bias);
+}
+
 void SentenceReranker::NextLogits(const State& state, Scratch& scratch, std::vector<float>& logits,
                                   float& logSum) const {
+    if (version_ == kVersion2) {
+        const float sp = Quantize(state.h, scratch.qp);
+        scratch.dots.resize(vocab_);
+        DotRows(embedding_, vocab_, embed_, scratch.qp.data(), scratch.dots.data());
+        logits.resize(vocab_);
+        float largest = -std::numeric_limits<float>::infinity();
+        for (std::uint32_t v = 0; v < vocab_; ++v) {
+            const float val = embeddingScale_[v] * sp * static_cast<float>(scratch.dots[v]) +
+                              (outBias_ ? outBias_[v] : 0.0f);
+            logits[v] = val;
+            largest = std::max(largest, val);
+        }
+        logSum = largest + std::log(SumExp(logits.data(), vocab_, largest));
+        return;
+    }
     scratch.projected.resize(embed_);
     DotRowsFloat(projection_, embed_, hidden_, state.h.data(), projectionBias_, scratch.projected.data());
     const float sp = Quantize(scratch.projected, scratch.qp);
@@ -313,7 +633,11 @@ std::vector<double> SentenceReranker::Evaluate(std::span<const std::wstring> sen
         store.context_ = std::wstring(context);
         auto& root = nodes.emplace_back();
         root.scored = true;
-        root.state = Start(context, scratch);
+        if (version_ == kVersion2) {
+            root.state = StartTransformer(context, store.ctxK_, store.ctxV_, store.ctxLen_, scratch);
+        } else {
+            root.state = Start(context, scratch);
+        }
     }
     std::vector<std::size_t> ends(sentences.size());
     for (std::size_t s = 0; s < sentences.size(); ++s) {
@@ -378,16 +702,47 @@ std::vector<double> SentenceReranker::Evaluate(std::span<const std::wstring> sen
         if (!nodes[at].state) {
             std::vector<std::size_t> path;
             for (std::size_t up = at; !nodes[up].state; up = nodes[up].parent) path.push_back(up);
-            for (auto it = path.rbegin(); it != path.rend(); ++it) {
-                nodes[*it].state = Step(*nodes[nodes[*it].parent].state, nodes[*it].piece, scratch);
+            if (version_ == kVersion2) {
+                scratch.histK.clear();
+                scratch.histV.clear();
+                std::vector<std::size_t> computed;
+                for (std::size_t up = nodes[path.back()].parent;; up = nodes[up].parent) {
+                    computed.push_back(up);
+                    if (up == 0) break;
+                }
+                for (auto it = computed.rbegin(); it != computed.rend(); ++it) {
+                    scratch.histK.push_back(nodes[*it].state->k.data());
+                    scratch.histV.push_back(nodes[*it].state->v.data());
+                }
+                for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                    const std::size_t nodeId = *it;
+                    const std::size_t pos = nodes[nodes[nodeId].parent].state->pos + 1;
+                    nodes[nodeId].state = StepTransformer(nodes[nodeId].piece, pos, store.ctxK_.data(),
+                                                          store.ctxV_.data(), store.ctxLen_, scratch.histK,
+                                                          scratch.histV, scratch);
+                    scratch.histK.push_back(nodes[nodeId].state->k.data());
+                    scratch.histV.push_back(nodes[nodeId].state->v.data());
+                }
+            } else {
+                for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                    nodes[*it].state = Step(*nodes[nodes[*it].parent].state, nodes[*it].piece, scratch);
+                }
             }
         }
-        float logSum = 0;
-        NextLogits(*nodes[at].state, scratch, scratch.logits, logSum);
-        for (const std::size_t child : nodes[at].children) {
-            if (nodes[child].scored) continue;
-            nodes[child].edgeLogProb = static_cast<double>(scratch.logits[nodes[child].piece] - logSum);
-            nodes[child].scored = true;
+        if (selfNormalized_) {
+            for (const std::size_t child : nodes[at].children) {
+                if (nodes[child].scored) continue;
+                nodes[child].edgeLogProb = ScoreSelfNormalized(*nodes[at].state, nodes[child].piece);
+                nodes[child].scored = true;
+            }
+        } else {
+            float logSum = 0;
+            NextLogits(*nodes[at].state, scratch, scratch.logits, logSum);
+            for (const std::size_t child : nodes[at].children) {
+                if (nodes[child].scored) continue;
+                nodes[child].edgeLogProb = static_cast<double>(scratch.logits[nodes[child].piece] - logSum);
+                nodes[child].scored = true;
+            }
         }
     }
     for (std::size_t s = 0; s < sentences.size(); ++s) {
@@ -439,7 +794,11 @@ SentenceReranker::Reader::Reader(const SentenceReranker& model, std::wstring_vie
     auto& root = nodes_.emplace_back();
     if (model_.IsOpen()) {
         Scratch scratch;
-        root.state = model_.Start(context, scratch);
+        if (model_.version_ == kVersion2) {
+            root.state = model_.StartTransformer(context, ctxK_, ctxV_, ctxLen_, scratch);
+        } else {
+            root.state = model_.Start(context, scratch);
+        }
     }
 }
 
@@ -448,8 +807,28 @@ const SentenceReranker::State& SentenceReranker::Reader::StateOf(std::size_t nod
     std::vector<std::size_t> path;
     for (std::size_t at = node; !nodes_[at].state; at = nodes_[at].parent) path.push_back(at);
     Scratch scratch;
-    for (auto it = path.rbegin(); it != path.rend(); ++it) {
-        nodes_[*it].state = model_.Step(*nodes_[nodes_[*it].parent].state, nodes_[*it].piece, scratch);
+    if (model_.version_ == kVersion2 && !path.empty()) {
+        std::vector<std::size_t> computed;
+        for (std::size_t up = nodes_[path.back()].parent;; up = nodes_[up].parent) {
+            computed.push_back(up);
+            if (up == 0) break;
+        }
+        for (auto it = computed.rbegin(); it != computed.rend(); ++it) {
+            scratch.histK.push_back(nodes_[*it].state->k.data());
+            scratch.histV.push_back(nodes_[*it].state->v.data());
+        }
+        for (auto it = path.rbegin(); it != path.rend(); ++it) {
+            const std::size_t nodeId = *it;
+            const std::size_t pos = nodes_[nodes_[nodeId].parent].state->pos + 1;
+            nodes_[nodeId].state = model_.StepTransformer(nodes_[nodeId].piece, pos, ctxK_.data(), ctxV_.data(),
+                                                          ctxLen_, scratch.histK, scratch.histV, scratch);
+            scratch.histK.push_back(nodes_[nodeId].state->k.data());
+            scratch.histV.push_back(nodes_[nodeId].state->v.data());
+        }
+    } else {
+        for (auto it = path.rbegin(); it != path.rend(); ++it) {
+            nodes_[*it].state = model_.Step(*nodes_[nodes_[*it].parent].state, nodes_[*it].piece, scratch);
+        }
     }
     return *nodes_[node].state;
 }
@@ -466,15 +845,21 @@ double SentenceReranker::Reader::LogProbability(std::wstring_view text, bool end
             if (nodes_[child].piece == piece) next = child;
         }
         if (next == 0) {
-            if (nodes_[at].logits.empty()) {
-                const State& state = StateOf(at);
-                model_.NextLogits(state, scratch, nodes_[at].logits, nodes_[at].logSum);
+            double edge = 0.0;
+            if (model_.selfNormalized_) {
+                edge = model_.ScoreSelfNormalized(StateOf(at), piece);
+            } else {
+                if (nodes_[at].logits.empty()) {
+                    const State& state = StateOf(at);
+                    model_.NextLogits(state, scratch, nodes_[at].logits, nodes_[at].logSum);
+                }
+                edge = static_cast<double>(nodes_[at].logits[piece] - nodes_[at].logSum);
             }
             next = nodes_.size();
             Node child;
             child.piece = piece;
             child.parent = at;
-            child.logProbability = nodes_[at].logProbability + nodes_[at].logits[piece] - nodes_[at].logSum;
+            child.logProbability = nodes_[at].logProbability + edge;
             nodes_[at].children.push_back(next);
             nodes_.push_back(std::move(child));
         }

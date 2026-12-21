@@ -229,6 +229,73 @@ float ScaleAndMaxAvx2(const std::int32_t* dots, const float* scales, float scale
     return largest;
 }
 
+TEKITO_TARGET("avx2")
+float DotFloatAvx2(const float* a, const float* b, std::size_t n) noexcept {
+    __m256 sum0 = _mm256_setzero_ps();
+    __m256 sum1 = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        sum0 = _mm256_add_ps(sum0, _mm256_mul_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)));
+        sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8)));
+    }
+    for (; i + 8 <= n; i += 8) {
+        sum0 = _mm256_add_ps(sum0, _mm256_mul_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)));
+    }
+    float total = HorizontalSumPs256(_mm256_add_ps(sum0, sum1));
+    for (; i < n; ++i) total += a[i] * b[i];
+    return total;
+}
+
+TEKITO_TARGET("avx2")
+void AddScaledFloatAvx2(float* out, const float* src, float scale, std::size_t n) noexcept {
+    const __m256 vs = _mm256_set1_ps(scale);
+    std::size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const __m256 o0 = _mm256_loadu_ps(out + i);
+        const __m256 o1 = _mm256_loadu_ps(out + i + 8);
+        _mm256_storeu_ps(out + i, _mm256_add_ps(o0, _mm256_mul_ps(_mm256_loadu_ps(src + i), vs)));
+        _mm256_storeu_ps(out + i + 8, _mm256_add_ps(o1, _mm256_mul_ps(_mm256_loadu_ps(src + i + 8), vs)));
+    }
+    for (; i + 8 <= n; i += 8) {
+        _mm256_storeu_ps(out + i, _mm256_add_ps(_mm256_loadu_ps(out + i), _mm256_mul_ps(_mm256_loadu_ps(src + i), vs)));
+    }
+    for (; i < n; ++i) out[i] += scale * src[i];
+}
+
+TEKITO_TARGET("avx2")
+void RmsNormAvx2(const float* x, const float* weight, std::size_t n, float eps, float* out) noexcept {
+    __m256 sumSq = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256 v = _mm256_loadu_ps(x + i);
+        sumSq = _mm256_add_ps(sumSq, _mm256_mul_ps(v, v));
+    }
+    float totalSq = HorizontalSumPs256(sumSq);
+    for (; i < n; ++i) totalSq += x[i] * x[i];
+    const float inv = 1.0f / std::sqrt(totalSq / static_cast<float>(n) + eps);
+    const __m256 vinv = _mm256_set1_ps(inv);
+    i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256 v = _mm256_mul_ps(_mm256_loadu_ps(x + i), vinv);
+        _mm256_storeu_ps(out + i, _mm256_mul_ps(v, _mm256_loadu_ps(weight + i)));
+    }
+    for (; i < n; ++i) out[i] = x[i] * inv * weight[i];
+}
+
+TEKITO_TARGET("avx2")
+float DotFloatInt8Avx2(const float* a, const std::int8_t* b, std::size_t n) noexcept {
+    __m256 sum = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m128i bytes = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(b + i));
+        const __m256 bf = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(bytes));
+        sum = _mm256_add_ps(sum, _mm256_mul_ps(_mm256_loadu_ps(a + i), bf));
+    }
+    float total = HorizontalSumPs256(sum);
+    for (; i < n; ++i) total += a[i] * static_cast<float>(b[i]);
+    return total;
+}
+
 TEKITO_TARGET("ssse3")
 void DotRowsSsse3(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vector,
                   std::int32_t* out) noexcept {
@@ -291,6 +358,39 @@ float ScaleAndMax(const std::int32_t* dots, const float* scales, float scale, st
         largest = std::max(largest, out[i]);
     }
     return largest;
+}
+
+float DotFloat(const float* a, const float* b, std::size_t n) noexcept {
+    if (CurrentSimd() == Simd::Avx2 && n >= 8) return DotFloatAvx2(a, b, n);
+    float sum = 0.0f;
+    for (std::size_t i = 0; i < n; ++i) sum += a[i] * b[i];
+    return sum;
+}
+
+void AddScaledFloat(float* out, const float* src, float scale, std::size_t n) noexcept {
+    if (CurrentSimd() == Simd::Avx2 && n >= 8) {
+        AddScaledFloatAvx2(out, src, scale, n);
+        return;
+    }
+    for (std::size_t i = 0; i < n; ++i) out[i] += scale * src[i];
+}
+
+void RmsNorm(const float* x, const float* weight, std::size_t n, float eps, float* out) noexcept {
+    if (CurrentSimd() == Simd::Avx2 && n >= 8) {
+        RmsNormAvx2(x, weight, n, eps, out);
+        return;
+    }
+    float sumSq = 0.0f;
+    for (std::size_t i = 0; i < n; ++i) sumSq += x[i] * x[i];
+    const float inv = 1.0f / std::sqrt(sumSq / static_cast<float>(n) + eps);
+    for (std::size_t i = 0; i < n; ++i) out[i] = x[i] * inv * weight[i];
+}
+
+float DotFloatInt8(const float* a, const std::int8_t* b, std::size_t n) noexcept {
+    if (CurrentSimd() == Simd::Avx2 && n >= 8) return DotFloatInt8Avx2(a, b, n);
+    float sum = 0.0f;
+    for (std::size_t i = 0; i < n; ++i) sum += a[i] * static_cast<float>(b[i]);
+    return sum;
 }
 
 // `values` as int8 and the scale that gives them back.

@@ -3200,6 +3200,46 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         RequireText(ctx.RerankerContext(), L"", "ForgetContext clears both");
     }
 
+    // TKRR v2 (self-normalized causal Transformer with KV-cache prefix trie):
+    // verifies C++ matches PyTorch scores with and without context, and that
+    // Memory reuse, relative Choose(), and Reader agree with stateless calls.
+    {
+        tekito::japanese::SentenceReranker v2;
+        const auto v2Root = std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-reranker-v2-mini";
+        Require(v2.Open(v2Root), "the v2 transformer test reranker opens");
+        std::ifstream v2Expected(v2Root / L"expected.tsv", std::ios::binary);
+        std::size_t v2Rows = 0;
+        for (std::string line; std::getline(v2Expected, line); ++v2Rows) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const std::size_t tab = line.find('\t'), second = line.find('\t', tab + 1);
+            const std::wstring ctx = tekito::FromUtf8(std::string_view(line).substr(0, tab));
+            const std::wstring text = tekito::FromUtf8(std::string_view(line).substr(tab + 1, second - tab - 1));
+            const double ref = std::stod(line.substr(second + 1));
+            const std::wstring single[] = {text};
+            const double got = v2.LogProbabilities(single, ctx).front();
+            Require(std::abs(got - ref) < 0.15, ("v2 score of " + Utf8(text)).c_str());
+            tekito::japanese::SentenceReranker::Reader reader(v2, ctx);
+            const double fromReader = reader.LogProbability(text, true);
+            Require(std::abs(fromReader - got) < 1e-5, ("v2 Reader matches LogProbabilities for " + Utf8(text)).c_str());
+        }
+        Require(v2Rows == 5, "every v2 expected row is read");
+
+        tekito::japanese::SentenceReranker::Memory v2Mem;
+        const std::wstring batch1[] = {L"今日は晴れです。", L"今日は雨です。"};
+        const std::wstring batch2[] = {L"今日は晴れです。", L"abc 12"};
+        const auto full1 = v2.LogProbabilities(batch1, L"今日は天気です。", nullptr);
+        std::vector<std::pair<double, double>> rel1;
+        const std::size_t pick1 = v2.Choose(batch1, 2, 0.0, L"今日は天気です。", &rel1, &v2Mem);
+        Require(pick1 == v2.Choose(batch1, 2, 0.0, L"今日は天気です。", nullptr, nullptr),
+                "v2 Choice with memory matches stateless Choice");
+        Require(std::abs((rel1[1].first - rel1[0].first) - (full1[1] - full1[0])) < 1e-5,
+                "v2 relative delta matches full scores");
+        const auto full2Mem = v2.LogProbabilities(batch2, L"今日は天気です。", &v2Mem);
+        const auto full2Fresh = v2.LogProbabilities(batch2, L"今日は天気です。", nullptr);
+        Require(std::abs(full2Mem[0] - full2Fresh[0]) < 1e-5 && std::abs(full2Mem[1] - full2Fresh[1]) < 1e-5,
+                "v2 Memory reuse matches stateless LogProbabilities");
+    }
+
     // The composer: the check only picks among the phrases' candidates, and
     // its switch turns it off.
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);

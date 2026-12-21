@@ -513,9 +513,9 @@ inline bool LanguageDiffers(std::wstring_view a, std::wstring_view b) {
 }
 
 
-// As many characters as a few sentences: the AI model reads them all before
-// each sentence it is asked about.
-constexpr std::size_t kRecentCharacters = 120;
+// As many characters as a few sentences: the sentence model reads them before
+// each sentence.
+constexpr std::size_t kRecentCharacters = 200;
 
 
 inline bool IsJapaneseLetter(wchar_t c) {

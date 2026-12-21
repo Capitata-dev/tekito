@@ -436,9 +436,12 @@ std::uint16_t JapaneseComposer::ContextOf(std::wstring_view text) const {
 }
 
 void JapaneseComposer::SetPrecedingText(std::wstring_view text) {
-    // The end of it: what the sentence check reads (its last pieces) and
-    // the content words conversion weighs.
+    // The end of it: up to 200 chars for the neural sentence check, and the
+    // last 60 chars for content-word / repeated-word heuristics.
+    constexpr std::size_t kRerankerPrecedingChars = 200;
     constexpr std::size_t kPrecedingChars = 60;
+    rerankerPreceding_ =
+        std::wstring(text.size() > kRerankerPrecedingChars ? text.substr(text.size() - kRerankerPrecedingChars) : text);
     precedingText_ = std::wstring(text.size() > kPrecedingChars ? text.substr(text.size() - kPrecedingChars) : text);
     // Text TEKITO did not just commit (the caret moved, or it was typed
     // otherwise): it is as written, so its last word's part of speech is
