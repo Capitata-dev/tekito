@@ -21,6 +21,7 @@
 #include "Japanese/Dictionary/PostalCodes.h"
 #include "Japanese/Romaji/RomajiTable.h"
 #include "Japanese/Conversion/SentenceReranker.h"
+#include "Foundation/NeuralMath.h"
 #include "Japanese/Slips/KanaSlips.h"
 #include "Foundation/SortedTsv.h"
 #include "Special/SpecialConversions.h"
@@ -3238,6 +3239,26 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         const auto full2Fresh = v2.LogProbabilities(batch2, L"今日は天気です。", nullptr);
         Require(std::abs(full2Mem[0] - full2Fresh[0]) < 1e-5 && std::abs(full2Mem[1] - full2Fresh[1]) < 1e-5,
                 "v2 Memory reuse matches stateless LogProbabilities");
+
+        // Verify batched int8 GEMM matches single-vector DotRows bit-for-bit
+        // across all tail paths (4, 2, 1 vectors and odd row counts).
+        for (const std::size_t rowCount : {std::size_t{1}, std::size_t{3}, std::size_t{5}, std::size_t{9}}) {
+            constexpr std::size_t n = 64;
+            std::vector<std::int8_t> mat(rowCount * n);
+            for (std::size_t i = 0; i < mat.size(); ++i) mat[i] = static_cast<std::int8_t>((i * 37) % 255 - 127);
+            for (const std::size_t batch : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}, std::size_t{7}}) {
+                std::vector<std::int8_t> vecs(batch * n);
+                for (std::size_t i = 0; i < vecs.size(); ++i) vecs[i] = static_cast<std::int8_t>((i * 53 + 11) % 255 - 127);
+                std::vector<std::int32_t> batched(batch * rowCount, 0), single(rowCount, 0);
+                tekito::DotRowsBatch(mat.data(), rowCount, n, vecs.data(), batch, batched.data());
+                for (std::size_t b = 0; b < batch; ++b) {
+                    tekito::DotRows(mat.data(), rowCount, n, vecs.data() + b * n, single.data());
+                    for (std::size_t r = 0; r < rowCount; ++r) {
+                        Require(batched[b * rowCount + r] == single[r], "DotRowsBatch matches DotRows bit-for-bit");
+                    }
+                }
+            }
+        }
     }
 
     // The composer: the check only picks among the phrases' candidates, and

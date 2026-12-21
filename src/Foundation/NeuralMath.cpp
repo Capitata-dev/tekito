@@ -176,6 +176,126 @@ void DotRowsAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, con
 }
 
 TEKITO_TARGET("avx2")
+void DotRowsBatch4Avx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* v0,
+                       const std::int8_t* v1, const std::int8_t* v2, const std::int8_t* v3, std::int32_t* o0,
+                       std::int32_t* o1, std::int32_t* o2, std::int32_t* o3) noexcept {
+    const __m256i ones = _mm256_set1_epi16(1);
+    std::size_t r = 0;
+    for (; r + 2 <= rows; r += 2) {
+        const std::int8_t* row0 = matrix + r * n;
+        const std::int8_t* row1 = row0 + n;
+        __m256i s00 = _mm256_setzero_si256(), s01 = _mm256_setzero_si256();
+        __m256i s02 = _mm256_setzero_si256(), s03 = _mm256_setzero_si256();
+        __m256i s10 = _mm256_setzero_si256(), s11 = _mm256_setzero_si256();
+        __m256i s12 = _mm256_setzero_si256(), s13 = _mm256_setzero_si256();
+        for (std::size_t i = 0; i < n; i += 32) {
+            const __m256i w0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row0 + i));
+            const __m256i w1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row1 + i));
+            const __m256i aw0 = _mm256_abs_epi8(w0);
+            const __m256i aw1 = _mm256_abs_epi8(w1);
+            const __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v0 + i));
+            s00 = _mm256_add_epi32(s00, _mm256_madd_epi16(_mm256_maddubs_epi16(aw0, _mm256_sign_epi8(x0, w0)), ones));
+            s10 = _mm256_add_epi32(s10, _mm256_madd_epi16(_mm256_maddubs_epi16(aw1, _mm256_sign_epi8(x0, w1)), ones));
+            const __m256i x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v1 + i));
+            s01 = _mm256_add_epi32(s01, _mm256_madd_epi16(_mm256_maddubs_epi16(aw0, _mm256_sign_epi8(x1, w0)), ones));
+            s11 = _mm256_add_epi32(s11, _mm256_madd_epi16(_mm256_maddubs_epi16(aw1, _mm256_sign_epi8(x1, w1)), ones));
+            const __m256i x2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v2 + i));
+            s02 = _mm256_add_epi32(s02, _mm256_madd_epi16(_mm256_maddubs_epi16(aw0, _mm256_sign_epi8(x2, w0)), ones));
+            s12 = _mm256_add_epi32(s12, _mm256_madd_epi16(_mm256_maddubs_epi16(aw1, _mm256_sign_epi8(x2, w1)), ones));
+            const __m256i x3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v3 + i));
+            s03 = _mm256_add_epi32(s03, _mm256_madd_epi16(_mm256_maddubs_epi16(aw0, _mm256_sign_epi8(x3, w0)), ones));
+            s13 = _mm256_add_epi32(s13, _mm256_madd_epi16(_mm256_maddubs_epi16(aw1, _mm256_sign_epi8(x3, w1)), ones));
+        }
+        o0[r] = HorizontalSum256(s00);
+        o1[r] = HorizontalSum256(s01);
+        o2[r] = HorizontalSum256(s02);
+        o3[r] = HorizontalSum256(s03);
+        o0[r + 1] = HorizontalSum256(s10);
+        o1[r + 1] = HorizontalSum256(s11);
+        o2[r + 1] = HorizontalSum256(s12);
+        o3[r + 1] = HorizontalSum256(s13);
+    }
+    for (; r < rows; ++r) {
+        const std::int8_t* row = matrix + r * n;
+        __m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
+        __m256i s2 = _mm256_setzero_si256(), s3 = _mm256_setzero_si256();
+        for (std::size_t i = 0; i < n; i += 32) {
+            const __m256i w = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + i));
+            const __m256i aw = _mm256_abs_epi8(w);
+            const __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v0 + i));
+            const __m256i x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v1 + i));
+            const __m256i x2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v2 + i));
+            const __m256i x3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v3 + i));
+            s0 = _mm256_add_epi32(s0, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x0, w)), ones));
+            s1 = _mm256_add_epi32(s1, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x1, w)), ones));
+            s2 = _mm256_add_epi32(s2, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x2, w)), ones));
+            s3 = _mm256_add_epi32(s3, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x3, w)), ones));
+        }
+        o0[r] = HorizontalSum256(s0);
+        o1[r] = HorizontalSum256(s1);
+        o2[r] = HorizontalSum256(s2);
+        o3[r] = HorizontalSum256(s3);
+    }
+}
+
+TEKITO_TARGET("avx2")
+void DotRowsBatch2Avx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* v0,
+                       const std::int8_t* v1, std::int32_t* o0, std::int32_t* o1) noexcept {
+    const __m256i ones = _mm256_set1_epi16(1);
+    std::size_t r = 0;
+    for (; r + 4 <= rows; r += 4) {
+        const std::int8_t* row0 = matrix + r * n;
+        const std::int8_t* row1 = row0 + n;
+        const std::int8_t* row2 = row1 + n;
+        const std::int8_t* row3 = row2 + n;
+        __m256i s00 = _mm256_setzero_si256(), s01 = _mm256_setzero_si256();
+        __m256i s10 = _mm256_setzero_si256(), s11 = _mm256_setzero_si256();
+        __m256i s20 = _mm256_setzero_si256(), s21 = _mm256_setzero_si256();
+        __m256i s30 = _mm256_setzero_si256(), s31 = _mm256_setzero_si256();
+        for (std::size_t i = 0; i < n; i += 32) {
+            const __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v0 + i));
+            const __m256i x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v1 + i));
+            const __m256i ax0 = _mm256_abs_epi8(x0);
+            const __m256i ax1 = _mm256_abs_epi8(x1);
+            const __m256i w0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row0 + i));
+            const __m256i w1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row1 + i));
+            const __m256i w2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row2 + i));
+            const __m256i w3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row3 + i));
+            s00 = _mm256_add_epi32(s00, _mm256_madd_epi16(_mm256_maddubs_epi16(ax0, _mm256_sign_epi8(w0, x0)), ones));
+            s01 = _mm256_add_epi32(s01, _mm256_madd_epi16(_mm256_maddubs_epi16(ax1, _mm256_sign_epi8(w0, x1)), ones));
+            s10 = _mm256_add_epi32(s10, _mm256_madd_epi16(_mm256_maddubs_epi16(ax0, _mm256_sign_epi8(w1, x0)), ones));
+            s11 = _mm256_add_epi32(s11, _mm256_madd_epi16(_mm256_maddubs_epi16(ax1, _mm256_sign_epi8(w1, x1)), ones));
+            s20 = _mm256_add_epi32(s20, _mm256_madd_epi16(_mm256_maddubs_epi16(ax0, _mm256_sign_epi8(w2, x0)), ones));
+            s21 = _mm256_add_epi32(s21, _mm256_madd_epi16(_mm256_maddubs_epi16(ax1, _mm256_sign_epi8(w2, x1)), ones));
+            s30 = _mm256_add_epi32(s30, _mm256_madd_epi16(_mm256_maddubs_epi16(ax0, _mm256_sign_epi8(w3, x0)), ones));
+            s31 = _mm256_add_epi32(s31, _mm256_madd_epi16(_mm256_maddubs_epi16(ax1, _mm256_sign_epi8(w3, x1)), ones));
+        }
+        o0[r] = HorizontalSum256(s00);
+        o1[r] = HorizontalSum256(s01);
+        o0[r + 1] = HorizontalSum256(s10);
+        o1[r + 1] = HorizontalSum256(s11);
+        o0[r + 2] = HorizontalSum256(s20);
+        o1[r + 2] = HorizontalSum256(s21);
+        o0[r + 3] = HorizontalSum256(s30);
+        o1[r + 3] = HorizontalSum256(s31);
+    }
+    for (; r < rows; ++r) {
+        const std::int8_t* row = matrix + r * n;
+        __m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
+        for (std::size_t i = 0; i < n; i += 32) {
+            const __m256i w = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + i));
+            const __m256i aw = _mm256_abs_epi8(w);
+            const __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v0 + i));
+            const __m256i x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v1 + i));
+            s0 = _mm256_add_epi32(s0, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x0, w)), ones));
+            s1 = _mm256_add_epi32(s1, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x1, w)), ones));
+        }
+        o0[r] = HorizontalSum256(s0);
+        o1[r] = HorizontalSum256(s1);
+    }
+}
+
+TEKITO_TARGET("avx2")
 void DotRowsFloatAvx2(const float* matrix, std::size_t rows, std::size_t n, const float* vector, const float* bias,
                       float* out) noexcept {
     std::size_t r = 0;
@@ -332,6 +452,28 @@ void DotRows(const std::int8_t* matrix, std::size_t rows, std::size_t n, const s
         std::int32_t sum = 0;
         for (std::size_t i = 0; i < n; ++i) sum += static_cast<std::int32_t>(matrix[r * n + i]) * vector[i];
         out[r] = sum;
+    }
+}
+
+void DotRowsBatch(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vectors,
+                  std::size_t batch, std::int32_t* out) noexcept {
+    if (batch == 0) return;
+    if (CurrentSimd() == Simd::Avx2 && n % 32 == 0) {
+        std::size_t b = 0;
+        for (; b + 4 <= batch; b += 4) {
+            DotRowsBatch4Avx2(matrix, rows, n, vectors + b * n, vectors + (b + 1) * n, vectors + (b + 2) * n,
+                              vectors + (b + 3) * n, out + b * rows, out + (b + 1) * rows, out + (b + 2) * rows,
+                              out + (b + 3) * rows);
+        }
+        for (; b + 2 <= batch; b += 2) {
+            DotRowsBatch2Avx2(matrix, rows, n, vectors + b * n, vectors + (b + 1) * n, out + b * rows,
+                              out + (b + 1) * rows);
+        }
+        if (b < batch) DotRowsAvx2(matrix, rows, n, vectors + b * n, out + b * rows);
+        return;
+    }
+    for (std::size_t b = 0; b < batch; ++b) {
+        DotRows(matrix, rows, n, vectors + b * n, out + b * rows);
     }
 }
 

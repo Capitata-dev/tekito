@@ -438,24 +438,214 @@ SentenceReranker::State SentenceReranker::StartTransformer(std::wstring_view con
     ctxV.clear();
     ctxLen = 0;
     const std::size_t stepStride = std::size_t{layers_} * kvDim_;
-    scratch.histK.clear();
-    scratch.histV.clear();
+    std::vector<std::uint32_t> seq;
     if (!context.empty() && contextPieces_ > 0) {
         const auto pieces = Pieces(context);
         const std::size_t from = pieces.size() > contextPieces_ ? pieces.size() - contextPieces_ : 0;
-        const std::size_t count = pieces.size() - from;
-        ctxK.reserve(count * stepStride);
-        ctxV.reserve(count * stepStride);
-        for (std::size_t i = from; i < pieces.size(); ++i) {
-            State s = StepTransformer(pieces[i], ctxLen, ctxK.data(), ctxV.data(), ctxLen, scratch.histK,
-                                      scratch.histV, scratch);
-            ctxK.insert(ctxK.end(), s.k.begin(), s.k.end());
-            ctxV.insert(ctxV.end(), s.v.begin(), s.v.end());
-            ++ctxLen;
+        seq.assign(pieces.begin() + static_cast<std::ptrdiff_t>(from), pieces.end());
+    }
+    const std::size_t ctxCount = seq.size();
+    seq.push_back(separator_);
+    std::vector<std::size_t> positions(seq.size());
+    for (std::size_t i = 0; i < seq.size(); ++i) positions[i] = i;
+    std::vector<std::vector<const float*>> emptyHist(1);
+    auto states = StepTransformerBatch(seq, positions, nullptr, nullptr, 0, emptyHist, emptyHist, true, scratch);
+    ctxK.reserve(ctxCount * stepStride);
+    ctxV.reserve(ctxCount * stepStride);
+    for (std::size_t i = 0; i < ctxCount; ++i) {
+        ctxK.insert(ctxK.end(), states[i].k.begin(), states[i].k.end());
+        ctxV.insert(ctxV.end(), states[i].v.begin(), states[i].v.end());
+    }
+    ctxLen = ctxCount;
+    return std::move(states.back());
+}
+
+std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
+    std::span<const std::uint32_t> pieces, std::span<const std::size_t> positions, const float* ctxK,
+    const float* ctxV, std::size_t ctxLen, const std::vector<std::vector<const float*>>& histK,
+    const std::vector<std::vector<const float*>>& histV, bool causalChain, Scratch& scratch) const {
+    const std::size_t batch = pieces.size();
+    std::vector<State> states(batch);
+    if (batch == 0) return states;
+    if (batch == 1) {
+        states[0] = StepTransformer(pieces[0], positions[0], ctxK, ctxV, ctxLen, histK[0], histV[0], scratch);
+        return states;
+    }
+
+    const std::size_t stepStride = std::size_t{layers_} * kvDim_;
+    const std::size_t qkvRows = std::size_t{embed_} + 2 * std::size_t{kvDim_};
+    const std::size_t guRows = 2 * std::size_t{ffnDim_};
+    const std::uint32_t groupSize = heads_ / kvHeads_;
+    const float invSqrtD = 1.0f / std::sqrt(static_cast<float>(headDim_));
+
+    std::vector<float> xs(batch * embed_);
+    for (std::size_t b = 0; b < batch; ++b) {
+        states[b].pos = positions[b];
+        states[b].k.resize(stepStride);
+        states[b].v.resize(stepStride);
+        states[b].h.resize(embed_);
+        const std::int8_t* embRow = embedding_ + std::size_t{pieces[b]} * embed_;
+        const float embScale = embeddingScale_[pieces[b]];
+        float* xb = xs.data() + b * embed_;
+        for (std::uint32_t e = 0; e < embed_; ++e) xb[e] = embScale * static_cast<float>(embRow[e]);
+    }
+
+    std::vector<float> normBuf(embed_), scales(batch), qBuf(batch * embed_), attnBuf(batch * embed_);
+    std::vector<float> ffnBuf(batch * ffnDim_);
+    std::vector<std::int8_t> qEmbed(batch * embed_), qFfn(batch * ffnDim_);
+    std::vector<std::int32_t> dots;
+    std::vector<std::int8_t> tmpQ;
+
+    auto quantizeInto = [&](const float* src, std::size_t n, std::int8_t* dst) {
+        float largest = 0.0f;
+        for (std::size_t i = 0; i < n; ++i) largest = std::max(largest, std::abs(src[i]));
+        if (largest == 0.0f) {
+            std::memset(dst, 0, n);
+            return 1.0f;
+        }
+        const float s = largest / 127.0f;
+        const float inv = 127.0f / largest;
+        for (std::size_t i = 0; i < n; ++i) {
+            dst[i] = static_cast<std::int8_t>(std::clamp<int>(static_cast<int>(std::lrint(src[i] * inv)), -127, 127));
+        }
+        return s;
+    };
+
+    for (std::uint32_t l = 0; l < layers_; ++l) {
+        const auto& layer = transformerLayers_[l];
+        const std::size_t layerOff = std::size_t{l} * kvDim_;
+
+        // 1. Attention RMSNorm + batched QKV projection.
+        for (std::size_t b = 0; b < batch; ++b) {
+            RmsNorm(xs.data() + b * embed_, layer.attnNorm, embed_, 1e-6f, normBuf.data());
+            scales[b] = quantizeInto(normBuf.data(), embed_, qEmbed.data() + b * embed_);
+        }
+        dots.resize(batch * qkvRows);
+        DotRowsBatch(layer.wqkv, qkvRows, embed_, qEmbed.data(), batch, dots.data());
+        for (std::size_t b = 0; b < batch; ++b) {
+            const float sb = scales[b];
+            const std::int32_t* db = dots.data() + b * qkvRows;
+            float* qb = qBuf.data() + b * embed_;
+            float* curK = states[b].k.data() + layerOff;
+            float* curV = states[b].v.data() + layerOff;
+            for (std::uint32_t i = 0; i < embed_; ++i) {
+                qb[i] = layer.wqkvScale[i] * sb * static_cast<float>(db[i]);
+            }
+            for (std::uint32_t i = 0; i < kvDim_; ++i) {
+                curK[i] = layer.wqkvScale[embed_ + i] * sb * static_cast<float>(db[embed_ + i]);
+                curV[i] = layer.wqkvScale[embed_ + kvDim_ + i] * sb * static_cast<float>(db[embed_ + kvDim_ + i]);
+            }
+            const std::size_t ropePos = std::min(positions[b], std::size_t{maxSeq_} - 1);
+            const float* cosRow = ropeCos_.data() + ropePos * (headDim_ / 2);
+            const float* sinRow = ropeSin_.data() + ropePos * (headDim_ / 2);
+            ApplyRope(qb, heads_, headDim_, cosRow, sinRow);
+            ApplyRope(curK, kvHeads_, headDim_, cosRow, sinRow);
+        }
+
+        // 2. Causal GQA Attention per token.
+        for (std::size_t b = 0; b < batch; ++b) {
+            const auto& hk = histK[causalChain ? 0 : b];
+            const auto& hv = histV[causalChain ? 0 : b];
+            const std::size_t chainExtra = causalChain ? b : 0;
+            const std::size_t totalKeys = ctxLen + hk.size() + chainExtra + 1;
+            scratch.scores.resize(totalKeys);
+            const float* qb = qBuf.data() + b * embed_;
+            float* ob = attnBuf.data() + b * embed_;
+            for (std::uint32_t h = 0; h < heads_; ++h) {
+                const float* qh = qb + std::size_t{h} * headDim_;
+                const std::size_t kvhOff = std::size_t{h / groupSize} * headDim_;
+                float maxScore = -std::numeric_limits<float>::infinity();
+                std::size_t t = 0;
+                for (std::size_t i = 0; i < ctxLen; ++i, ++t) {
+                    const float sc = DotFloat(qh, ctxK + i * stepStride + layerOff + kvhOff, headDim_) * invSqrtD;
+                    scratch.scores[t] = sc;
+                    maxScore = std::max(maxScore, sc);
+                }
+                for (std::size_t i = 0; i < hk.size(); ++i, ++t) {
+                    const float sc = DotFloat(qh, hk[i] + layerOff + kvhOff, headDim_) * invSqrtD;
+                    scratch.scores[t] = sc;
+                    maxScore = std::max(maxScore, sc);
+                }
+                for (std::size_t i = 0; i < chainExtra; ++i, ++t) {
+                    const float sc = DotFloat(qh, states[i].k.data() + layerOff + kvhOff, headDim_) * invSqrtD;
+                    scratch.scores[t] = sc;
+                    maxScore = std::max(maxScore, sc);
+                }
+                {
+                    const float sc = DotFloat(qh, states[b].k.data() + layerOff + kvhOff, headDim_) * invSqrtD;
+                    scratch.scores[t] = sc;
+                    maxScore = std::max(maxScore, sc);
+                }
+                float sumExp = 0.0f;
+                for (std::size_t i = 0; i < totalKeys; ++i) {
+                    const float w = std::exp(scratch.scores[i] - maxScore);
+                    scratch.scores[i] = w;
+                    sumExp += w;
+                }
+                const float invSum = 1.0f / sumExp;
+                float* oh = ob + std::size_t{h} * headDim_;
+                std::fill(oh, oh + headDim_, 0.0f);
+                t = 0;
+                for (std::size_t i = 0; i < ctxLen; ++i, ++t) {
+                    AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, scratch.scores[t] * invSum, headDim_);
+                }
+                for (std::size_t i = 0; i < hv.size(); ++i, ++t) {
+                    AddScaledFloat(oh, hv[i] + layerOff + kvhOff, scratch.scores[t] * invSum, headDim_);
+                }
+                for (std::size_t i = 0; i < chainExtra; ++i, ++t) {
+                    AddScaledFloat(oh, states[i].v.data() + layerOff + kvhOff, scratch.scores[t] * invSum, headDim_);
+                }
+                AddScaledFloat(oh, states[b].v.data() + layerOff + kvhOff, scratch.scores[t] * invSum, headDim_);
+            }
+            scales[b] = quantizeInto(ob, embed_, qEmbed.data() + b * embed_);
+        }
+
+        // 3. Batched output projection + residual.
+        dots.resize(batch * embed_);
+        DotRowsBatch(layer.wo, embed_, embed_, qEmbed.data(), batch, dots.data());
+        for (std::size_t b = 0; b < batch; ++b) {
+            const float sb = scales[b];
+            const std::int32_t* db = dots.data() + b * embed_;
+            float* xb = xs.data() + b * embed_;
+            for (std::uint32_t e = 0; e < embed_; ++e) {
+                xb[e] += layer.woScale[e] * sb * static_cast<float>(db[e]);
+            }
+        }
+
+        // 4. FFN RMSNorm + batched gate/up projection + SwiGLU + batched down projection.
+        for (std::size_t b = 0; b < batch; ++b) {
+            RmsNorm(xs.data() + b * embed_, layer.ffnNorm, embed_, 1e-6f, normBuf.data());
+            scales[b] = quantizeInto(normBuf.data(), embed_, qEmbed.data() + b * embed_);
+        }
+        dots.resize(batch * guRows);
+        DotRowsBatch(layer.wgu, guRows, embed_, qEmbed.data(), batch, dots.data());
+        for (std::size_t b = 0; b < batch; ++b) {
+            const float sb = scales[b];
+            const std::int32_t* db = dots.data() + b * guRows;
+            float* fb = ffnBuf.data() + b * ffnDim_;
+            for (std::uint32_t j = 0; j < ffnDim_; ++j) {
+                const float gate = layer.wguScale[j] * sb * static_cast<float>(db[j]);
+                const float up = layer.wguScale[ffnDim_ + j] * sb * static_cast<float>(db[ffnDim_ + j]);
+                fb[j] = (gate * Sigmoid(gate)) * up;
+            }
+            scales[b] = quantizeInto(fb, ffnDim_, qFfn.data() + b * ffnDim_);
+        }
+        dots.resize(batch * embed_);
+        DotRowsBatch(layer.wdown, embed_, ffnDim_, qFfn.data(), batch, dots.data());
+        for (std::size_t b = 0; b < batch; ++b) {
+            const float sb = scales[b];
+            const std::int32_t* db = dots.data() + b * embed_;
+            float* xb = xs.data() + b * embed_;
+            for (std::uint32_t e = 0; e < embed_; ++e) {
+                xb[e] += layer.wdownScale[e] * sb * static_cast<float>(db[e]);
+            }
         }
     }
-    return StepTransformer(separator_, ctxLen, ctxK.data(), ctxV.data(), ctxLen, scratch.histK, scratch.histV,
-                           scratch);
+
+    for (std::size_t b = 0; b < batch; ++b) {
+        RmsNorm(xs.data() + b * embed_, finalNorm_, embed_, 1e-6f, states[b].h.data());
+    }
+    return states;
 }
 
 SentenceReranker::State SentenceReranker::StepTransformer(std::uint32_t piece, std::size_t pos, const float* ctxK,
@@ -695,6 +885,82 @@ std::vector<double> SentenceReranker::Evaluate(std::span<const std::wstring> sen
             if (u == 0) break;
         }
     }
+    if (version_ == kVersion2) {
+        // Compute all needed Transformer states in BFS depth batches (grouping
+        // unbranched chains into a single causal prefill batch) to share weight
+        // memory loads across multiple trie nodes.
+        std::vector<std::uint8_t> needState(nodes.size(), 0);
+        for (std::size_t at = 0; at < nodes.size(); ++at) {
+            const bool needHere = std::any_of(nodes[at].children.begin(), nodes[at].children.end(),
+                                              [&](std::size_t child) { return needed[child] && !nodes[child].scored; });
+            if (!needHere) continue;
+            for (std::size_t up = at; !nodes[up].state && !needState[up]; up = nodes[up].parent) {
+                needState[up] = 1;
+                if (up == 0) break;
+            }
+        }
+        std::vector<std::size_t> depth(nodes.size(), 0);
+        std::size_t maxDepth = 0;
+        for (std::size_t i = 1; i < nodes.size(); ++i) {
+            depth[i] = depth[nodes[i].parent] + 1;
+            if (needState[i]) maxDepth = std::max(maxDepth, depth[i]);
+        }
+        std::vector<std::vector<std::size_t>> levels(maxDepth + 1);
+        for (std::size_t i = 1; i < nodes.size(); ++i) {
+            if (needState[i]) levels[depth[i]].push_back(i);
+        }
+        auto gatherAncestors = [&](std::size_t parentNode, std::vector<const float*>& hk,
+                                   std::vector<const float*>& hv) {
+            std::vector<std::size_t> computed;
+            for (std::size_t up = parentNode;; up = nodes[up].parent) {
+                computed.push_back(up);
+                if (up == 0) break;
+            }
+            hk.reserve(computed.size());
+            hv.reserve(computed.size());
+            for (auto it = computed.rbegin(); it != computed.rend(); ++it) {
+                hk.push_back(nodes[*it].state->k.data());
+                hv.push_back(nodes[*it].state->v.data());
+            }
+        };
+        for (std::size_t d = 1; d <= maxDepth; ++d) {
+            if (levels[d].empty()) continue;
+            if (levels[d].size() == 1) {
+                // Extend unbranched chain across consecutive depths.
+                std::vector<std::size_t> chain{levels[d][0]};
+                while (d + 1 <= maxDepth && levels[d + 1].size() == 1 && nodes[levels[d + 1][0]].parent == chain.back()) {
+                    ++d;
+                    chain.push_back(levels[d][0]);
+                }
+                std::vector<std::uint32_t> chainPieces(chain.size());
+                std::vector<std::size_t> chainPos(chain.size());
+                const std::size_t basePos = nodes[nodes[chain[0]].parent].state->pos + 1;
+                for (std::size_t i = 0; i < chain.size(); ++i) {
+                    chainPieces[i] = nodes[chain[i]].piece;
+                    chainPos[i] = basePos + i;
+                }
+                std::vector<std::vector<const float*>> hk(1), hv(1);
+                gatherAncestors(nodes[chain[0]].parent, hk[0], hv[0]);
+                auto states = StepTransformerBatch(chainPieces, chainPos, store.ctxK_.data(), store.ctxV_.data(),
+                                                   store.ctxLen_, hk, hv, true, scratch);
+                for (std::size_t i = 0; i < chain.size(); ++i) nodes[chain[i]].state = std::move(states[i]);
+            } else {
+                const auto& level = levels[d];
+                std::vector<std::uint32_t> levelPieces(level.size());
+                std::vector<std::size_t> levelPos(level.size());
+                std::vector<std::vector<const float*>> hk(level.size()), hv(level.size());
+                for (std::size_t i = 0; i < level.size(); ++i) {
+                    const std::size_t u = level[i];
+                    levelPieces[i] = nodes[u].piece;
+                    levelPos[i] = nodes[nodes[u].parent].state->pos + 1;
+                    gatherAncestors(nodes[u].parent, hk[i], hv[i]);
+                }
+                auto states = StepTransformerBatch(levelPieces, levelPos, store.ctxK_.data(), store.ctxV_.data(),
+                                                   store.ctxLen_, hk, hv, false, scratch);
+                for (std::size_t i = 0; i < level.size(); ++i) nodes[level[i]].state = std::move(states[i]);
+            }
+        }
+    }
     for (std::size_t at = 0; at < nodes.size(); ++at) {
         const bool needHere = std::any_of(nodes[at].children.begin(), nodes[at].children.end(),
                                           [&](std::size_t child) { return needed[child] && !nodes[child].scored; });
@@ -702,31 +968,8 @@ std::vector<double> SentenceReranker::Evaluate(std::span<const std::wstring> sen
         if (!nodes[at].state) {
             std::vector<std::size_t> path;
             for (std::size_t up = at; !nodes[up].state; up = nodes[up].parent) path.push_back(up);
-            if (version_ == kVersion2) {
-                scratch.histK.clear();
-                scratch.histV.clear();
-                std::vector<std::size_t> computed;
-                for (std::size_t up = nodes[path.back()].parent;; up = nodes[up].parent) {
-                    computed.push_back(up);
-                    if (up == 0) break;
-                }
-                for (auto it = computed.rbegin(); it != computed.rend(); ++it) {
-                    scratch.histK.push_back(nodes[*it].state->k.data());
-                    scratch.histV.push_back(nodes[*it].state->v.data());
-                }
-                for (auto it = path.rbegin(); it != path.rend(); ++it) {
-                    const std::size_t nodeId = *it;
-                    const std::size_t pos = nodes[nodes[nodeId].parent].state->pos + 1;
-                    nodes[nodeId].state = StepTransformer(nodes[nodeId].piece, pos, store.ctxK_.data(),
-                                                          store.ctxV_.data(), store.ctxLen_, scratch.histK,
-                                                          scratch.histV, scratch);
-                    scratch.histK.push_back(nodes[nodeId].state->k.data());
-                    scratch.histV.push_back(nodes[nodeId].state->v.data());
-                }
-            } else {
-                for (auto it = path.rbegin(); it != path.rend(); ++it) {
-                    nodes[*it].state = Step(*nodes[nodes[*it].parent].state, nodes[*it].piece, scratch);
-                }
+            for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                nodes[*it].state = Step(*nodes[nodes[*it].parent].state, nodes[*it].piece, scratch);
             }
         }
         if (selfNormalized_) {

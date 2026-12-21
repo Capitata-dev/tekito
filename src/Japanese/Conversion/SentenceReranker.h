@@ -119,6 +119,16 @@ private:
     [[nodiscard]] State StepTransformer(std::uint32_t piece, std::size_t pos, const float* ctxK, const float* ctxV,
                                         std::size_t ctxLen, const std::vector<const float*>& histK,
                                         const std::vector<const float*>& histV, Scratch& scratch) const;
+    // Batched Transformer forward pass sharing weight loads across `pieces.size()`
+    // tokens. When `causalChain` is true, item b attends over ctx + histK[0] +
+    // items 0..b (for context prefill or unbranched prefix chains); otherwise
+    // item b attends over ctx + histK[b] + item b (for independent trie siblings).
+    [[nodiscard]] std::vector<State> StepTransformerBatch(std::span<const std::uint32_t> pieces,
+                                                          std::span<const std::size_t> positions, const float* ctxK,
+                                                          const float* ctxV, std::size_t ctxLen,
+                                                          const std::vector<std::vector<const float*>>& histK,
+                                                          const std::vector<std::vector<const float*>>& histV,
+                                                          bool causalChain, Scratch& scratch) const;
     [[nodiscard]] double ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept;
     // ln p of every piece after `state`'s, as logits less their log-sum.
     void NextLogits(const State& state, Scratch& scratch, std::vector<float>& logits, float& logSum) const;
