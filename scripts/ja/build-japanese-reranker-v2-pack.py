@@ -75,6 +75,10 @@ def main() -> int:
     parser.add_argument("--weight", type=float, default=1.0)
     parser.add_argument("--ramp-chars", type=float, default=10.0)
     parser.add_argument("--margin", type=float, default=0.5)
+    parser.add_argument("--extend-top", type=int, default=0,
+                        help="If > len(prior), extend the rank prior tail linearly to this many candidates")
+    parser.add_argument("--extend-step", type=float, default=0.03,
+                        help="Per-rank decay when extending prior with --extend-top")
     parser.add_argument("--version", default="2026.12")
     args = parser.parse_args()
 
@@ -104,6 +108,10 @@ def main() -> int:
     rope_theta = float(cfg.get("rope_theta", 10000.0))
     flags = 1 if cfg.get("self_normalized", False) else 0
     prior = saved["prior"].float().numpy() if "prior" in saved else np.zeros((0,), dtype=np.float32)
+    if args.extend_top > len(prior) and len(prior) > 0:
+        extra = args.extend_top - len(prior)
+        tail = float(prior[-1]) - args.extend_step * np.arange(1, extra + 1, dtype=np.float32)
+        prior = np.concatenate([prior, tail])
     scale = float(saved.get("scale", 1.0))
     top = len(prior)
     assert len(proto.pieces) == vocab, (len(proto.pieces), vocab)

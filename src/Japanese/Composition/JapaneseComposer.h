@@ -528,10 +528,10 @@ public:
     // the prior alone, with the topic keeping the first (KeepsTopic).
     struct SentenceWeights {
         bool on{true};
-        float model{1.018f}, prior{0.163f}, whole{-0.753f}, cost{-0.333f};
-        std::array<float, 5> signals{-0.006f, 0.034f, 0.197f, 0.0f, 0.033f};
-        float changed{-0.294f}, keepsTopic{-0.306f};
-        float margin{0.5f};
+        float model{1.000f}, prior{0.230f}, whole{-0.057f}, cost{-0.457f};
+        std::array<float, 5> signals{0.152f, 0.282f, 0.122f, 0.000f, 0.006f};
+        float changed{-0.514f}, keepsTopic{-0.025f};
+        float margin{0.287f};
     };
     void SetSentenceWeights(const SentenceWeights& weights) noexcept { sentenceWeights_ = weights; }
     // For evaluation: CheckedSentences::features kept too.
@@ -700,7 +700,8 @@ protected:
                                                     const std::vector<std::vector<std::int64_t>>* deltas = nullptr,
                                                     bool ai = false, std::wstring* written = nullptr,
                                                     std::span<const std::wstring> wholes = {},
-                                                    std::span<const std::vector<std::array<float, 5>>> signals = {}) const;
+                                                    std::span<const std::vector<std::array<float, 5>>> signals = {},
+                                                    std::span<const std::int64_t> wholeCosts = {}) const;
     // A writing of the whole input taken (the AI model's own, or a text
     // that breaks the reading elsewhere): the phrases' candidates that make
     // it selected; else the reading split at `breaks` if that makes it;

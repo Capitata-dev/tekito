@@ -126,11 +126,12 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
         const std::size_t end = phrase.begin + phrase.length;
         const bool betweenDigits = phrase.begin > 0 && end < conversionReading_.size() &&
                                    IsDigit(conversionReading_[phrase.begin - 1]) && IsDigit(conversionReading_[end]);
-        // The sentence's own punctuation (、。！？) is read as before.
+        // Marks typed as marks stay as typed (リック・ルービン: not /, and
+        // 、。！？ stay in the user's punctuation style instead of multiplying
+        // zero-cost ASCII , . ! ? combinations in the sentence check).
         const bool marks = (!reading.empty() && !betweenDigits && std::none_of(reading.begin(), reading.end(), [](wchar_t c) {
-                               return (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC ||
-                                      std::iswalnum(c) != 0 || (c >= 0xFF10 && c <= 0xFF5A) || c == 0x3001 || c == 0x3002 ||
-                                      c == 0xFF01 || c == 0xFF1F;
+                               return (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) ||
+                                      std::iswalnum(c) != 0 || (c >= 0xFF10 && c <= 0xFF5A);
                            })) ||
                            // A dash between digits stays ー (090ー1234ー5678, not ―).
                            (betweenDigits && reading == L"ー");
@@ -228,11 +229,16 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
         if (shown.name || shown.setPhrase) kept.push_back(shown.text);
     }
     std::vector<std::wstring> wholes;
+    std::vector<std::int64_t> wholeCosts;
+    const std::int64_t baseWholeCost = guesses.empty() ? 0 : guesses.front().cost;
     for (const auto& guess : guesses) {
         const bool keeps = std::all_of(kept.begin(), kept.end(), [&](const std::wstring& text) {
             return guess.text.find(text) != std::wstring::npos;
         });
-        if (keeps && InKanjiRange(guess.text)) wholes.push_back(guess.text);
+        if (keeps && InKanjiRange(guess.text)) {
+            wholes.push_back(guess.text);
+            wholeCosts.push_back(std::max<std::int64_t>(0, guess.cost - baseWholeCost));
+        }
     }
     for (std::size_t i = 0; i < parts.size(); ++i) {
         auto& checked = lastChecked_.emplace_back();
@@ -241,7 +247,8 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
         for (const auto& candidate : phrases_[i].candidates) checked.all.push_back(candidate.text);
     }
     std::wstring written;
-    const auto picks = ReadBest(parts, sentencesByCost_ ? &deltas : nullptr, !typingOn && AiReadsConversions(), &written, wholes, signals);
+    const auto picks = ReadBest(parts, sentencesByCost_ ? &deltas : nullptr, !typingOn && AiReadsConversions(), &written,
+                                wholes, signals, wholeCosts);
     if (!written.empty()) {
         // One of those: its phrases, where they break.
         const auto guess = std::find_if(guesses.begin(), guesses.end(),
@@ -418,7 +425,8 @@ std::vector<std::int64_t> JapaneseComposer::CostDeltas(const std::vector<PhraseC
 std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vector<std::wstring>>& parts,
                                                     const std::vector<std::vector<std::int64_t>>* deltas, bool ai,
                                                     std::wstring* written, std::span<const std::wstring> wholes,
-                                                    std::span<const std::vector<std::array<float, 5>>> signals) const {
+                                                    std::span<const std::vector<std::array<float, 5>>> signals,
+                                                    std::span<const std::int64_t> wholeCosts) const {
     std::vector<std::size_t> keep(parts.size(), 0);
     std::vector<std::size_t> sizes;
     for (const auto& part : parts) {
@@ -441,7 +449,7 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
     // With the costs and an AI model: the first by rank too, those the
     // costs left out after them, for the AI alone (it more often finds what
     // was meant among both).
-    const std::size_t byCost = sentences.size();
+    std::size_t byCost = sentences.size();
     const auto among = [](const auto& texts, std::size_t from, std::size_t to, const std::wstring& text) {
         return std::find(texts.begin() + static_cast<std::ptrdiff_t>(from),
                          texts.begin() + static_cast<std::ptrdiff_t>(to), text) != texts.begin() + static_cast<std::ptrdiff_t>(to);
@@ -464,9 +472,12 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
     }
     // Then the whole texts read with other phrase breaks, taken as written.
     std::size_t combined = sentences.size();
-    for (const auto& whole : wholes) {
+    std::vector<std::int64_t> keptWholeCosts;
+    for (std::size_t w = 0; w < wholes.size(); ++w) {
+        const auto& whole = wholes[w];
         if (written && !among(sentences, 0, byCost, whole) && !among(sentences, combined, sentences.size(), whole)) {
             sentences.push_back(whole);
+            keptWholeCosts.push_back(w < wholeCosts.size() ? wholeCosts[w] : 0);
         }
     }
     // Numbers are read by the sentence model in kanji, as its text mostly
@@ -514,7 +525,13 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
             f[kFeatureRank] = whole ? -1.0f : static_cast<float>(k);
             f[kFeatureLength] = static_cast<float>(sentences[0].size());
             if (k > 0 && KeepsTopic(sentences[0], text)) f[kFeatureKeepsTopic] = 1.0f;
-            if (whole) continue;
+            if (whole) {
+                const std::size_t wi = k - byCost;
+                if (wi < keptWholeCosts.size()) {
+                    f[kFeatureCost] = static_cast<float>(static_cast<double>(keptWholeCosts[wi]) / 1000.0);
+                }
+                continue;
+            }
             double cost = 0.0;
             for (std::size_t i = 0; i < parts.size(); ++i) {
                 const std::size_t pick = picked[k][i];
@@ -549,6 +566,119 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                 if (const double total = sum(features[k]); total > best) {
                     best = total;
                     chosen = k;
+                }
+            }
+            // Second-pass recombination: when two or more distinct phrases each
+            // have a single-phrase edit that individually beats the first
+            // sentence, score their joint combinations (reusing the cached KV
+            // prefix trie) so multi-error sentences do not miss joint fixes
+            // beyond the top-K list.
+            if (byCost > 1 && parts.size() >= 2 && reranker_->IsOpen() && reranker_->Top() >= 2) {
+                struct PhraseWin {
+                    std::size_t phrase{0};
+                    std::size_t pick{0};
+                    double gain{0.0};
+                };
+                std::vector<PhraseWin> byPhrase(parts.size());
+                for (std::size_t k = 1; k < byCost && k < features.size(); ++k) {
+                    if (features[k][kFeatureChanged] != 1.0f) continue;
+                    const double gain = sum(features[k]) - first;
+                    if (gain <= 0.0) continue;
+                    for (std::size_t i = 0; i < parts.size(); ++i) {
+                        if (picked[k][i] != 0) {
+                            if (gain > byPhrase[i].gain) byPhrase[i] = {i, picked[k][i], gain};
+                            break;
+                        }
+                    }
+                }
+                std::vector<PhraseWin> wins;
+                for (const auto& pw : byPhrase) {
+                    if (pw.gain > 0.0) wins.push_back(pw);
+                }
+                if (wins.size() >= 2) {
+                    std::sort(wins.begin(), wins.end(),
+                              [](const PhraseWin& a, const PhraseWin& b) { return a.gain > b.gain; });
+                    if (wins.size() > 4) wins.resize(4);
+                    std::vector<std::vector<std::size_t>> extraPicks;
+                    std::vector<std::wstring> extraTexts;
+                    for (std::size_t m = 2; m <= wins.size(); ++m) {
+                        std::vector<std::size_t> comb(parts.size(), 0);
+                        for (std::size_t j = 0; j < m; ++j) comb[wins[j].phrase] = wins[j].pick;
+                        std::wstring text;
+                        for (std::size_t i = 0; i < parts.size(); ++i) text += parts[i][comb[i]];
+                        if (among(sentences, 0, byCost, text) || among(extraTexts, 0, extraTexts.size(), text)) continue;
+                        extraPicks.push_back(std::move(comb));
+                        extraTexts.push_back(std::move(text));
+                    }
+                    const std::size_t maxExtra = reranker_->Top() - 1;
+                    if (extraTexts.size() > maxExtra) {
+                        extraTexts.resize(maxExtra);
+                        extraPicks.resize(maxExtra);
+                    }
+                    if (!extraTexts.empty()) {
+                        std::vector<std::wstring> evalRead;
+                        evalRead.reserve(1 + extraTexts.size());
+                        evalRead.push_back(read[0]);
+                        for (const auto& t : extraTexts) evalRead.push_back(ForSentenceModel(t));
+                        std::vector<std::pair<double, double>> extraScored;
+                        (void)reranker_->Choose(evalRead, evalRead.size(), wholePenalty_, RerankerContext(),
+                                                &extraScored, &rerankerMemory_);
+                        if (extraScored.size() == evalRead.size()) {
+                            std::optional<std::size_t> bestExtra;
+                            std::array<float, kSentenceFeatures> bestExtraFeature{};
+                            for (std::size_t e = 0; e < extraTexts.size(); ++e) {
+                                std::array<float, kSentenceFeatures> ef{};
+                                ef[kFeatureModel] = features[0][kFeatureModel] +
+                                                    static_cast<float>(extraScored[e + 1].first - extraScored[0].first);
+                                ef[kFeaturePrior] = features[byCost - 1][kFeaturePrior];
+                                ef[kFeatureWhole] = 0.0f;
+                                ef[kFeatureRank] = static_cast<float>(byCost + e);
+                                ef[kFeatureLength] = static_cast<float>(sentences[0].size());
+                                if (KeepsTopic(sentences[0], extraTexts[e])) ef[kFeatureKeepsTopic] = 1.0f;
+                                double cost = 0.0;
+                                for (std::size_t i = 0; i < parts.size(); ++i) {
+                                    const std::size_t pick = extraPicks[e][i];
+                                    if (pick == 0) continue;
+                                    ef[kFeatureChanged] += 1.0f;
+                                    if (deltas) cost += static_cast<double>((*deltas)[i][pick]);
+                                    if (i < signals.size() && pick < signals[i].size()) {
+                                        for (std::size_t s = 0; s < 5; ++s) {
+                                            ef[kFeatureSignals + s] += signals[i][pick][s] - signals[i][0][s];
+                                        }
+                                    }
+                                }
+                                ef[kFeatureCost] = static_cast<float>(cost / 1000.0);
+                                const double total = sum(ef);
+                                if (total > best) {
+                                    best = total;
+                                    bestExtra = e;
+                                    bestExtraFeature = ef;
+                                }
+                            }
+                            if (bestExtra) {
+                                const std::size_t insertAt = byCost;
+                                sentences.insert(sentences.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                                 extraTexts[*bestExtra]);
+                                picked.insert(picked.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                              extraPicks[*bestExtra]);
+                                lastCheckedSentences_.shown.insert(
+                                    lastCheckedSentences_.shown.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                    extraTexts[*bestExtra]);
+                                lastCheckedSentences_.read.insert(
+                                    lastCheckedSentences_.read.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                    evalRead[*bestExtra + 1]);
+                                lastCheckedSentences_.scores.insert(
+                                    lastCheckedSentences_.scores.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                    static_cast<float>(best));
+                                features.insert(features.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                                bestExtraFeature);
+                                ++byCost;
+                                ++combined;
+                                lastCheckedSentences_.ranked = byCost;
+                                chosen = insertAt;
+                            }
+                        }
+                    }
                 }
             }
             lastCheckedSentences_.chosen = chosen;

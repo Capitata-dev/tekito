@@ -3287,6 +3287,21 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         plain.Clear();
     }
 
+    // Sentence punctuation (、。) stays in the user's punctuation style and does
+    // not waste sentence-check candidate slots on ASCII , / . variants.
+    {
+        Type(checked, L"kyouha,iitenkidesu.");
+        checked.Convert();
+        const auto& cs = checked.LastCheckedSentences();
+        Require(!cs.shown.empty() && cs.shown.size() == cs.read.size(),
+                "sentence check records shown and read candidates");
+        for (const auto& s : cs.shown) {
+            Require(s.find(L',') == std::wstring::npos && s.find(L'.') == std::wstring::npos,
+                    "sentence check does not emit ASCII punctuation duplicates for 、。");
+        }
+        checked.Clear();
+    }
+
     // What learning put first stays first.
     tekito::japanese::JapaneseLearningStore learning;
     checked.SetLearning(&learning);
