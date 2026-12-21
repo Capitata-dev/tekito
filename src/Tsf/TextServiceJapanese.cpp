@@ -626,7 +626,10 @@ HRESULT TextService::WriteJapaneseCommit(ITfContext* context, TfEditCookie editC
     lastJapaneseCommit_ = text;
     HRESULT hr = S_OK;
     if (!composition_) {
-        if (!text.empty()) hr = InsertAtSelection(context, editCookie, text);
+        if (!text.empty()) {
+            hr = InsertAtSelection(context, editCookie, text);
+            if (SUCCEEDED(hr)) NoteTyped(text);
+        }
     } else {
         hr = ReplaceComposition(context, editCookie, text);
         if (SUCCEEDED(hr)) hr = EndComposition(editCookie);
@@ -668,17 +671,24 @@ void TextService::StepOutOfPair(ITfContext* context, TfEditCookie editCookie) {
 void TextService::CheckJapaneseContext(ITfContext* context, TfEditCookie editCookie) {
     bool read = false;
     const std::wstring before = ReadSelectionContext(context, editCookie, &read);
+    // When the app exposes surrounding text (`read`), trust it directly.
+    // When an app gives no text (`!read`, e.g., terminals or custom editors),
+    // fall back to what TEKITO itself typed in this field (`typedTail_`),
+    // which is cleared on focus changes and caret-moving keys.
+    const std::wstring_view effective = read ? std::wstring_view(before) : std::wstring_view(typedTail_);
     // Mix: English there starts with a capital when a sentence starts.
-    // Both modes' composers, so that either reads on from the document.
-    const bool forget = lastJapaneseCommit_.empty() || !before.ends_with(lastJapaneseCommit_);
+    // Both modes' composers, so that either reads on from the document (and
+    // shares recent commits across Japanese <-> Mix mode switches).
+    const bool forget =
+        lastJapaneseCommit_.empty() || !effective.ends_with(lastJapaneseCommit_);
     ForEachComposer([&](auto& composer) {
-        composer.SetSentenceStart(japanese::JapaneseComposer::EndsSentence(before));
-        if (!read) composer.SetSentenceStartUnsure();
+        composer.SetSentenceStart(japanese::JapaneseComposer::EndsSentence(effective));
+        if (!read && typedTail_.empty()) composer.SetSentenceStartUnsure();
         if (forget) composer.ForgetContext();
         // The text before the caret, for conversion and the sentence check
         // to read on from; kept in memory only, and not read in a private
         // field.
-        if (!privateField_) composer.SetPrecedingText(before);
+        if (!privateField_) composer.SetPrecedingText(effective);
     });
 }
 

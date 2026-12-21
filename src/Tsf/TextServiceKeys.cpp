@@ -280,7 +280,8 @@ HRESULT TextService::HandleKeyInEditSession(ITfContext* context, TfEditCookie ed
 }
 
 void TextService::NoteTyped(std::wstring_view text) {
-    constexpr std::size_t kKept = 64;
+    if (privateField_) return;
+    constexpr std::size_t kKept = 200;
     typedTail_ += text;
     if (typedTail_.size() > kKept) typedTail_.erase(0, typedTail_.size() - kKept);
 }
@@ -313,6 +314,8 @@ void TextService::NotePassedKey(WPARAM key) {
             NoteTyped(std::wstring_view(buffer, 1));
         } else {
             typedTail_.clear();
+            lastJapaneseCommit_.clear();
+            ForEachComposer([](auto& composer) { composer.ForgetContext(); });
             // The caret may have left the bracket pair just put in.
             pairClose_.Reset();
         }

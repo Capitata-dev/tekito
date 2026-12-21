@@ -628,7 +628,11 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
 }
 
 HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
-    ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
+    ForEachComposer([](auto& composer) {
+        composer.ForgetCommit();
+        composer.ForgetContext();
+    });
+    lastJapaneseCommit_.clear();
     altTap_.reset();
     keyResent_.reset();
     // Another field: whether it is private is seen as it is typed in.
