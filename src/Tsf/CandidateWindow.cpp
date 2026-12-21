@@ -191,6 +191,10 @@ private:
                 self->OnRainbowTimer();
                 return 0;
             }
+            if (hwnd == self->panel_ && wParam == kNoteDelayTimer) {
+                self->OnNoteTimer();
+                return 0;
+            }
             break;
         default:
             break;
@@ -253,8 +257,10 @@ private:
         t_zoomPercent = frame.zoom;
         if (!EnsureWindows()) return;
         KillTimer(panel_, kBadgeTimer);
+        KillTimer(panel_, kNoteDelayTimer);
         badgeFade_ = 0;
-        if (!visible_ || frame.style != frame_.style) {
+        const bool styleChanged = !visible_ || frame.style != frame_.style;
+        if (styleChanged) {
             style_ = ReadStyle(composition_ && hostBackdrop_, frame.style == 1);
         }
         if (frame.rainbow && !frame.badge) TintRainbow();
@@ -271,21 +277,38 @@ private:
         const Layout layout = ComputeLayout(frame);
         const POINT position = CandidatePosition(frame.caret, layout.width, layout.height,
                                                  ScaleForWindow(panel_, kCaretGap));
+        const ULONGLONG now = GetTickCount64();
+        const bool selectionMoved = visible_ && (frame.selectedRow != frame_.selectedRow ||
+                                                 frame.firstIndex != frame_.firstIndex);
+        const bool rapid = selectionMoved && lastMoveTick_ != 0 && (now - lastMoveTick_) < kRapidRepeatMs;
+        if (selectionMoved) lastMoveTick_ = now;
+        else if (!visible_) lastMoveTick_ = 0;
+
+        const bool samePage = visible_ && !styleChanged && !frame.badge && !frame_.badge && !frame.rainbow &&
+                              frame.zoom == frame_.zoom && frame.firstIndex == frame_.firstIndex &&
+                              frame.page == frame_.page && frame.pages == frame_.pages &&
+                              frame.columnRows == frame_.columnRows && frame.caption == frame_.caption &&
+                              layout.width == layout_.width && layout.height == layout_.height &&
+                              SameRows(frame.rows, frame_.rows);
+        const bool sameWindow = samePage && position.x == lastPanelPosition_.x && position.y == lastPanelPosition_.y;
+
         int noteOffset = 0;
-        Layout note = ComputeNote(frame, layout, noteOffset);
-        const bool animate = style_.animations && visible_ && frame_.selectedRow < frame_.rows.size() &&
+        Layout note = rapid ? Layout{} : ComputeNote(frame, layout, noteOffset);
+        const bool animate = style_.animations && !rapid && visible_ && frame_.selectedRow < frame_.rows.size() &&
                              frame.selectedRow < frame.rows.size() &&
                              frame.firstIndex == frame_.firstIndex &&
                              frame.selectedRow != frame_.selectedRow;
         frame_ = std::move(frame);
         layout_ = layout;
         note_ = std::move(note);
-        const bool withNote = note_.detailText && notePanel_;
+        lastPanelPosition_ = position;
+        const bool deferNote = rapid && !frame_.detailSenses.empty() && !frame_.badge && notePanel_ != nullptr;
+        const bool withNote = !deferNote && note_.detailText && notePanel_;
         const POINT notePosition = withNote ? NotePosition(frame_.caret, position, noteOffset) : POINT{};
 
         if (composition_) {
-            HRESULT hr = RenderComposition(animate);
-            if (IsDeviceLost(hr) && RecreateDevices()) hr = RenderComposition(false);
+            HRESULT hr = RenderComposition(animate, samePage);
+            if (IsDeviceLost(hr) && RecreateDevices()) hr = RenderComposition(false, false);
             winrt::check_hresult(hr);
             if (withNote) {
                 hr = RenderNote();
@@ -293,34 +316,38 @@ private:
                 winrt::check_hresult(hr);
                 UpdateShadow(noteShadow_, note_, notePosition);
             }
-            UpdateShadow(shadow_, layout_, position);
-            HDWP batch = BeginDeferWindowPos(4);
-            if (batch && shadow_.hwnd) {
-                batch = DeferWindowPos(batch, shadow_.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if (!sameWindow) UpdateShadow(shadow_, layout_, position);
+            if (!sameWindow || withNote) {
+                HDWP batch = BeginDeferWindowPos(4);
+                if (!sameWindow && batch && shadow_.hwnd) {
+                    batch = DeferWindowPos(batch, shadow_.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+                if (!sameWindow && batch) {
+                    // Directly below the (click-through) shadow window.
+                    batch = DeferWindowPos(batch, panel_, shadow_.hwnd ? shadow_.hwnd : HWND_TOPMOST, position.x,
+                                           position.y, layout.width, layout.height,
+                                           SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+                if (batch && withNote && noteShadow_.hwnd) {
+                    batch = DeferWindowPos(batch, noteShadow_.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+                if (batch && withNote) {
+                    batch = DeferWindowPos(batch, notePanel_, noteShadow_.hwnd ? noteShadow_.hwnd : HWND_TOPMOST,
+                                           notePosition.x, notePosition.y, note_.width, note_.height,
+                                           SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+                if (batch) EndDeferWindowPos(batch);
             }
-            if (batch) {
-                // Directly below the (click-through) shadow window.
-                batch = DeferWindowPos(batch, panel_, shadow_.hwnd ? shadow_.hwnd : HWND_TOPMOST, position.x,
-                                       position.y, layout.width, layout.height,
-                                       SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            }
-            if (batch && withNote && noteShadow_.hwnd) {
-                batch = DeferWindowPos(batch, noteShadow_.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            }
-            if (batch && withNote) {
-                batch = DeferWindowPos(batch, notePanel_, noteShadow_.hwnd ? noteShadow_.hwnd : HWND_TOPMOST,
-                                       notePosition.x, notePosition.y, note_.width, note_.height,
-                                       SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            }
-            if (batch) EndDeferWindowPos(batch);
         } else {
-            SetWindowPos(panel_, HWND_TOPMOST, position.x, position.y, layout.width, layout.height,
-                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            if (hwndTarget_) {
-                hwndTarget_->Resize(D2D1::SizeU(static_cast<UINT32>(layout.width),
-                                                static_cast<UINT32>(layout.height)));
+            if (!sameWindow) {
+                SetWindowPos(panel_, HWND_TOPMOST, position.x, position.y, layout.width, layout.height,
+                             SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                if (hwndTarget_) {
+                    hwndTarget_->Resize(D2D1::SizeU(static_cast<UINT32>(layout.width),
+                                                    static_cast<UINT32>(layout.height)));
+                }
             }
             InvalidateRect(panel_, nullptr, FALSE);
             if (withNote) {
@@ -337,6 +364,7 @@ private:
             noteShown_ = true;
         } else {
             HideNote();
+            if (deferNote) SetTimer(panel_, kNoteDelayTimer, kNoteDelayMs, nullptr);
         }
         visible_ = true;
         if (frame_.badge) SetTimer(panel_, kBadgeTimer, kBadgeHoldMs, nullptr);
@@ -393,9 +421,58 @@ private:
         }
     }
 
+    static bool SameRows(const std::vector<Row>& a, const std::vector<Row>& b) noexcept {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i].number != b[i].number || a[i].text != b[i].text || a[i].label != b[i].label ||
+                a[i].meaning != b[i].meaning || a[i].groupStart != b[i].groupStart) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Shows the deferred meaning popup once rapid key-repeat pauses.
+    void OnNoteTimer() {
+        if (panel_) KillTimer(panel_, kNoteDelayTimer);
+        if (!visible_ || frame_.badge || frame_.detailSenses.empty() || !notePanel_) return;
+        int noteOffset = 0;
+        note_ = ComputeNote(frame_, layout_, noteOffset);
+        if (!note_.detailText) return;
+        const POINT notePosition = NotePosition(frame_.caret, lastPanelPosition_, noteOffset);
+        if (composition_) {
+            HRESULT hr = RenderNote();
+            if (IsDeviceLost(hr) && RecreateDevices()) hr = RenderNote();
+            if (FAILED(hr)) return;
+            UpdateShadow(noteShadow_, note_, notePosition);
+            HDWP batch = BeginDeferWindowPos(2);
+            if (batch && noteShadow_.hwnd) {
+                batch = DeferWindowPos(batch, noteShadow_.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+            if (batch) {
+                batch = DeferWindowPos(batch, notePanel_, noteShadow_.hwnd ? noteShadow_.hwnd : HWND_TOPMOST,
+                                       notePosition.x, notePosition.y, note_.width, note_.height,
+                                       SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+            if (batch) EndDeferWindowPos(batch);
+        } else {
+            SetWindowPos(notePanel_, HWND_TOPMOST, notePosition.x, notePosition.y, note_.width, note_.height,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if (noteHwndTarget_) {
+                noteHwndTarget_->Resize(
+                    D2D1::SizeU(static_cast<UINT32>(note_.width), static_cast<UINT32>(note_.height)));
+            }
+            InvalidateRect(notePanel_, nullptr, FALSE);
+        }
+        noteShown_ = true;
+    }
+
     void HidePopup() noexcept {
         if (panel_) KillTimer(panel_, kBadgeTimer);
         if (panel_) KillTimer(panel_, kRainbowTimer);
+        if (panel_) KillTimer(panel_, kNoteDelayTimer);
+        lastMoveTick_ = 0;
         if (!visible_) return;
         visible_ = false;
         try {
@@ -1045,42 +1122,44 @@ private:
         return {byte(color.a), byte(color.r), byte(color.g), byte(color.b)};
     }
 
-    HRESULT RenderComposition(bool animate) {
+    HRESULT RenderComposition(bool animate, bool selectionOnly = false) {
         const float width = static_cast<float>(layout_.width);
         const float height = static_cast<float>(layout_.height);
         const float2 radius{layout_.radius, layout_.radius};
 
-        root_.Opacity(1.0f);
-        glassVisual_.Size({width, height});
-        glassClip_.Right(width);
-        glassClip_.Bottom(height);
-        glassClip_.TopLeftRadius(radius);
-        glassClip_.TopRightRadius(radius);
-        glassClip_.BottomRightRadius(radius);
-        glassClip_.BottomLeftRadius(radius);
-        solidBrush_.Color(ToUiColor(style_.palette.solid));
-        if (style_.glass && backdropBrush_) {
-            glassVisual_.Brush(backdropBrush_);
-        } else {
-            glassVisual_.Brush(solidBrush_);
-        }
-
-        chromeVisual_.Size({width, height});
-        HRESULT hr = PaintSurface(chrome_, layout_.width, layout_.height,
-                                  [&](ID2D1RenderTarget* dc) { DrawChrome(dc, layout_, style_); });
-        if (FAILED(hr)) return hr;
-
-        contentVisual_.Size({width, height});
-        hr = PaintSurface(content_, layout_.width, layout_.height, [&](ID2D1RenderTarget* dc) {
-            if (frame_.badge) {
-                DrawBadge(dc, layout_, frame_.badge, channel_->instance);
-                return;
+        if (!selectionOnly) {
+            root_.Opacity(1.0f);
+            glassVisual_.Size({width, height});
+            glassClip_.Right(width);
+            glassClip_.Bottom(height);
+            glassClip_.TopLeftRadius(radius);
+            glassClip_.TopRightRadius(radius);
+            glassClip_.BottomRightRadius(radius);
+            glassClip_.BottomLeftRadius(radius);
+            solidBrush_.Color(ToUiColor(style_.palette.solid));
+            if (style_.glass && backdropBrush_) {
+                glassVisual_.Brush(backdropBrush_);
+            } else {
+                glassVisual_.Brush(solidBrush_);
             }
-            DrawCaption(dc, formats_, layout_, frame_, style_);
-            DrawRows(dc, dwrite_.get(), formats_, layout_, frame_, style_, Ink::Normal, kNoRow, kNoRow);
-            DrawPage(dc, formats_, layout_, frame_, style_);
-        });
-        if (FAILED(hr)) return hr;
+
+            chromeVisual_.Size({width, height});
+            HRESULT hr = PaintSurface(chrome_, layout_.width, layout_.height,
+                                      [&](ID2D1RenderTarget* dc) { DrawChrome(dc, layout_, style_); });
+            if (FAILED(hr)) return hr;
+
+            contentVisual_.Size({width, height});
+            hr = PaintSurface(content_, layout_.width, layout_.height, [&](ID2D1RenderTarget* dc) {
+                if (frame_.badge) {
+                    DrawBadge(dc, layout_, frame_.badge, channel_->instance);
+                    return;
+                }
+                DrawCaption(dc, formats_, layout_, frame_, style_);
+                DrawRows(dc, dwrite_.get(), formats_, layout_, frame_, style_, Ink::Normal, kNoRow, kNoRow);
+                DrawPage(dc, formats_, layout_, frame_, style_);
+            });
+            if (FAILED(hr)) return hr;
+        }
 
         if (frame_.selectedRow >= frame_.rows.size()) {
             selectionVisual_.IsVisible(false);
@@ -1097,44 +1176,52 @@ private:
         const float spread = static_cast<float>(ScaleForWindow(panel_, kLightSpread) + 2);
         const int lightWidth = static_cast<int>(std::ceil(rowWidth + 2.0f * spread));
         const int lightHeight = static_cast<int>(std::ceil(rowHeight + 2.0f * spread));
-        lightVisual_.Offset({-spread, -spread, 0.0f});
-        lightVisual_.Size({static_cast<float>(lightWidth), static_cast<float>(lightHeight)});
-        hr = PaintSurface(light_, lightWidth, lightHeight, [&](ID2D1RenderTarget* dc) {
-            DrawLight(dc, D2D1::RectF(spread, spread, spread + rowWidth, spread + rowHeight), layout_.scale,
-                      style_);
-        });
-        if (FAILED(hr)) return hr;
+        const bool sameSelectionSize = selectionOnly && light_.size.cx == lightWidth && light_.size.cy == lightHeight &&
+                                       capsule_.size.cx == capsuleWidth && capsule_.size.cy == capsuleHeight;
+        if (!sameSelectionSize) {
+            lightVisual_.Offset({-spread, -spread, 0.0f});
+            lightVisual_.Size({static_cast<float>(lightWidth), static_cast<float>(lightHeight)});
+            HRESULT hr = PaintSurface(light_, lightWidth, lightHeight, [&](ID2D1RenderTarget* dc) {
+                DrawLight(dc, D2D1::RectF(spread, spread, spread + rowWidth, spread + rowHeight), layout_.scale,
+                          style_);
+            });
+            if (FAILED(hr)) return hr;
+
+            capsuleVisual_.Offset({-pad, -pad, 0.0f});
+            capsuleVisual_.Size({static_cast<float>(capsuleWidth), static_cast<float>(capsuleHeight)});
+            hr = PaintSurface(capsule_, capsuleWidth, capsuleHeight, [&](ID2D1RenderTarget* dc) {
+                DrawSelection(dc, D2D1::RectF(pad, pad, pad + rowWidth, pad + rowHeight), layout_.scale,
+                              style_);
+            });
+            if (FAILED(hr)) return hr;
+
+            const float corner = style_.simple
+                                     ? std::min(static_cast<float>(ScaleForWindow(panel_, kSimpleRowRadius)), rowHeight / 2.0f)
+                                     : rowHeight / 2.0f;
+            const float2 pill{corner, corner};
+            textWindow_.Size({rowWidth, rowHeight});
+            textClip_.Right(rowWidth);
+            textClip_.Bottom(rowHeight);
+            textClip_.TopLeftRadius(pill);
+            textClip_.TopRightRadius(pill);
+            textClip_.BottomRightRadius(pill);
+            textClip_.BottomLeftRadius(pill);
+        }
         lightAnchor_.IsVisible(true);
 
-        capsuleVisual_.Offset({-pad, -pad, 0.0f});
-        capsuleVisual_.Size({static_cast<float>(capsuleWidth), static_cast<float>(capsuleHeight)});
-        hr = PaintSurface(capsule_, capsuleWidth, capsuleHeight, [&](ID2D1RenderTarget* dc) {
-            DrawSelection(dc, D2D1::RectF(pad, pad, pad + rowWidth, pad + rowHeight), layout_.scale,
-                          style_);
-        });
-        if (FAILED(hr)) return hr;
-
-        const float corner = style_.simple
-                                 ? std::min(static_cast<float>(ScaleForWindow(panel_, kSimpleRowRadius)), rowHeight / 2.0f)
-                                 : rowHeight / 2.0f;
-        const float2 pill{corner, corner};
-        textWindow_.Size({rowWidth, rowHeight});
-        textClip_.Right(rowWidth);
-        textClip_.Bottom(rowHeight);
-        textClip_.TopLeftRadius(pill);
-        textClip_.TopRightRadius(pill);
-        textClip_.BottomRightRadius(pill);
-        textClip_.BottomLeftRadius(pill);
-        selectedTextVisual_.Size({width, height});
-        hr = PaintSurface(selectedText_, layout_.width, layout_.height, [&](ID2D1RenderTarget* dc) {
-            DrawRows(dc, dwrite_.get(), formats_, layout_, frame_, style_, Ink::Selected, kNoRow, kNoRow);
-        });
-        if (FAILED(hr)) return hr;
+        if (!selectionOnly || selectedText_.size.cx != layout_.width || selectedText_.size.cy != layout_.height) {
+            selectedTextVisual_.Size({width, height});
+            HRESULT hr = PaintSurface(selectedText_, layout_.width, layout_.height, [&](ID2D1RenderTarget* dc) {
+                DrawRows(dc, dwrite_.get(), formats_, layout_, frame_, style_, Ink::Selected, kNoRow, kNoRow);
+            });
+            if (FAILED(hr)) return hr;
+        }
 
         const float3 offset{row.left, row.top, 0.0f};
         if (animate) {
             selectionVisual_.Offset(offset);
         } else {
+            selectionVisual_.StopAnimation(L"Offset");
             selectionVisual_.ImplicitAnimations(nullptr);
             selectionVisual_.Offset(offset);
             selectionVisual_.ImplicitAnimations(selectionAnimations_);
@@ -1384,6 +1471,8 @@ private:
     // The list's shadow and the meaning's.
     ShadowWindow shadow_;
     ShadowWindow noteShadow_;
+    POINT lastPanelPosition_{0, 0};
+    ULONGLONG lastMoveTick_{0};
 
     winrt::com_ptr<ID2D1HwndRenderTarget> hwndTarget_;
 };

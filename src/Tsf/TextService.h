@@ -240,7 +240,7 @@ private:
     // Mix for each other, then Auto).
     InputMode AvailableMode(InputMode mode) const noexcept;
     SpecialConversionOptions SpecialOptions() const noexcept { return userdata::SpecialOptionsFor(userSettings_); }
-    bool TranslateJapaneseKey(WPARAM wParam, KeyInput& input);
+    bool TranslateJapaneseKey(WPARAM wParam, LPARAM lParam, KeyInput& input);
     HRESULT HandleJapaneseKey(ITfContext* context, TfEditCookie editCookie, const KeyInput& input);
     // Puts committed Japanese `text` in place of the composition and ends it.
     HRESULT WriteJapaneseCommit(ITfContext* context, TfEditCookie editCookie, const std::wstring& text);

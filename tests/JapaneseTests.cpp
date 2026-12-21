@@ -279,11 +279,11 @@ void TestConversionForms(const RomajiTable& table) {
         Type(one, L"a");
         one.Convert();
         std::wstring reached;
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 8; ++i) {
             one.PreviousCandidate();
             reached += one.Preedit() + L" ";
         }
-        RequireText(reached, L"あ ｱ ａ Ａ a A ぁ ", "Up reaches the forms of a typed alone (ア is first)");
+        RequireText(reached, L"あ ア ｱ ａ Ａ a A ぁ ", "Up reaches the complete typed forms tail of a");
     }
     {
         // How a number converts first.
@@ -817,17 +817,21 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     Require(list.pageStart == 2 && list.columnRows == 2 && list.count == std::min<std::size_t>(6, size - 2) &&
                 list.rows[2].number == 0 && list.rows[0].number == 1,
             "the columns unnumbered, the first page numbered");
-    // Left and Right are the phrases' even with the list open (Shift
-    // resizes); the columns are Tab's and PageDown's.
+    // On a multi-column page, Left and Right step across columns (Shift still
+    // resizes); on the first page, Left and Right move between phrases.
     const auto actionOf = [&](const KeyPress& key) {
         const auto command = tekito::japanese::TranslateKey(composer, key, options);
         return command ? command->action : tekito::japanese::KeyCommand::Action::Nothing;
     };
     using Action = tekito::japanese::KeyCommand::Action;
+    Require(actionOf(press(Key::Right)) == Action::NextCandidate &&
+                actionOf(press(Key::Left)) == Action::PreviousCandidate &&
+                actionOf(press(Key::Right, true)) == Action::Resize,
+            "on a multi-column page, Left and Right step columns and Shift resizes");
+    Require(hit(press(Key::Up)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "Up back to the top");
     Require(actionOf(press(Key::Right)) == Action::MoveFocus && actionOf(press(Key::Left)) == Action::MoveFocus &&
                 actionOf(press(Key::Right, true)) == Action::Resize,
-            "with the list open, Left and Right move between the phrases and Shift resizes");
-    Require(hit(press(Key::Up)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "Up back to the top");
+            "on the first page, Left and Right move between phrases and Shift resizes");
     const KeyPress digit = KeyPress::Typing(L'2');
     Require(hit(press(Key::Tab)) && composer.FocusedSelection() == 2, "Tab again");
     Require(hit(press(Key::Tab, true)) && composer.FocusedSelection() == 0, "Shift+Tab back to the top");
@@ -3865,6 +3869,161 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
     }
 }
 
+// Phase 2 UX checks: non-destructive scrolling over longer-word candidates,
+// complete "other forms" tail with divider, key-repeat stopping at list ends,
+// Down opening candidates from unconverted/live text, and multi-column nav.
+void TestCandidateScrollAndOrdering(const RomajiTable& table, const MiniPack& pack) {
+    using tekito::japanese::KeyCommand;
+    using tekito::japanese::KeyPress;
+    using tekito::japanese::PhraseCandidate;
+    using Action = KeyCommand::Action;
+    using Key = tekito::keys::Key;
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    tekito::japanese::KeyOptions options;
+    options.pageSize = 2;
+    const auto press = [](Key key, bool shift = false, bool repeat = false) {
+        auto p = KeyPress::Of(key, shift ? tekito::keys::kShift : 0);
+        p.repeat = repeat;
+        return p;
+    };
+
+    // 1. Scrolling across a longer-word candidate previews in Preedit/Segments
+    //    without mutating the candidate list or resetting selection to 0.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"watashinonamaehanakanodesu");
+        composer.Convert();
+        composer.ResizeFocus(-2);  // わた|しの|名前は|中野です (or わた|し|...)
+        composer.ShowCandidates();
+        const auto* initial = composer.FocusedCandidates();
+        Require(initial && !initial->empty(), "resized phrase has candidates");
+        std::size_t longerAt = initial->size();
+        for (std::size_t i = 0; i < initial->size(); ++i) {
+            if ((*initial)[i].length > 2) {
+                longerAt = i;
+                break;
+            }
+        }
+        if (longerAt == initial->size()) {
+            // Try shrinking by 1 more in case phrase split was 3+1.
+            composer.ResizeFocus(-1);
+            composer.ShowCandidates();
+            initial = composer.FocusedCandidates();
+            for (std::size_t i = 0; initial && i < initial->size(); ++i) {
+                if ((*initial)[i].length > 1) {
+                    longerAt = i;
+                    break;
+                }
+            }
+        }
+        Require(initial && longerAt < initial->size(), "longer-word candidate appears over split phrases");
+        const std::size_t listSize = initial->size();
+        const std::wstring longerText = (*initial)[longerAt].text;
+        for (std::size_t step = 0; step < longerAt; ++step) composer.NextCandidate();
+        Require(composer.FocusedSelection() == longerAt, "scrolling lands on longer-word candidate without resetting");
+        Require(composer.FocusedCandidates()->size() == listSize, "candidate list is not destroyed while scrolling");
+        Require(composer.Preedit().starts_with(longerText), "Preedit previews the longer-word candidate");
+        Require(!composer.Segments().empty() && composer.Segments().front().text == longerText,
+                "Segments preview the longer-word candidate without duplicating covered phrases");
+        // Scrolling past it keeps advancing cleanly without resetting to 0.
+        composer.NextCandidate();
+        Require(composer.FocusedSelection() == (longerAt + 1) % listSize,
+                "continuing Down moves past the longer-word candidate");
+        Require(composer.FocusedCandidates()->size() == listSize, "candidate list stays intact after passing it");
+        // Stepping back to it and committing finalizes the longer-word choice.
+        composer.PreviousCandidate();
+        Require(composer.FocusedSelection() == longerAt, "Up steps back to the longer-word candidate");
+        const std::wstring committed = composer.Commit();
+        Require(committed.starts_with(longerText), "Commit finalizes the previewed longer-word candidate");
+    }
+
+    // 2. Complete "other forms" tail (Group::Typed) preserved alongside upper
+    //    hiragana/katakana, with a divider (groupStart) at the tail start.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"nakano");
+        composer.Convert();
+        composer.ShowCandidates();
+        const auto* cands = composer.FocusedCandidates();
+        Require(cands && cands->size() >= 6, "nakano has words and typed forms");
+        std::size_t typedStart = cands->size();
+        for (std::size_t i = 0; i < cands->size(); ++i) {
+            if ((*cands)[i].group == PhraseCandidate::Group::Typed) {
+                typedStart = i;
+                break;
+            }
+        }
+        Require(typedStart < cands->size() && typedStart > 0, "Group::Typed tail starts after normal candidates");
+        Require(cands->back().text == L"なかの" && (*cands)[cands->size() - 2].text == L"ナカノ" &&
+                    (*cands)[cands->size() - 3].text == L"ﾅｶﾉ",
+                "tail ends with half-width, katakana, hiragana so Up reaches them in order");
+        const auto view = tekito::japanese::CandidateListFor(composer, 9);
+        Require(view.rows.size() == cands->size() && view.rows[typedStart].groupStart,
+                "CandidateListFor marks the start of Group::Typed with a divider");
+    }
+
+    // 3. Held-key auto-repeat stops at candidate list ends; fresh press wraps.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"nakano");
+        composer.Convert();
+        composer.ShowCandidates();
+        const std::size_t size = composer.FocusedCandidates()->size();
+        Require(size >= 5, "nakano has enough candidates for repeat checks");
+        const auto upRepeat = tekito::japanese::TranslateKey(composer, press(Key::Up, false, true), options);
+        Require(upRepeat && upRepeat->action == Action::Nothing, "held Up at top stops instead of wrapping");
+        const auto upFresh = tekito::japanese::TranslateKey(composer, press(Key::Up, false, false), options);
+        Require(upFresh && upFresh->action == Action::PreviousCandidate, "fresh Up at top wraps to the tail");
+        (void)tekito::japanese::ApplyKey(composer, *upFresh);
+        Require(composer.FocusedSelection() == size - 1, "fresh Up landed on the last candidate (hiragana)");
+        const auto downRepeat = tekito::japanese::TranslateKey(composer, press(Key::Down, false, true), options);
+        Require(downRepeat && downRepeat->action == Action::Nothing, "held Down at bottom stops instead of wrapping");
+        const auto downFresh = tekito::japanese::TranslateKey(composer, press(Key::Down, false, false), options);
+        Require(downFresh && downFresh->action == Action::NextCandidate, "fresh Down at bottom wraps to #0");
+        (void)tekito::japanese::ApplyKey(composer, *downFresh);
+        Require(composer.FocusedSelection() == 0, "fresh Down wrapped to #0");
+    }
+
+    // 4. Down in Composition and LiveConversion (without predictions) opens
+    //    candidates; multi-column Tab / Right / Left step by columns.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"nakano");
+        const auto downTyping = tekito::japanese::TranslateKey(composer, press(Key::Down), options);
+        Require(downTyping && downTyping->action == Action::ShowCandidates,
+                "Down while typing (no predictions) opens candidates");
+        (void)tekito::japanese::ApplyKey(composer, *downTyping);
+        Require(composer.IsConverted() && composer.IsCandidateListOpen(), "Down opened the candidate list");
+
+        // Tab enters page 2 (index 2); Tab/Right step by full column (+2).
+        const auto hit = [&](const KeyPress& k) {
+            const auto cmd = tekito::japanese::TranslateKey(composer, k, options);
+            if (!cmd) return false;
+            (void)tekito::japanese::ApplyKey(composer, *cmd);
+            return true;
+        };
+        Require(hit(press(Key::Tab)) && composer.FocusedSelection() == 2, "Tab enters page 2 column 0");
+        Require(hit(press(Key::Tab)) && composer.FocusedSelection() == 4, "Tab steps by full column (+pageSize)");
+        Require(hit(press(Key::Left)) && composer.FocusedSelection() == 2, "Left steps back one column (-pageSize)");
+        Require(hit(press(Key::Right)) && composer.FocusedSelection() == 4, "Right steps forward one column (+pageSize)");
+        composer.Clear();
+
+        // LiveConversion: Down without predictions opens candidates.
+        composer.SetLiveConversion(true);
+        Type(composer, L"nakano");
+        Require(composer.IsLivePreview(), "live preview is active");
+        const auto downLive = tekito::japanese::TranslateKey(composer, press(Key::Down), options);
+        Require(downLive && downLive->action == Action::ShowCandidates,
+                "Down in live conversion (no predictions) opens candidates");
+        (void)tekito::japanese::ApplyKey(composer, *downLive);
+        Require(!composer.IsLivePreview() && composer.IsCandidateListOpen(), "Down opened candidates from live preview");
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -3914,6 +4073,7 @@ int main(int argc, char** argv) {
     TestNotation();
     TestKanjiSets();
     TestMeanings();
+    TestCandidateScrollAndOrdering(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

@@ -50,7 +50,15 @@ std::wstring JapaneseComposer::Preedit() const {
     if (!IsConverted()) return AddressShown().value_or(RenderTyping(true));
     if (const auto* whole = WholeChoice()) return whole->text;
     std::wstring text;
-    for (const auto& phrase : phrases_) text += PhraseText(phrase);
+    std::size_t skipUntil = 0;
+    for (const auto& phrase : phrases_) {
+        if (phrase.begin + phrase.length <= skipUntil) continue;
+        text += PhraseText(phrase);
+        if (!phrase.form && phrase.selected < phrase.candidates.size() &&
+            phrase.candidates[phrase.selected].length > phrase.length) {
+            skipUntil = phrase.begin + phrase.candidates[phrase.selected].length;
+        }
+    }
     if (preview_) text += PendingText();
     return text;
 }
@@ -112,11 +120,17 @@ std::vector<PreeditSegment> JapaneseComposer::Segments() const {
     if (const auto* whole = WholeChoice()) {
         segments.push_back({whole->text, true, true, false, MarksEnglish() && english(*whole)});
     } else {
+        std::size_t skipUntil = 0;
         for (std::size_t i = 0; i < phrases_.size(); ++i) {
             const auto& phrase = phrases_[i];
+            if (phrase.begin + phrase.length <= skipUntil) continue;
             const bool isEnglish = MarksEnglish() && !phrase.form && phrase.selected < phrase.candidates.size() &&
                                    english(phrase.candidates[phrase.selected]);
             segments.push_back({PhraseText(phrase), true, !preview_ && i == focus_, false, isEnglish});
+            if (!phrase.form && phrase.selected < phrase.candidates.size() &&
+                phrase.candidates[phrase.selected].length > phrase.length) {
+                skipUntil = phrase.begin + phrase.candidates[phrase.selected].length;
+            }
         }
     }
     // Live: the keys still pending follow, as typed.
@@ -159,6 +173,7 @@ std::wstring JapaneseComposer::Commit() { return CommitChunk(); }
 
 std::wstring JapaneseComposer::CommitChunk() {
     FlushAll();
+    if (IsConverted() && !preview_) TakeLongerWord();
     // Live: Enter commits the conversion as it shows; only the keys still
     // pending are read too.
     if (Live() && preview_ && !LiveRefined()) UpdateLive();
@@ -232,12 +247,18 @@ std::wstring JapaneseComposer::CommitChunk() {
 
 bool JapaneseComposer::CanCommitToFocus() const noexcept {
     if (!IsConverted() || preview_ || !pending_.empty() || WholeChoice()) return false;
-    if (focus_ + 1 >= phrases_.size()) return false;
-    const std::size_t end = phrases_[focus_].begin + phrases_[focus_].length;
+    const auto& phrase = phrases_[focus_];
+    const std::size_t len = (!phrase.form && phrase.selected < phrase.candidates.size() &&
+                             phrase.candidates[phrase.selected].length > phrase.length)
+                                ? phrase.candidates[phrase.selected].length
+                                : phrase.length;
+    const std::size_t end = phrase.begin + len;
+    if (end >= conversionReading_.size()) return false;
     return end < readingKeys_.size() && readingKeys_[end] != std::wstring::npos;
 }
 
 std::wstring JapaneseComposer::CommitToFocus() {
+    if (IsConverted() && !preview_) TakeLongerWord();
     if (!CanCommitToFocus()) return Commit();
     const std::size_t end = phrases_[focus_].begin + phrases_[focus_].length;
     const std::size_t keyEnd = readingKeys_[end];

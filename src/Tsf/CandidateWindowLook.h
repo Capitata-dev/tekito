@@ -104,6 +104,9 @@ constexpr int kBadgeIcon = 24;
 constexpr UINT_PTR kBadgeTimer = 7;
 // Rainbow: the accent's hue goes round while the list is shown.
 constexpr UINT_PTR kRainbowTimer = 8;
+constexpr UINT_PTR kNoteDelayTimer = 9;
+constexpr UINT kNoteDelayMs = 80;
+constexpr ULONGLONG kRapidRepeatMs = 95;
 constexpr UINT kRainbowTickMs = 50;
 constexpr ULONGLONG kRainbowRoundMs = 4000;
 
@@ -165,7 +168,7 @@ constexpr int kShadowMarginX = 16;
 constexpr int kShadowMarginTop = 10;
 constexpr int kShadowMarginBottom = 26;
 
-constexpr auto kGlideDuration = std::chrono::milliseconds(180);
+constexpr auto kGlideDuration = std::chrono::milliseconds(90);
 
 // A little extra color in the blurred backdrop keeps the frosted glass from
 // looking gray and dead without making it a clear window.

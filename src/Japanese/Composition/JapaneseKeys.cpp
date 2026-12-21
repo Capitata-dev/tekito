@@ -74,7 +74,8 @@ namespace {
 
 // What `operation` does now; nothing when it does not apply (the next
 // state's row, or the key's own default, decides then).
-std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& composer, const KeyOptions& options) {
+std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& composer, const KeyOptions& options,
+                                bool repeat) {
     const bool composing = composer.IsComposing();
     const bool converted = composer.IsConverted();
     const std::size_t pageSize = std::max<std::size_t>(options.pageSize, 1);
@@ -93,6 +94,12 @@ std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& com
     case Operation::NextCandidate:
     case Operation::PreviousCandidate:
         if (!converted) return std::nullopt;
+        // Holding Down/Up stops cleanly at the list ends instead of looping
+        // endlessly past the bottom or top; a fresh press still wraps around.
+        if (repeat && list && !list->empty()) {
+            if (operation == Operation::NextCandidate && at + 1 >= list->size()) return Make(Action::Nothing);
+            if (operation == Operation::PreviousCandidate && at == 0) return Make(Action::Nothing);
+        }
         return Make(operation == Operation::NextCandidate ? Action::NextCandidate : Action::PreviousCandidate);
     case Operation::NextPage:
     case Operation::PreviousPage: {
@@ -121,12 +128,25 @@ std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& com
     }
     case Operation::NextColumn:
     case Operation::PreviousColumn: {
-        // Into the columns after the first page, and back to its top.
+        // Step column by column through the multi-column pages after page 1.
         if (!converted) return std::nullopt;
         const bool next = operation == Operation::NextColumn;
         if (list && list->size() > pageSize) {
-            if (next && at < pageSize) return WithDelta(Action::NextCandidate, static_cast<int>(pageSize - at));
-            if (!next && at >= pageSize) return WithDelta(Action::PreviousCandidate, static_cast<int>(at));
+            const std::size_t size = list->size();
+            if (next) {
+                if (at < pageSize) return WithDelta(Action::NextCandidate, static_cast<int>(pageSize - at));
+                if (at + pageSize < size) return WithDelta(Action::NextCandidate, static_cast<int>(pageSize));
+                const std::size_t col = (at - pageSize) / pageSize;
+                const std::size_t lastCol = (size - 1 - pageSize) / pageSize;
+                if (col < lastCol) return WithDelta(Action::NextCandidate, static_cast<int>(size - 1 - at));
+                if (repeat) return Make(Action::Nothing);
+                return WithDelta(Action::NextCandidate, static_cast<int>(size - at));
+            }
+            if (at >= 2 * pageSize) return WithDelta(Action::PreviousCandidate, static_cast<int>(pageSize));
+            if (at >= pageSize) return WithDelta(Action::PreviousCandidate, static_cast<int>(at));
+            if (repeat) return Make(Action::Nothing);
+            const std::size_t lastColStart = pageSize + ((size - 1 - pageSize) / pageSize) * pageSize;
+            return WithDelta(Action::PreviousCandidate, static_cast<int>(at + size - lastColStart));
         }
         return Make(next ? Action::NextCandidate : Action::PreviousCandidate);
     }
@@ -135,6 +155,20 @@ std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& com
     case Operation::FocusFirst:
     case Operation::FocusLast: {
         if (!converted) return std::nullopt;
+        // On a multi-column candidate page (page 2+), Left/Right move across
+        // columns instead of unexpectedly closing the grid to switch phrases.
+        if (list && list->size() > pageSize && at >= pageSize &&
+            (operation == Operation::FocusLeft || operation == Operation::FocusRight)) {
+            const std::size_t size = list->size();
+            if (operation == Operation::FocusRight) {
+                if (at + pageSize < size) return WithDelta(Action::NextCandidate, static_cast<int>(pageSize));
+                const std::size_t col = (at - pageSize) / pageSize;
+                const std::size_t lastCol = (size - 1 - pageSize) / pageSize;
+                if (col < lastCol) return WithDelta(Action::NextCandidate, static_cast<int>(size - 1 - at));
+                return Make(Action::Nothing);
+            }
+            return WithDelta(Action::PreviousCandidate, static_cast<int>(pageSize));
+        }
         constexpr int kFar = 100000;
         const int delta = operation == Operation::FocusLeft    ? -1
                           : operation == Operation::FocusRight ? 1
@@ -236,7 +270,7 @@ std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const K
         if (!row) continue;
         // A mode key is the text service's.
         if (keys::IsModeOperation(row->operation)) return std::nullopt;
-        if (auto command = Carry(row->operation, composer, options)) return command;
+        if (auto command = Carry(row->operation, composer, options, key.repeat)) return command;
     }
     const bool composing = composer.IsComposing();
     // Shortcuts act on the committed text.
@@ -433,9 +467,12 @@ CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pag
         const auto& candidate = (*candidates)[i];
         // The first page numbered; the columns after it not, as digits
         // choose from the first page only.
+        const bool typedStart = i > 0 && (*candidates)[i - 1].group != PhraseCandidate::Group::Typed &&
+                                candidate.group == PhraseCandidate::Group::Typed;
+        const bool chunkBoundary = i > 0 && (*candidates)[i - 1].chunk != candidate.chunk;
         list.rows.push_back({candidate.text, reading, static_cast<std::uint32_t>(i < pageSize ? i + 1 : 0),
                              candidate.slip || candidate.spellingCorrection || candidate.englishCorrection,
-                             i > 0 && (*candidates)[i - 1].chunk && !candidate.chunk, candidate.asTyped,
+                             typedStart || chunkBoundary, candidate.asTyped,
                              candidate.slang, candidate.repeat});
     }
     MarkWidths(list.rows);

@@ -119,7 +119,7 @@ HRESULT TextService::HandleEnglishSegmentEnd(ITfContext* context, TfEditCookie e
     return HandleJapaneseKey(context, editCookie, typed);
 }
 
-bool TextService::TranslateJapaneseKey(WPARAM wParam, KeyInput& input) {
+bool TextService::TranslateJapaneseKey(WPARAM wParam, LPARAM lParam, KeyInput& input) {
     // The numeric keypad types its digits and marks as they are, half-width:
     // the application gets the key, after what is being typed is committed.
     // With the candidate list open its digits still choose.
@@ -133,11 +133,10 @@ bool TextService::TranslateJapaneseKey(WPARAM wParam, KeyInput& input) {
     japanese::KeyOptions options = userdata::JapaneseKeyOptions(userSettings_, mode_ == InputMode::Mixed);
     options.pageSize = japanesePage_;
     options.keymap = &keymap_;
-    const auto command = japanese::TranslateKey(
-        Composer(),
-        JapaneseKeyPressFor(wParam, modeOptions.ignoreCapsLock,
-                            userSettings_.japanese.kanaInput && mode_ == InputMode::Japanese),
-        options);
+    auto press = JapaneseKeyPressFor(wParam, modeOptions.ignoreCapsLock,
+                                     userSettings_.japanese.kanaInput && mode_ == InputMode::Japanese);
+    press.repeat = (lParam & (1 << 30)) != 0;
+    const auto command = japanese::TranslateKey(Composer(), press, options);
     if (!command) {
         // Any other key ends the chance to take the last commit back.
         if (!IsModifierKey(wParam)) ForEachComposer([](auto& composer) { composer.ForgetCommit(); });

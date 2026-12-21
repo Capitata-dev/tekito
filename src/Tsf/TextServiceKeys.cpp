@@ -198,11 +198,11 @@ HRESULT TextService::OnPreservedKey(ITfContext* context, REFGUID guid, BOOL* eat
     return S_OK;
 }
 
-bool TextService::TranslateKey(WPARAM wParam, LPARAM, KeyInput& input) {
+bool TextService::TranslateKey(WPARAM wParam, LPARAM lParam, KeyInput& input) {
     if (ProcessPassesThrough() || FocusIsClassicPasswordEdit()) return false;
     if (TypesJapanese(mode_)) {
         if (TranslateEnglishSegmentKey(wParam, input)) return true;
-        return TranslateJapaneseKey(wParam, input);
+        return TranslateJapaneseKey(wParam, lParam, input);
     }
     if (english_.Machine().Mode() == InputMode::Direct) return false;
     return TranslateEnglishKey(wParam, input);
