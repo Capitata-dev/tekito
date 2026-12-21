@@ -3212,6 +3212,25 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         tekito::japanese::SentenceReranker v2;
         const auto v2Root = std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-reranker-v2-mini";
         Require(v2.Open(v2Root), "the v2 transformer test reranker opens");
+        Require(reranker.FormatVersion() == 1 && v2.FormatVersion() == 2, "reranker reports its pack format version");
+        {
+            JapaneseComposer weighted(&table);
+            weighted.SetSentenceReranker(&reranker);
+            const auto w1 = weighted.EffectiveSentenceWeights();
+            Require(w1.margin == JapaneseComposer::SentenceWeights::V1Default().margin &&
+                        w1.whole == JapaneseComposer::SentenceWeights::V1Default().whole,
+                    "v1 reranker uses v1 default sentence weights");
+            weighted.SetSentenceReranker(&v2);
+            const auto w2 = weighted.EffectiveSentenceWeights();
+            Require(w2.margin == JapaneseComposer::SentenceWeights::V2Default().margin &&
+                        w2.whole == JapaneseComposer::SentenceWeights::V2Default().whole,
+                    "v2 reranker uses v2 default sentence weights");
+            JapaneseComposer::SentenceWeights custom;
+            custom.margin = 0.9f;
+            weighted.SetSentenceWeights(custom);
+            Require(weighted.EffectiveSentenceWeights().margin == 0.9f,
+                    "explicit SetSentenceWeights overrides automatic v1/v2 defaults");
+        }
         std::ifstream v2Expected(v2Root / L"expected.tsv", std::ios::binary);
         std::size_t v2Rows = 0;
         for (std::string line; std::getline(v2Expected, line); ++v2Rows) {

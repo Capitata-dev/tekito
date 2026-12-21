@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Extracts genuine multi-sentence (long_context, sentence) TSV pairs from
-document-level Japanese corpora (ABEJA-CC-JA parquet files and Wikipedia
-intros JSONL) while excluding benchmark sentences.
+document-level Japanese corpora (ABEJA-CC-JA parquet files, PDDL 1.0) while
+excluding benchmark sentences.
 
-Each emitted row has at least --min-context characters of preceding document
-text (up to --max-context characters), giving long-context models real
-paragraph-level signal across 25..96 subword pieces.
+Only non-ShareAlike, commercially usable corpora are used so production packs
+remain free of ShareAlike terms. Each emitted row has at least --min-context
+characters of preceding document text (up to --max-context characters), giving
+long-context models real paragraph-level signal across 25..96 subword pieces.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import argparse
 import glob
 import hashlib
 import importlib.util
-import json
 import re
 import sys
 from pathlib import Path
@@ -96,8 +96,7 @@ def emit_doc(doc: str, out_f, is_excluded, min_ctx: int, max_ctx: int, remaining
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
-    parser.add_argument("--abeja-glob", help="glob for ABEJA-CC-JA parquet files")
-    parser.add_argument("--jawiki-jsonl", help="path to jawiki intros.jsonl")
+    parser.add_argument("--abeja-glob", required=True, help="glob for ABEJA-CC-JA parquet files (PDDL 1.0)")
     parser.add_argument("--exclude-dir", action="append", default=[])
     parser.add_argument("--exclude-sha1", action="append", default=[])
     parser.add_argument("--min-context", type=int, default=35)
@@ -111,20 +110,6 @@ def main() -> int:
 
     total_written = total_skipped = 0
     with open(out_path, "w", encoding="utf-8", newline="\n") as out_f:
-        if args.jawiki_jsonl:
-            with open(args.jawiki_jsonl, encoding="utf-8") as f:
-                for line in f:
-                    if total_written >= args.max_pairs:
-                        break
-                    obj = json.loads(line)
-                    text = obj.get("text", "")
-                    w, sk = emit_doc(
-                        text, out_f, is_excluded, args.min_context, args.max_context, args.max_pairs - total_written
-                    )
-                    total_written += w
-                    total_skipped += sk
-            print(f"after jawiki: {total_written:,} pairs written, {total_skipped:,} excluded", flush=True)
-
         if args.abeja_glob and total_written < args.max_pairs:
             import pyarrow.parquet as pq
 

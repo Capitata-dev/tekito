@@ -33,6 +33,8 @@ public:
     // by default): a word typed after it is read with it (経費を + せいさん: 精算).
     void SetRampWithContext(bool on) noexcept { rampWithContext_ = on; }
     [[nodiscard]] bool IsOpen() const noexcept { return vocab_ != 0; }
+    // Pack format version (1 = LSTM, 2 = self-normalized Transformer).
+    [[nodiscard]] std::uint32_t FormatVersion() const noexcept { return version_; }
     // How many of the converter's sentences it chooses among.
     [[nodiscard]] std::size_t Top() const noexcept { return prior_.size(); }
 

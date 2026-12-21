@@ -489,7 +489,8 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
     checked.insert(checked.end(), read.begin() + static_cast<std::ptrdiff_t>(combined), read.end());
     // A conversion's sentences (with what its phrases' candidates say) by
     // the learned weights; others by the sentence model and the prior.
-    const bool weighed = sentenceWeights_.on && !signals.empty();
+    const SentenceWeights activeWeights = EffectiveSentenceWeights();
+    const bool weighed = activeWeights.on && !signals.empty();
     std::vector<std::pair<double, double>> scored;
     std::size_t chosen = reranker_->Choose(checked, byCost, wholePenalty_, RerankerContext(),
                                            keepFeatures_ || weighed ? &scored : nullptr, &rerankerMemory_);
@@ -526,9 +527,11 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
             f[kFeatureLength] = static_cast<float>(sentences[0].size());
             if (k > 0 && KeepsTopic(sentences[0], text)) f[kFeatureKeepsTopic] = 1.0f;
             if (whole) {
-                const std::size_t wi = k - byCost;
-                if (wi < keptWholeCosts.size()) {
-                    f[kFeatureCost] = static_cast<float>(static_cast<double>(keptWholeCosts[wi]) / 1000.0);
+                if (reranker_->FormatVersion() >= 2) {
+                    const std::size_t wi = k - byCost;
+                    if (wi < keptWholeCosts.size()) {
+                        f[kFeatureCost] = static_cast<float>(static_cast<double>(keptWholeCosts[wi]) / 1000.0);
+                    }
                 }
                 continue;
             }
@@ -545,7 +548,7 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
             f[kFeatureCost] = static_cast<float>(cost / 1000.0);
         }
         if (weighed) {
-            const auto& w = sentenceWeights_;
+            const auto& w = activeWeights;
             const auto sum = [&](const std::array<float, kSentenceFeatures>& f) {
                 // Each weighed feature in float, as the weights were fitted;
                 // the sum of the signals in double.
@@ -573,7 +576,8 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
             // sentence, score their joint combinations (reusing the cached KV
             // prefix trie) so multi-error sentences do not miss joint fixes
             // beyond the top-K list.
-            if (byCost > 1 && parts.size() >= 2 && reranker_->IsOpen() && reranker_->Top() >= 2) {
+            if (reranker_->FormatVersion() >= 2 && byCost > 1 && parts.size() >= 2 && reranker_->IsOpen() &&
+                reranker_->Top() >= 2) {
                 struct PhraseWin {
                     std::size_t phrase{0};
                     std::size_t pick{0};
