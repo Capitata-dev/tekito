@@ -505,7 +505,8 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
     const std::uint32_t groupSize = heads_ / kvHeads_;
     const float invSqrtD = 1.0f / std::sqrt(static_cast<float>(headDim_));
 
-    std::vector<float> xs(batch * embed_);
+    auto& xs = scratch.batchXs;
+    xs.resize(batch * embed_);
     for (std::size_t b = 0; b < batch; ++b) {
         states[b].pos = positions[b];
         states[b].k.resize(stepStride);
@@ -517,25 +518,24 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
         for (std::uint32_t e = 0; e < embed_; ++e) xb[e] = embScale * static_cast<float>(embRow[e]);
     }
 
-    std::vector<float> normBuf(embed_), scales(batch), qBuf(batch * embed_), attnBuf(batch * embed_);
-    std::vector<float> ffnBuf(batch * ffnDim_);
-    std::vector<std::int8_t> qEmbed(batch * embed_), qFfn(batch * ffnDim_);
-    std::vector<std::int32_t> dots;
-    std::vector<std::int8_t> tmpQ;
+    auto& normBuf = scratch.norm;
+    normBuf.resize(embed_);
+    auto& scales = scratch.batchScales;
+    scales.resize(batch);
+    auto& qBuf = scratch.batchQ;
+    qBuf.resize(batch * embed_);
+    auto& attnBuf = scratch.batchAttn;
+    attnBuf.resize(batch * embed_);
+    auto& ffnBuf = scratch.batchFfn;
+    ffnBuf.resize(batch * ffnDim_);
+    auto& qEmbed = scratch.batchQEmbed;
+    qEmbed.resize(batch * embed_);
+    auto& qFfn = scratch.batchQFfn;
+    qFfn.resize(batch * ffnDim_);
+    auto& dots = scratch.dots;
 
     auto quantizeInto = [&](const float* src, std::size_t n, std::int8_t* dst) {
-        float largest = 0.0f;
-        for (std::size_t i = 0; i < n; ++i) largest = std::max(largest, std::abs(src[i]));
-        if (largest == 0.0f) {
-            std::memset(dst, 0, n);
-            return 1.0f;
-        }
-        const float s = largest / 127.0f;
-        const float inv = 127.0f / largest;
-        for (std::size_t i = 0; i < n; ++i) {
-            dst[i] = static_cast<std::int8_t>(std::clamp<int>(static_cast<int>(std::lrint(src[i] * inv)), -127, 127));
-        }
-        return s;
+        return Quantize(src, n, dst);
     };
 
     for (std::uint32_t l = 0; l < layers_; ++l) {
@@ -976,9 +976,10 @@ std::vector<double> SentenceReranker::EvaluatePieceLists(std::span<const std::ve
         for (std::size_t i = 1; i < nodes.size(); ++i) {
             if (needState[i]) levels[depth[i]].push_back(i);
         }
+        std::vector<std::size_t> computed;
         auto gatherAncestors = [&](std::size_t parentNode, std::vector<const float*>& hk,
                                    std::vector<const float*>& hv) {
-            std::vector<std::size_t> computed;
+            computed.clear();
             for (std::size_t up = parentNode;; up = nodes[up].parent) {
                 computed.push_back(up);
                 if (up == 0) break;
@@ -1083,11 +1084,13 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
     const std::size_t sentChars = CodePoints(sentences[0]);
     const std::size_t ctxChars = CodePoints(context);
     const bool useCad = cadBeta_ > 0.0f && ctxChars >= 4 && version_ >= kVersion2 && read.size() >= 2;
-    const bool useBwd = backward_ && backward_->IsOpen() && backwardWeight_ > 0.0f && sentChars >= 9 && read.size() >= 2;
+    const bool useBwd = !useCad && backward_ && backward_->IsOpen() && backwardWeight_ > 0.0f && sentChars >= 9 &&
+                        read.size() >= 2;
     if (useCad || useBwd) {
-        // Only run the secondary passes (CAD context-free and/or Backward
-        // Noisy-Channel twin) on candidate 0 plus the top forward candidates.
-        constexpr std::size_t kSecondaryTop = 8;
+        // Run at most one secondary pass (CAD when context is present, or
+        // Backward Twin on long context-free sentences) on candidate 0 plus
+        // the top forward candidates to keep latency minimal.
+        constexpr std::size_t kSecondaryTop = 6;
         std::vector<std::size_t> active;
         active.reserve(std::min(read.size(), kSecondaryTop));
         active.push_back(0);
@@ -1100,31 +1103,32 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
             rest.resize(kSecondaryTop - 1);
         }
         for (const std::size_t idx : rest) active.push_back(idx);
-        std::vector<std::wstring> subset;
-        subset.reserve(active.size());
-        for (const std::size_t idx : active) subset.push_back(read[idx]);
-        const double ctx0 = logProbabilities[0];
-        if (useCad) {
-            const double ctxRamp = std::min(1.0, static_cast<double>(ctxChars) / 12.0);
-            const auto noContext = Evaluate(subset, {}, nullptr, true);
-            if (noContext.size() == active.size()) {
-                const double noCtx0 = noContext[0];
-                for (std::size_t j = 1; j < active.size(); ++j) {
-                    const std::size_t idx = active[j];
-                    double pmi = (logProbabilities[idx] - ctx0) - (noContext[j] - noCtx0);
-                    if (cadCap_ > 0.0f) pmi = std::clamp(pmi, -static_cast<double>(cadCap_), static_cast<double>(cadCap_));
-                    logProbabilities[idx] += static_cast<double>(cadBeta_) * ctxRamp * pmi;
+        if (active.size() >= 2) {
+            std::vector<std::wstring> subset;
+            subset.reserve(active.size());
+            for (const std::size_t idx : active) subset.push_back(read[idx]);
+            const double ctx0 = logProbabilities[0];
+            if (useCad) {
+                const double ctxRamp = std::min(1.0, static_cast<double>(ctxChars) / 12.0);
+                const auto noContext = Evaluate(subset, {}, nullptr, true);
+                if (noContext.size() == active.size()) {
+                    const double noCtx0 = noContext[0];
+                    for (std::size_t j = 1; j < active.size(); ++j) {
+                        const std::size_t idx = active[j];
+                        double pmi = (logProbabilities[idx] - ctx0) - (noContext[j] - noCtx0);
+                        if (cadCap_ > 0.0f) pmi = std::clamp(pmi, -static_cast<double>(cadCap_), static_cast<double>(cadCap_));
+                        logProbabilities[idx] += static_cast<double>(cadBeta_) * ctxRamp * pmi;
+                    }
                 }
-            }
-        }
-        if (useBwd) {
-            // Backward twin specializes in right-to-left within-sentence structure
-            // (rev(S)), keeping cost to ~2ms while Forward + CAD handles context.
-            const auto bwd = backward_->EvaluateReversed(subset, {});
-            if (bwd.size() == active.size()) {
-                const double bwd0 = bwd[0];
-                for (std::size_t j = 1; j < active.size(); ++j) {
-                    logProbabilities[active[j]] += static_cast<double>(backwardWeight_) * (bwd[j] - bwd0);
+            } else if (useBwd) {
+                // Backward twin specializes in right-to-left within-sentence structure
+                // (rev(S)) when no preceding context is available.
+                const auto bwd = backward_->EvaluateReversed(subset, {});
+                if (bwd.size() == active.size()) {
+                    const double bwd0 = bwd[0];
+                    for (std::size_t j = 1; j < active.size(); ++j) {
+                        logProbabilities[active[j]] += static_cast<double>(backwardWeight_) * (bwd[j] - bwd0);
+                    }
                 }
             }
         }

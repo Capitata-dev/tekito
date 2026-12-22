@@ -176,6 +176,50 @@ void DotRowsAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, con
 }
 
 TEKITO_TARGET("avx2")
+void DotRowsBatch8Avx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* v0,
+                       const std::int8_t* v1, const std::int8_t* v2, const std::int8_t* v3, const std::int8_t* v4,
+                       const std::int8_t* v5, const std::int8_t* v6, const std::int8_t* v7, std::int32_t* o0,
+                       std::int32_t* o1, std::int32_t* o2, std::int32_t* o3, std::int32_t* o4, std::int32_t* o5,
+                       std::int32_t* o6, std::int32_t* o7) noexcept {
+    const __m256i ones = _mm256_set1_epi16(1);
+    for (std::size_t r = 0; r < rows; ++r) {
+        const std::int8_t* row = matrix + r * n;
+        __m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
+        __m256i s2 = _mm256_setzero_si256(), s3 = _mm256_setzero_si256();
+        __m256i s4 = _mm256_setzero_si256(), s5 = _mm256_setzero_si256();
+        __m256i s6 = _mm256_setzero_si256(), s7 = _mm256_setzero_si256();
+        for (std::size_t i = 0; i < n; i += 32) {
+            const __m256i w = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + i));
+            const __m256i aw = _mm256_abs_epi8(w);
+            const __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v0 + i));
+            s0 = _mm256_add_epi32(s0, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x0, w)), ones));
+            const __m256i x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v1 + i));
+            s1 = _mm256_add_epi32(s1, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x1, w)), ones));
+            const __m256i x2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v2 + i));
+            s2 = _mm256_add_epi32(s2, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x2, w)), ones));
+            const __m256i x3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v3 + i));
+            s3 = _mm256_add_epi32(s3, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x3, w)), ones));
+            const __m256i x4 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v4 + i));
+            s4 = _mm256_add_epi32(s4, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x4, w)), ones));
+            const __m256i x5 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v5 + i));
+            s5 = _mm256_add_epi32(s5, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x5, w)), ones));
+            const __m256i x6 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v6 + i));
+            s6 = _mm256_add_epi32(s6, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x6, w)), ones));
+            const __m256i x7 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v7 + i));
+            s7 = _mm256_add_epi32(s7, _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x7, w)), ones));
+        }
+        o0[r] = HorizontalSum256(s0);
+        o1[r] = HorizontalSum256(s1);
+        o2[r] = HorizontalSum256(s2);
+        o3[r] = HorizontalSum256(s3);
+        o4[r] = HorizontalSum256(s4);
+        o5[r] = HorizontalSum256(s5);
+        o6[r] = HorizontalSum256(s6);
+        o7[r] = HorizontalSum256(s7);
+    }
+}
+
+TEKITO_TARGET("avx2")
 void DotRowsBatch4Avx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* v0,
                        const std::int8_t* v1, const std::int8_t* v2, const std::int8_t* v3, std::int32_t* o0,
                        std::int32_t* o1, std::int32_t* o2, std::int32_t* o3) noexcept {
@@ -416,6 +460,43 @@ float DotFloatInt8Avx2(const float* a, const std::int8_t* b, std::size_t n) noex
     return total;
 }
 
+TEKITO_TARGET("avx2")
+float QuantizeAvx2(const float* values, std::size_t n, std::int8_t* out) noexcept {
+    const __m256 signMask = _mm256_set1_ps(-0.0f);
+    __m256 vmax = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256 v = _mm256_andnot_ps(signMask, _mm256_loadu_ps(values + i));
+        vmax = _mm256_max_ps(vmax, v);
+    }
+    alignas(32) float lanes[8];
+    _mm256_store_ps(lanes, vmax);
+    float largest = 0.0f;
+    for (const float lane : lanes) largest = std::max(largest, lane);
+    for (; i < n; ++i) largest = std::max(largest, std::abs(values[i]));
+    if (largest == 0.0f) {
+        std::fill(out, out + n, std::int8_t{0});
+        return 1.0f;
+    }
+    const float scale = largest / 127.0f;
+    const float inv = 127.0f / largest;
+    const __m256 vinv = _mm256_set1_ps(inv);
+    const __m256i vlo = _mm256_set1_epi32(-127);
+    const __m256i vhi = _mm256_set1_epi32(127);
+    i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const __m256i q0 = _mm256_max_epi32(vlo, _mm256_min_epi32(vhi, _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(values + i), vinv))));
+        const __m256i q1 = _mm256_max_epi32(vlo, _mm256_min_epi32(vhi, _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_loadu_ps(values + i + 8), vinv))));
+        const __m128i p0 = _mm_packs_epi32(_mm256_castsi256_si128(q0), _mm256_extracti128_si256(q0, 1));
+        const __m128i p1 = _mm_packs_epi32(_mm256_castsi256_si128(q1), _mm256_extracti128_si256(q1, 1));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), _mm_packs_epi16(p0, p1));
+    }
+    for (; i < n; ++i) {
+        out[i] = static_cast<std::int8_t>(std::clamp(std::lround(values[i] * inv), -127L, 127L));
+    }
+    return scale;
+}
+
 TEKITO_TARGET("ssse3")
 void DotRowsSsse3(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vector,
                   std::int32_t* out) noexcept {
@@ -460,6 +541,13 @@ void DotRowsBatch(const std::int8_t* matrix, std::size_t rows, std::size_t n, co
     if (batch == 0) return;
     if (CurrentSimd() == Simd::Avx2 && n % 32 == 0) {
         std::size_t b = 0;
+        for (; b + 8 <= batch; b += 8) {
+            DotRowsBatch8Avx2(matrix, rows, n, vectors + b * n, vectors + (b + 1) * n, vectors + (b + 2) * n,
+                              vectors + (b + 3) * n, vectors + (b + 4) * n, vectors + (b + 5) * n,
+                              vectors + (b + 6) * n, vectors + (b + 7) * n, out + b * rows, out + (b + 1) * rows,
+                              out + (b + 2) * rows, out + (b + 3) * rows, out + (b + 4) * rows, out + (b + 5) * rows,
+                              out + (b + 6) * rows, out + (b + 7) * rows);
+        }
         for (; b + 4 <= batch; b += 4) {
             DotRowsBatch4Avx2(matrix, rows, n, vectors + b * n, vectors + (b + 1) * n, vectors + (b + 2) * n,
                               vectors + (b + 3) * n, out + b * rows, out + (b + 1) * rows, out + (b + 2) * rows,
@@ -536,15 +624,25 @@ float DotFloatInt8(const float* a, const std::int8_t* b, std::size_t n) noexcept
 }
 
 // `values` as int8 and the scale that gives them back.
-float Quantize(const std::vector<float>& values, std::vector<std::int8_t>& out) {
+float Quantize(const float* values, std::size_t n, std::int8_t* out) noexcept {
+    if (CurrentSimd() == Simd::Avx2 && n >= 16) return QuantizeAvx2(values, n, out);
     float largest = 0;
-    for (const float v : values) largest = std::max(largest, std::abs(v));
-    const float scale = largest > 0 ? largest / 127.0f : 1.0f;
-    out.resize(values.size());
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        out[i] = static_cast<std::int8_t>(std::clamp(std::lround(values[i] / scale), -127L, 127L));
+    for (std::size_t i = 0; i < n; ++i) largest = std::max(largest, std::abs(values[i]));
+    if (largest == 0.0f) {
+        std::fill(out, out + n, std::int8_t{0});
+        return 1.0f;
+    }
+    const float scale = largest / 127.0f;
+    const float inv = 127.0f / largest;
+    for (std::size_t i = 0; i < n; ++i) {
+        out[i] = static_cast<std::int8_t>(std::clamp(std::lround(values[i] * inv), -127L, 127L));
     }
     return scale;
+}
+
+float Quantize(const std::vector<float>& values, std::vector<std::int8_t>& out) {
+    out.resize(values.size());
+    return Quantize(values.data(), values.size(), out.data());
 }
 
 std::wstring Nfkc(std::wstring_view text) {

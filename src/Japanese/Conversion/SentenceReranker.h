@@ -117,8 +117,10 @@ private:
         std::vector<float> x, g, projected, logits;
         std::vector<std::int8_t> qx, qh, qp;
         std::vector<std::int32_t> fromInput, fromHidden, dots;
-        // Transformer working buffers.
+        // Transformer working buffers (reused across trie depth levels).
         std::vector<float> norm, qkv, attnOut, ffn, scores;
+        std::vector<float> batchXs, batchScales, batchQ, batchAttn, batchFfn;
+        std::vector<std::int8_t> batchQEmbed, batchQFfn;
         std::vector<const float*> histK, histV;
     };
     struct TransformerLayer {

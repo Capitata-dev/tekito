@@ -3316,7 +3316,8 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
             constexpr std::size_t n = 64;
             std::vector<std::int8_t> mat(rowCount * n);
             for (std::size_t i = 0; i < mat.size(); ++i) mat[i] = static_cast<std::int8_t>((i * 37) % 255 - 127);
-            for (const std::size_t batch : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}, std::size_t{7}}) {
+            for (const std::size_t batch : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4},
+                                            std::size_t{7}, std::size_t{8}, std::size_t{9}, std::size_t{15}}) {
                 std::vector<std::int8_t> vecs(batch * n);
                 for (std::size_t i = 0; i < vecs.size(); ++i) vecs[i] = static_cast<std::int8_t>((i * 53 + 11) % 255 - 127);
                 std::vector<std::int32_t> batched(batch * rowCount, 0), single(rowCount, 0);
@@ -3327,6 +3328,21 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
                         Require(batched[b * rowCount + r] == single[r], "DotRowsBatch matches DotRows bit-for-bit");
                     }
                 }
+            }
+        }
+
+        // Verify pointer-based Quantize (AVX2 + scalar tail) matches reference rounding.
+        for (const std::size_t len : {std::size_t{1}, std::size_t{15}, std::size_t{16}, std::size_t{31}, std::size_t{64}, std::size_t{100}}) {
+            std::vector<float> vals(len);
+            for (std::size_t i = 0; i < len; ++i) {
+                vals[i] = std::sin(static_cast<float>(i) * 0.73f - 1.2f) * 3.5f;
+            }
+            std::vector<std::int8_t> q(len, 0);
+            const float scale = tekito::Quantize(vals.data(), vals.size(), q.data());
+            Require(scale > 0.0f, "Quantize returns positive scale for non-zero input");
+            for (std::size_t i = 0; i < len; ++i) {
+                const float recon = static_cast<float>(q[i]) * scale;
+                Require(std::abs(recon - vals[i]) <= scale * 0.55f + 1e-5f, "Quantize reconstruction within half step");
             }
         }
     }

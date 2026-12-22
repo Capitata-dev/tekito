@@ -49,6 +49,7 @@ void RmsNorm(const float* x, const float* weight, std::size_t n, float eps, floa
 [[nodiscard]] float DotFloatInt8(const float* a, const std::int8_t* b, std::size_t n) noexcept;
 
 // `values` as int8 and the scale that gives them back.
+float Quantize(const float* values, std::size_t n, std::int8_t* out) noexcept;
 float Quantize(const std::vector<float>& values, std::vector<std::int8_t>& out);
 
 [[nodiscard]] inline float Sigmoid(float x) noexcept { return 1.0f / (1.0f + std::exp(-x)); }
