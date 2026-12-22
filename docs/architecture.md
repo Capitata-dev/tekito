@@ -80,7 +80,7 @@ Figure 6. *Illustrative costs.* The thick path, 記者 → に → 聞いた, is
 
 ## 4. The sentence check and the AI
 
-The lattice scores words and their neighbours, but not whole sentences. So the best few sentences are read again by a small neural language model, the **sentence check**: an LSTM over SentencePiece word pieces, with int8 weights that are memory-mapped, run inside the DLL. A sentence's score is its ln P, weighted, plus a prior for its rank in the lattice. Short text gives the model little to go on, so its weight ramps up with the length of the text. The first sentence is replaced only when another one scores better by a margin. If the user chose an AI model, the larger **AI model** (TekitoAI.exe, ONNX Runtime) reads them as well. A model trained for conversion also reads the reading and writes a few sentences of its own.
+The lattice scores words and their neighbours, but not whole sentences. So the best few sentences are read again by a small neural language model, the **sentence check**, with int8 weights that are memory-mapped and run inside the DLL over SentencePiece word pieces. The engine supports both the v1 LSTM pack (`TKRR` v1) and the v2 self-normalized causal Transformer pack (`TKRR` v2), selecting version-matched combiner weights automatically. For v2 packs, shared sentence prefixes reuse cached key-value states in a prefix trie with batched int8 GEMM across prefill and trie levels, a longer preceding context window is read (falling back to recently committed text in apps that do not expose surrounding text), and a second pass recombines multi-phrase fixes that each beat the first sentence. A sentence's score combines the model's log probability, its lattice rank prior, conversion signals and topic preservation; the first sentence is replaced only when another scores better by a margin. If the user chose an AI model, the larger **AI model** (TekitoAI.exe, ONNX Runtime) reads them as well. A model trained for conversion also reads the reading and writes a few sentences of its own.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/architecture/07-reranking-the-n-best-sentences-dark.svg">
@@ -162,7 +162,7 @@ Figure 13. Rows from the frequency pack. A sorted TSV needs no index: the search
 | English decision | rule gate: apply a fix only when exactly one is safe | keyboard geometry |
 | Romaji and slips | table reader; slips in the lattice, and as a noisy channel (kana LSTM + sentence model), costs in nats | romaji table, kana model |
 | Japanese conversion | word lattice + Viterbi + N-best with PMI; alternatives reordered by topics, homophones, collocations, English ties | dictionaries, connection matrix, language model |
-| Sentence check | small LSTM language model over word pieces (int8, mapped, in-process), replace by margin | reranker pack |
+| Sentence check | small neural LM over word pieces — v1 LSTM or v2 self-normalized Transformer with prefix-trie KV cache and batched int8 GEMM (mapped, in-process), version-matched combiner weights, replace by margin | reranker pack |
 | AI check (optional) | larger LM in ONNX Runtime, separate process, asynchronous, replace by margin | AI model packs |
 | Mix language | logistic regression over 39 pieces of evidence; a second weight set on Enter | letter odds, word lists, fitted weights |
 | Learning | English: decaying counts (90-day half-life); Japanese: chosen-first with half-weight pass-overs | user.db |
