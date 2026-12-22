@@ -745,7 +745,9 @@ def mwer(args) -> None:
     cfg = dict(saved["cfg"])
     model = build_model(cfg).to(dev)
     model.load_state_dict(saved["model"])
-    top = len(saved["prior"])
+    init_prior = saved["prior"].float() if "prior" in saved else torch.zeros(args.top, dtype=torch.float32)
+    init_scale = float(saved.get("scale", 0.05))
+    top = len(init_prior)
     ctx_limit = int(cfg["context_pieces"])
     max_pieces = int(cfg["max_pieces"])
 
@@ -786,8 +788,8 @@ def mwer(args) -> None:
     train_ids = sorted(data)
     print(f"mwer: {len(train_ids):,} train lists, {len(apart):,} apart lists", flush=True)
 
-    prior = torch.nn.Parameter(saved["prior"].float().to(dev))
-    scale = torch.nn.Parameter(torch.tensor(float(saved["scale"]), device=dev))
+    prior = torch.nn.Parameter(init_prior.to(dev))
+    scale = torch.nn.Parameter(torch.tensor(init_scale, device=dev))
     opt = torch.optim.AdamW(
         [{"params": model.parameters(), "lr": args.lr}, {"params": [prior, scale], "lr": 1e-3}],
         weight_decay=0.0,
@@ -918,7 +920,9 @@ def refit_prior(args) -> None:
     model = build_model(cfg).to(dev)
     model.load_state_dict(saved["model"])
     model.eval()
-    top = len(saved["prior"])
+    old_prior = saved["prior"].double() if "prior" in saved else torch.zeros(args.top, dtype=torch.double)
+    old_scale = torch.tensor(float(saved.get("scale", 0.05)), dtype=torch.double)
+    top = len(old_prior)
     ctx_limit = int(cfg["context_pieces"])
     max_pieces = int(cfg["max_pieces"])
 
@@ -989,8 +993,6 @@ def refit_prior(args) -> None:
         right = s[firsts + meant_t] >= best
         return -picked_lp[which].mean(), 100.0 * right[which].double().mean().item()
 
-    old_prior = saved["prior"].double()
-    old_scale = torch.tensor(float(saved["scale"]), dtype=torch.double)
     prior = old_prior.clone().requires_grad_(True)
     scale = old_scale.clone().requires_grad_(not args.keep_scale)
     opt = torch.optim.LBFGS([prior] if args.keep_scale else [prior, scale], max_iter=200, line_search_fn="strong_wolfe")
@@ -1090,6 +1092,7 @@ def main() -> int:
     w = sub.add_parser("mwer")
     w.add_argument("--model-dir", required=True)
     w.add_argument("--checkpoint", default="finetuned.pt")
+    w.add_argument("--top", type=int, default=12)
     w.add_argument("--lists", action="append", required=True)
     w.add_argument("--keep-apart", action="append", default=[])
     w.add_argument("--meant", required=True)
@@ -1116,6 +1119,7 @@ def main() -> int:
     q = sub.add_parser("refit-prior")
     q.add_argument("--model-dir", required=True)
     q.add_argument("--checkpoint", default="finetuned.pt")
+    q.add_argument("--top", type=int, default=12)
     q.add_argument("--lists", action="append", required=True)
     q.add_argument("--contexts")
     q.add_argument("--write", required=True)
