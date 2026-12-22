@@ -55,6 +55,8 @@ struct AutoSettings {
     // with its spaces (See you on Monday), and Space puts them in when its
     // words are common ones.
     bool spacelessEnglish{true};
+    // Letters, digits, symbols and spaces are all output in full-width.
+    bool allFullWidth{false};
 };
 
 // What Japanese mode and Mix each have: the same kinds of option, each
@@ -90,6 +92,9 @@ struct JapaneseOptions {
     // Letters typed that stay letters (k, q): 0 = full-width,
     // 1 = half-width. Converting offers the other one.
     int letterWidth{1};
+    // Letters, digits, symbols, spaces and half-width katakana are all output
+    // in full-width.
+    bool allFullWidth{false};
     // How words are written, 1 (more kanji) to 5 (more kana); 3: as official
     // writing does (ください, こと, また).
     int notationLevel{3};

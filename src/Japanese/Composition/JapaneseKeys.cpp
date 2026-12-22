@@ -1,5 +1,6 @@
 #include "Japanese/Composition/JapaneseKeys.h"
 
+#include "Foundation/TextWidth.h"
 #include "Japanese/Text/KanaText.h"
 #include "Japanese/Text/KanjiSets.h"
 
@@ -474,7 +475,8 @@ CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pag
     if (composer.IsTyping() && !predictions.empty()) {
         list.kind = CandidateList::Kind::Predictions;
         for (std::size_t i = 0; i < predictions.size(); ++i) {
-            list.rows.push_back({predictions[i].text, predictions[i].reading, static_cast<std::uint32_t>(i + 1)});
+            const std::wstring text = composer.AllFullWidth() ? ToFullWidth(predictions[i].text) : predictions[i].text;
+            list.rows.push_back({text, predictions[i].reading, static_cast<std::uint32_t>(i + 1)});
         }
         list.selected = composer.ChosenPrediction();
         list.count = list.rows.size();
@@ -491,12 +493,13 @@ CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pag
         const bool typedStart = i > 0 && (*candidates)[i - 1].group != PhraseCandidate::Group::Typed &&
                                 candidate.group == PhraseCandidate::Group::Typed;
         const bool chunkBoundary = i > 0 && (*candidates)[i - 1].chunk != candidate.chunk;
-        list.rows.push_back({candidate.text, reading, static_cast<std::uint32_t>(i < pageSize ? i + 1 : 0),
+        const std::wstring text = composer.AllFullWidth() ? ToFullWidth(candidate.text) : candidate.text;
+        list.rows.push_back({text, reading, static_cast<std::uint32_t>(i < pageSize ? i + 1 : 0),
                              candidate.slip || candidate.spellingCorrection || candidate.englishCorrection,
                              typedStart || chunkBoundary, candidate.asTyped,
                              candidate.slang, candidate.repeat});
     }
-    MarkWidths(list.rows);
+    if (!composer.AllFullWidth()) MarkWidths(list.rows);
     MarkVariantForms(list.rows, composer.KanjiSetsInUse());
     const std::size_t selected = std::min(composer.FocusedSelection(), candidates->size() - 1);
     list.selected = selected;

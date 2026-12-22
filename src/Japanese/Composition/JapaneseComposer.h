@@ -364,6 +364,10 @@ public:
     // default full-width (Settings makes them half-width). Converting offers
     // the other width next.
     void SetHalfWidthLetters(bool half) noexcept { halfWidthLetters_ = half; }
+    // Letters, digits, symbols, spaces and half-width katakana are all output
+    // in full-width.
+    void SetAllFullWidth(bool on) noexcept { allFullWidth_ = on; }
+    [[nodiscard]] bool AllFullWidth() const noexcept { return allFullWidth_; }
     // Hiragana or Katakana: how new text is shown while typing.
     void SetInputForm(KanaForm form) noexcept;
     [[nodiscard]] KanaForm InputForm() const noexcept { return inputForm_; }
@@ -1063,6 +1067,7 @@ protected:
     bool roughKanji_{true};
     bool halfWidthSymbols_{false};
     bool halfWidthLetters_{false};
+    bool allFullWidth_{false};
     // A capital started letters as typed (Google Japanese Input's "Shift
     // for alphanumeric"); the capitals typed in a row.
     bool asciiMode_{false};

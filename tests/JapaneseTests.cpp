@@ -5057,6 +5057,83 @@ void TestVerticalKeys(const RomajiTable& table, const MiniPack& pack) {
     }
 }
 
+void TestAllFullWidth(const RomajiTable& table, const MiniPack& pack) {
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    const auto hasHalfWidth = [](std::wstring_view text) {
+        for (const wchar_t c : text) {
+            if ((c >= 0x20 && c <= 0x7E) || (c >= 0xFF61 && c <= 0xFF9F)) return true;
+        }
+        return false;
+    };
+
+    // Japanese mode: allFullWidth overrides half-width digit/symbol/letter
+    // flags and widens segments, commits, last-commit text, and candidates.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetHalfWidthDigits(true);
+        composer.SetHalfWidthSymbols(true);
+        composer.SetHalfWidthLetters(true);
+        composer.SetAllFullWidth(true);
+
+        Type(composer, L"123!");
+        std::wstring shown;
+        for (const auto& seg : composer.Segments()) shown += seg.text;
+        RequireText(shown, L"\xFF11\xFF12\xFF13\xFF01", "Japanese allFullWidth widens preedit digits and symbols");
+        const std::wstring committed = composer.Commit();
+        RequireText(committed, L"\xFF11\xFF12\xFF13\xFF01", "Japanese allFullWidth widens committed digits and symbols");
+        Require(composer.LastCommit() && *composer.LastCommit() == committed,
+                "LastCommit keeps full-width text so undo matches the document");
+
+        // Candidate list rows also contain no half-width ASCII or half-width katakana.
+        Type(composer, L"nakano");
+        composer.Convert();
+        composer.ShowCandidates();
+        const auto view = tekito::japanese::CandidateListFor(composer, 9);
+        Require(!view.rows.empty(), "allFullWidth still shows Japanese candidates");
+        for (const auto& row : view.rows) {
+            Require(!hasHalfWidth(row.text), "allFullWidth candidate rows contain no half-width characters");
+            Require(row.width == tekito::japanese::CandidateList::Row::Width::None,
+                    "allFullWidth omits redundant width tags");
+        }
+        composer.Clear();
+
+        // Shift+letter English input inside Japanese mode outputs full-width.
+        Type(composer, L"ABC");
+        std::wstring engShown;
+        for (const auto& seg : composer.Segments()) engShown += seg.text;
+        RequireText(engShown, L"\xFF21\xFF22\xFF23", "allFullWidth widens uppercase Latin in Japanese mode");
+        RequireText(composer.Commit(), L"\xFF21\xFF22\xFF23", "allFullWidth commits uppercase Latin in full-width");
+    }
+
+    // Mix mode: English words, spaces, and Japanese chunks all output full-width.
+    {
+        struct Words final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return word == L"hello" ? 5.0 : 0.0;
+            }
+        } words;
+        const tekito::japanese::ChunkJudge judge(table, converter, nullptr, words, nullptr);
+        const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);
+        MixComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetKeyConverter(&keys);
+        composer.SetChunkJudge(&judge);
+        composer.SetAllFullWidth(true);
+
+        Type(composer, L"hello");
+        composer.Convert();
+        std::wstring shown;
+        for (const auto& seg : composer.Segments()) shown += seg.text;
+        Require(!shown.empty() && !hasHalfWidth(shown), "Mix allFullWidth widens English segments");
+        Type(composer, L"nakano");
+        composer.Convert();
+        const std::wstring committed = composer.Commit();
+        Require(!committed.empty() && !hasHalfWidth(committed),
+                "Mix allFullWidth commits English, spaces, and Japanese without half-width characters");
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -5111,6 +5188,7 @@ int main(int argc, char** argv) {
     TestChaoticUserJourneys(*table, *pack);
     TestJaMixBoost(*table, *pack);
     TestVerticalKeys(*table, *pack);
+    TestAllFullWidth(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

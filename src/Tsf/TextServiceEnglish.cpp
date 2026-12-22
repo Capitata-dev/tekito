@@ -27,6 +27,7 @@ KeyInput KeyInputFor(const EnglishInput& english) {
     case Kind::SpecialEnd: input.type = Type::SpecialEnd; break;
     case Kind::SmartPunctuation: input.type = Type::SmartPunctuation; break;
     case Kind::BracketPair: input.type = Type::BracketPair; break;
+    case Kind::FullWidthChar: input.type = Type::FullWidthChar; break;
     }
     input.character = english.character;
     input.punctuationRole = english.punctuationRole;
@@ -52,6 +53,7 @@ std::optional<EnglishInput> EnglishInputFor(const KeyInput& input) {
     case Type::SpecialEnd: english.kind = Kind::SpecialEnd; break;
     case Type::SmartPunctuation: english.kind = Kind::SmartPunctuation; break;
     case Type::BracketPair: english.kind = Kind::BracketPair; break;
+    case Type::FullWidthChar: english.kind = Kind::FullWidthChar; break;
     default: return std::nullopt;
     }
     english.character = input.character;
@@ -245,6 +247,9 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
             }
         }
         englishSegment_ = true;
+        auto englishOptions = userdata::EnglishTypingOptionsFor(userSettings_);
+        englishOptions.allFullWidth = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).allFullWidth;
+        english_.SetOptions(englishOptions);
         english_.Machine().SetInputMode(InputMode::Convert);
     }
     if (input.type == KeyInput::Type::JapaneseRefine) {
@@ -374,8 +379,11 @@ void TextService::TakeBackSpaceBefore(ITfContext* context, TfEditCookie editCook
     }
     LONG moved = 0;
     if (FAILED(space->Collapse(editCookie, TF_ANCHOR_START)) ||
-        FAILED(space->ShiftStart(editCookie, -1, &moved, nullptr)) || moved != -1 ||
-        ReadRangeText(space.Get(), editCookie) != L" ") {
+        FAILED(space->ShiftStart(editCookie, -1, &moved, nullptr)) || moved != -1) {
+        return;
+    }
+    const std::wstring before = ReadRangeText(space.Get(), editCookie);
+    if (before != L" " && !(userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).allFullWidth && before == L"　")) {
         return;
     }
     (void)space->SetText(editCookie, 0, L"", 0);

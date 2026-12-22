@@ -50,6 +50,9 @@ struct EnglishInput {
         // `character` opens a bracket that comes with its closing one
         // (EnglishTypingOptions::bracketPairs).
         BracketPair,
+        // `character` ends any active word and is inserted directly in
+        // full-width (EnglishTypingOptions::allFullWidth).
+        FullWidthChar,
     };
     Kind kind{Kind::Printable};
     wchar_t character{0};
@@ -118,6 +121,8 @@ struct EnglishTypingOptions {
     // The word before, looked at again once this one is typed, offered put
     // right as a candidate (Candidate::wordBefore).
     bool wordBefore{true};
+    // Letters, digits, symbols and spaces are all output in full-width.
+    bool allFullWidth{false};
     // How words are put right and offered; `conversion.special` also says
     // which symbols' spellings and sums are offered.
     ConversionOptions conversion;

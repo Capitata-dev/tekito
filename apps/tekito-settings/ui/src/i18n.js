@@ -65,6 +65,7 @@ const en = {
     greetings: ["Search settings by name or tag.", "Which setting are you looking for?", "Which setting would you like to change?"],
   },
 
+  allFullWidth: { title: "Type everything full-width", description: "Letters, numbers, symbols and spaces are typed in full-width." },
   widths: { title: "Full-width and half-width", description: "e.g. half-width abc!?, full-width ａｂｃ！？", letters: "Letters", symbols: "Symbols", space: "Space" },
   special: { title: "Dates, symbols and sums as candidates", parts: ["Date and time", "Symbols", "Sums"], none: "Off" },
   slips: { capitalizedExample: "e.g. Cjicago → Chicago" },
@@ -602,6 +603,7 @@ const ja = {
     greetings: ["設定を名前やタグで探せます。", "どの設定をお探しですか？", "変えたい設定はどれですか？"],
   },
 
+  allFullWidth: { title: "すべて全角で入力", description: "英字・数字・記号・スペースも含め、すべて全角で入力されます" },
   widths: { title: "全角と半角", description: "例：半角 abc!?、全角 ａｂｃ！？", letters: "英字", symbols: "記号", space: "スペース" },
   special: { title: "日付・記号・計算を候補に表示", parts: ["日付と時刻", "記号", "計算結果"], none: "表示しない" },
   slips: { capitalizedExample: "例：Cjicago → Chicago" },

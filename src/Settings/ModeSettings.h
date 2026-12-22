@@ -44,7 +44,7 @@ namespace tekito::userdata {
 [[nodiscard]] inline japanese::KeyOptions JapaneseKeyOptions(const UserSettings& settings, bool mixed = false) noexcept {
     const auto& options = ModeOptions(settings, mixed);
     japanese::KeyOptions keys;
-    keys.fullWidthSpace = options.spaceWidth != 1;
+    keys.fullWidthSpace = options.allFullWidth || options.spaceWidth != 1;
     keys.pageSize = JapanesePageSize(settings);
     keys.shiftEnterToFocus = options.shiftEnterToFocus;
     return keys;
@@ -58,14 +58,15 @@ inline void ApplyModeSettings(japanese::JapaneseComposer& composer, const UserSe
     composer.SetEmojiOnFirstPage(options.firstPageSymbol);
     composer.SetPageSize(JapanesePageSize(settings));
     composer.SetPunctuationStyle(static_cast<japanese::PunctuationStyle>(std::clamp(options.punctuation, 0, 3)));
-    composer.SetHalfWidthDigits(options.digitWidth != 1);
-    composer.SetSingleDigitFullWidth(options.digitWidth == 2);
+    composer.SetAllFullWidth(options.allFullWidth);
+    composer.SetHalfWidthDigits(!options.allFullWidth && options.digitWidth != 1);
+    composer.SetSingleDigitFullWidth(!options.allFullWidth && options.digitWidth == 2);
     composer.SetKanjiRange(static_cast<japanese::KanjiRange>(std::clamp(options.kanjiRange, 0, 3)),
                            std::clamp(options.kanjiGrade, 1, 6), options.kanjiNames);
     composer.SetRoughNumbersInKanji(options.roughNumbersKanji);
     composer.SetNumberStyle(static_cast<japanese::JapaneseComposer::NumberStyle>(std::clamp(options.numberStyle, 0, 5)));
-    composer.SetHalfWidthSymbols(options.symbolWidth == 1);
-    composer.SetHalfWidthLetters(options.letterWidth == 1);
+    composer.SetHalfWidthSymbols(!options.allFullWidth && options.symbolWidth == 1);
+    composer.SetHalfWidthLetters(!options.allFullWidth && options.letterWidth == 1);
     composer.SetSentenceCheck(options.sentenceCheck);
     composer.SetSlipAutoApply(options.slipAutoApply);
     composer.SetSoundReadings(options.soundReadings);
@@ -136,6 +137,7 @@ inline void ApplyMixSettings(mix::MixComposer& composer, const UserSettings& set
     options.smartPunctuation = english.smartPunctuation;
     options.bracketPairs = english.bracketPairs;
     options.wordBefore = english.wordBeforeCheck;
+    options.allFullWidth = english.allFullWidth;
     auto& conversion = options.conversion;
     conversion.correctionEnabled = english.correction;
     conversion.capitalizedCorrection = english.capitalizedCorrection;
