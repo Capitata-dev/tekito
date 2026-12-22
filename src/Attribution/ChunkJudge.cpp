@@ -239,8 +239,12 @@ std::wstring ChunkJudge::SpelledEnglish(std::wstring_view keys, std::size_t engl
     const bool englishSoFar = englishBefore >= 2 || (englishBefore > 0 && !japaneseInSentence);
     const double score = english_.Score(keys);
     auto form = FormOf(keys, score, englishSoFar);
-    // Keys that are no word or name: as English Auto puts them right.
-    if (spelling && score < thresholds_.listedWord && !form.name) {
+    // Keys that are no known word or name (including 4+ letter rare corpus typos
+    // below knownWord that are not known names/acronyms): as English Auto puts
+    // them right.
+    const bool spellCandidate = score < thresholds_.listedWord ||
+                                (score < thresholds_.knownWord && keys.size() >= 4 && AsName(std::wstring(keys), true) == keys);
+    if (spelling && spellCandidate && !form.name) {
         if (const auto result = spelling->Spell(keys, before); result.corrected) form.written = WrittenAs(result.word);
     }
     return AsName(std::move(form.written), !englishSoFar);
@@ -431,9 +435,12 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
         judgement.written = std::wstring(keys);
         return judgement;
     }
-    // Keys that are no word or name: as English Auto puts them right
-    // (rveiew: review).
-    if (spelling && score < thresholds_.listedWord && !name) {
+    // Keys that are no known word or name (including 4+ letter rare corpus typos
+    // below knownWord like seperate, recieve, serach that are not known names
+    // or 2-3 letter acronyms like GCP/TLS): as English Auto puts them right.
+    const bool spellCandidate = score < thresholds_.listedWord ||
+                                (score < thresholds_.knownWord && keys.size() >= 4 && AsName(std::wstring(keys), true) == keys);
+    if (spelling && spellCandidate && !name) {
         if (const auto result = spelling->Spell(keys, before); result.corrected) {
             judgement.word = true;
             judgement.written = WrittenAs(result.word);
@@ -1256,12 +1263,38 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
         judged[i].verdict = Verdict::Undecided;
         judged[i].margin = 0;
     }
-    // An English sentence (every chunk English): written as English Auto
-    // writes it.
-    const bool englishSentence = n > 0 && std::all_of(judged.begin(), judged.end(), [](const Judgement& j) { return j.english; });
     const auto isLetters = [](std::wstring_view keys) {
         return !keys.empty() && std::all_of(keys.begin(), keys.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
     };
+    // An isolated non-particle chunk sandwiched inside an otherwise all-English
+    // grammatical sentence (4+ English words including English grammar) is an
+    // English term or typo (e.g. "They use nano or vim...", "Make srue the
+    // backup..."), not a stray Japanese word.
+    if (n >= 5) {
+        std::size_t jpCount = 0;
+        std::size_t jpAt = 0;
+        bool hasGrammar = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!judged[i].english) {
+                ++jpCount;
+                jpAt = i;
+            } else {
+                const double sc = evidence[i] ? evidence[i]->englishScore : english_.Score(chunks[i]);
+                if (sc >= kGrammarWord) hasGrammar = true;
+            }
+        }
+        if (jpCount == 1 && hasGrammar && jpAt > 0 && jpAt + 1 < n && isLetters(chunks[jpAt]) &&
+            !IsTypedParticle(chunks[jpAt], ParticleRole::EndsPhrase)) {
+            judged[jpAt].english = true;
+            judged[jpAt].word = true;
+            judged[jpAt].written = chunks[jpAt];
+            judged[jpAt].verdict = Verdict::Undecided;
+            judged[jpAt].margin = 0;
+        }
+    }
+    // An English sentence (every chunk English): written as English Auto
+    // writes it.
+    const bool englishSentence = n > 0 && std::all_of(judged.begin(), judged.end(), [](const Judgement& j) { return j.english; });
     if (englishSentence) {
     // Written as English Auto writes it: slips put right with the
     // English before (meetin: meeting) and looked at again with the word

@@ -1674,6 +1674,11 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         const auto words = judge.JudgeSentence({L"take", L"home", L"take"});
         Require(std::all_of(words.begin(), words.end(), [](const auto& j) { return j.english; }),
                 "three chunks that are all English words, each romaji too, are an English sentence");
+        // An isolated non-particle chunk sandwiched inside a grammatical English
+        // sentence stays English rather than flipping to stray Japanese.
+        const auto sandwiched = judge.JudgeSentence({L"i", L"take", L"kikai", L"home", L"to", L"push"});
+        Require(std::all_of(sandwiched.begin(), sandwiched.end(), [](const auto& j) { return j.english; }),
+                "isolated non-particle chunk inside an all-English grammatical sentence stays English");
     }
     const auto pieces = judge.Split(L"pushsimasita");
     Require(pieces && pieces->size() == 2 && (*pieces)[0].english && (*pieces)[0].text == L"push" && !(*pieces)[1].english,
