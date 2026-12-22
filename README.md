@@ -225,7 +225,7 @@ Settings is organized into six purpose-based pages:
 - **Keys & switching** — Mode switch key and order, key presets (AT / MS style), key bindings and the romaji table.
 - **Look & display** — Candidate list style, meanings, underlines and **Rubi**, TEKITO's optional desktop companion.
 - **Dictionary & learning** — User words, imports, live TSV word files, learning history and optional encryption with a recovery code.
-- **System** — Windows default IME, excluded apps, optional AI models, backup/export and UI language.
+- **System** — Windows' default input method, apps where TEKITO is off, optional AI models, settings sharing (settings code) and display language.
 
 Each page keeps everyday options up front with **More settings** at the end;
 **All settings** lists every option on one page. Settings, the setup program
@@ -242,7 +242,7 @@ NPU. See [the privacy notice](PRIVACY.md).
 
 ## Install
 
-Download the latest `TEKITO-<version>-full-installer.exe` from
+Download `TEKITO-1.2.2-full-installer.exe` from
 [Releases](https://github.com/Capitata-dev/tekito/releases/latest) and run it.
 
 - **Add Japanese input** (on when Windows shows Japanese) downloads the
