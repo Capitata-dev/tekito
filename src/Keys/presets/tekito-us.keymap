@@ -53,6 +53,8 @@ Composition	Shift+End	CaretEnd
 Composition	Shift+Delete	DeleteForward
 Composition	Tab	ShowCandidates
 Composition	Shift+Tab	ShowCandidates
+Composition	Down	ShowCandidates
+Composition	Shift+Down	ShowCandidates
 
 # Predictions shown, and one chosen.
 Suggestion	Tab	NextPrediction
@@ -72,6 +74,8 @@ LiveConversion	End	CaretEnd
 LiveConversion	Delete	DeleteForward
 LiveConversion	Tab	ShowCandidates
 LiveConversion	Shift+Tab	ShowCandidates
+LiveConversion	Down	ShowCandidates
+LiveConversion	Shift+Down	ShowCandidates
 
 # Converted.
 Conversion	Space	Convert

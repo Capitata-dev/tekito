@@ -437,6 +437,7 @@ public:
     void SetPrecedingText(std::wstring_view text);
     virtual void ForgetContext() noexcept {
         precedingText_.clear();
+        rerankerPreceding_.clear();
         context_ = 0;
         textContext_ = 0;
         contextWords_.clear();
@@ -450,6 +451,11 @@ public:
     // What was committed lately, as the AI model reads it before the
     // sentence (SetAiJudge); in memory only, and gone with ForgetContext.
     [[nodiscard]] const std::wstring& RecentText() const noexcept { return recentText_; }
+    // The text before the caret as read from the app, or what TEKITO just
+    // committed when the app gave none.
+    [[nodiscard]] const std::wstring& RerankerContext() const noexcept {
+        return rerankerPreceding_.empty() ? recentText_ : rerankerPreceding_;
+    }
     // Evaluations: what the writer wrote just before, as if committed.
     void SetRecentText(std::wstring text) { recentText_ = std::move(text); }
     // The text before the caret in the document, read as typing starts: it
@@ -520,14 +526,30 @@ public:
     // (zenz text no pack counted): a sentence is taken over the first when its sum is
     // more than `margin` above the first's. Off: the sentence model and
     // the prior alone, with the topic keeping the first (KeepsTopic).
+    // Default values match the v1 LSTM pack; v2 Transformer packs use
+    // V2Default() automatically unless SetSentenceWeights() was called.
     struct SentenceWeights {
         bool on{true};
         float model{1.018f}, prior{0.163f}, whole{-0.753f}, cost{-0.333f};
         std::array<float, 5> signals{-0.006f, 0.034f, 0.197f, 0.0f, 0.033f};
         float changed{-0.294f}, keepsTopic{-0.306f};
         float margin{0.5f};
+
+        [[nodiscard]] static constexpr SentenceWeights V1Default() noexcept { return {}; }
+        [[nodiscard]] static constexpr SentenceWeights V2Default() noexcept {
+            return {true, 1.000f, 0.230f, -0.057f, -0.457f, {0.152f, 0.282f, 0.122f, 0.000f, 0.006f},
+                    -0.514f, -0.025f, 0.287f};
+        }
     };
-    void SetSentenceWeights(const SentenceWeights& weights) noexcept { sentenceWeights_ = weights; }
+    void SetSentenceWeights(const SentenceWeights& weights) noexcept {
+        sentenceWeights_ = weights;
+        customSentenceWeights_ = true;
+    }
+    [[nodiscard]] SentenceWeights EffectiveSentenceWeights() const noexcept {
+        if (customSentenceWeights_) return sentenceWeights_;
+        return reranker_ && reranker_->FormatVersion() >= 2 ? SentenceWeights::V2Default()
+                                                            : SentenceWeights::V1Default();
+    }
     // For evaluation: CheckedSentences::features kept too.
     void SetKeepCheckedFeatures(bool on) noexcept { keepFeatures_ = on; }
     [[nodiscard]] bool IsCandidateListOpen() const noexcept { return listOpen_ && IsConverted(); }
@@ -694,7 +716,8 @@ protected:
                                                     const std::vector<std::vector<std::int64_t>>* deltas = nullptr,
                                                     bool ai = false, std::wstring* written = nullptr,
                                                     std::span<const std::wstring> wholes = {},
-                                                    std::span<const std::vector<std::array<float, 5>>> signals = {}) const;
+                                                    std::span<const std::vector<std::array<float, 5>>> signals = {},
+                                                    std::span<const std::int64_t> wholeCosts = {}) const;
     // A writing of the whole input taken (the AI model's own, or a text
     // that breaks the reading elsewhere): the phrases' candidates that make
     // it selected; else the reading split at `breaks` if that makes it;
@@ -1032,6 +1055,7 @@ protected:
     mutable std::uint64_t checks_{0};
     bool keepFeatures_{false};
     SentenceWeights sentenceWeights_;
+    bool customSentenceWeights_{false};
     // An address or URL being typed (name@, https://), shown as typed: the
     // keys, as Space and Enter will commit them.
     [[nodiscard]] std::optional<std::wstring> AddressShown() const;
@@ -1050,6 +1074,7 @@ protected:
     std::vector<std::wstring> contextWords_;
     std::wstring recentText_;
     std::wstring precedingText_;
+    std::wstring rerankerPreceding_;
     std::size_t focus_{0};
     bool listOpen_{false};
     bool live_{false};

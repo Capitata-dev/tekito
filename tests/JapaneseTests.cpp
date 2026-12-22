@@ -21,6 +21,7 @@
 #include "Japanese/Dictionary/PostalCodes.h"
 #include "Japanese/Romaji/RomajiTable.h"
 #include "Japanese/Conversion/SentenceReranker.h"
+#include "Foundation/NeuralMath.h"
 #include "Japanese/Slips/KanaSlips.h"
 #include "Foundation/SortedTsv.h"
 #include "Special/SpecialConversions.h"
@@ -278,11 +279,11 @@ void TestConversionForms(const RomajiTable& table) {
         Type(one, L"a");
         one.Convert();
         std::wstring reached;
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 8; ++i) {
             one.PreviousCandidate();
             reached += one.Preedit() + L" ";
         }
-        RequireText(reached, L"あ ｱ ａ Ａ a A ぁ ", "Up reaches the forms of a typed alone (ア is first)");
+        RequireText(reached, L"あ ア ｱ ａ Ａ a A ぁ ", "Up reaches the complete typed forms tail of a");
     }
     {
         // How a number converts first.
@@ -816,17 +817,21 @@ void TestListColumns(const RomajiTable& table, const MiniPack& pack) {
     Require(list.pageStart == 2 && list.columnRows == 2 && list.count == std::min<std::size_t>(6, size - 2) &&
                 list.rows[2].number == 0 && list.rows[0].number == 1,
             "the columns unnumbered, the first page numbered");
-    // Left and Right are the phrases' even with the list open (Shift
-    // resizes); the columns are Tab's and PageDown's.
+    // On a multi-column page, Left and Right step across columns (Shift still
+    // resizes); on the first page, Left and Right move between phrases.
     const auto actionOf = [&](const KeyPress& key) {
         const auto command = tekito::japanese::TranslateKey(composer, key, options);
         return command ? command->action : tekito::japanese::KeyCommand::Action::Nothing;
     };
     using Action = tekito::japanese::KeyCommand::Action;
+    Require(actionOf(press(Key::Right)) == Action::NextCandidate &&
+                actionOf(press(Key::Left)) == Action::PreviousCandidate &&
+                actionOf(press(Key::Right, true)) == Action::Resize,
+            "on a multi-column page, Left and Right step columns and Shift resizes");
+    Require(hit(press(Key::Up)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "Up back to the top");
     Require(actionOf(press(Key::Right)) == Action::MoveFocus && actionOf(press(Key::Left)) == Action::MoveFocus &&
                 actionOf(press(Key::Right, true)) == Action::Resize,
-            "with the list open, Left and Right move between the phrases and Shift resizes");
-    Require(hit(press(Key::Up)) && hit(press(Key::Up)) && composer.FocusedSelection() == 0, "Up back to the top");
+            "on the first page, Left and Right move between phrases and Shift resizes");
     const KeyPress digit = KeyPress::Typing(L'2');
     Require(hit(press(Key::Tab)) && composer.FocusedSelection() == 2, "Tab again");
     Require(hit(press(Key::Tab, true)) && composer.FocusedSelection() == 0, "Shift+Tab back to the top");
@@ -3155,6 +3160,130 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
     const std::wstring alone[] = {L"今日は☃"};
     Require(reranker.Choose(alone) == 0, "one sentence is kept");
 
+    // Relative Choose() skips scoring the shared prefix and agrees with full
+    // LogProbabilities() on score differences, even when Memory is reused
+    // across calls with different common-prefix depths.
+    {
+        tekito::japanese::SentenceReranker::Memory memory;
+        const std::wstring sharedLong[] = {L"abc 12 今日は☃", L"abc 12 abc 12"};
+        const std::wstring sharedShort[] = {L"abc 12 今日は☃", L"今日は☃"};
+        const auto fullLong = reranker.LogProbabilities(sharedLong, L"abc", nullptr);
+        std::vector<std::pair<double, double>> relLong;
+        const std::size_t pickLong = reranker.Choose(sharedLong, 2, 0.0, L"abc", &relLong, &memory);
+        Require(relLong.size() == 2, "relative Choose fills scores");
+        Require(std::abs((relLong[1].first - relLong[0].first) - (fullLong[1] - fullLong[0])) < 1e-6,
+                "relative score delta matches full log probabilities on shared prefix");
+        Require(pickLong == reranker.Choose(sharedLong, 2, 0.0, L"abc", nullptr, nullptr),
+                "Choice with memory matches stateless Choice");
+        // Now call with a shallower common prefix on the same Memory, then
+        // full LogProbabilities() on the same Memory to verify unscored cached
+        // prefix edges are filled in on demand.
+        std::vector<std::pair<double, double>> relShort;
+        const std::size_t pickShort = reranker.Choose(sharedShort, 2, 0.0, L"abc", &relShort, &memory);
+        const auto fullShort = reranker.LogProbabilities(sharedShort, L"abc", &memory);
+        const auto fullShortFresh = reranker.LogProbabilities(sharedShort, L"abc", nullptr);
+        Require(pickShort == reranker.Choose(sharedShort, 2, 0.0, L"abc", nullptr, nullptr),
+                "Choice with shallower prefix matches stateless Choice");
+        Require(std::abs((relShort[1].first - relShort[0].first) - (fullShortFresh[1] - fullShortFresh[0])) < 1e-6,
+                "relative score delta matches after shallower prefix");
+        Require(std::abs(fullShort[0] - fullShortFresh[0]) < 1e-6 &&
+                    std::abs(fullShort[1] - fullShortFresh[1]) < 1e-6,
+                "full LogProbabilities fills unscored cached prefix edges");
+    }
+
+    // RerankerContext falls back to recentText_ when precedingText_ is empty.
+    {
+        JapaneseComposer ctx(&table);
+        RequireText(ctx.RerankerContext(), L"", "context starts empty");
+        ctx.SetRecentText(L"直前の文");
+        RequireText(ctx.RerankerContext(), L"直前の文", "falls back to recent committed text");
+        ctx.SetPrecedingText(L"アプリの文");
+        RequireText(ctx.RerankerContext(), L"アプリの文", "prefers preceding text from the app");
+        ctx.SetPrecedingText(L"");
+        RequireText(ctx.RerankerContext(), L"直前の文", "falls back again when app text is empty");
+        ctx.ForgetContext();
+        RequireText(ctx.RerankerContext(), L"", "ForgetContext clears both");
+    }
+
+    // TKRR v2 (self-normalized causal Transformer with KV-cache prefix trie):
+    // verifies C++ matches PyTorch scores with and without context, and that
+    // Memory reuse, relative Choose(), and Reader agree with stateless calls.
+    {
+        tekito::japanese::SentenceReranker v2;
+        const auto v2Root = std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-reranker-v2-mini";
+        Require(v2.Open(v2Root), "the v2 transformer test reranker opens");
+        Require(reranker.FormatVersion() == 1 && v2.FormatVersion() == 2, "reranker reports its pack format version");
+        {
+            JapaneseComposer weighted(&table);
+            weighted.SetSentenceReranker(&reranker);
+            const auto w1 = weighted.EffectiveSentenceWeights();
+            Require(w1.margin == JapaneseComposer::SentenceWeights::V1Default().margin &&
+                        w1.whole == JapaneseComposer::SentenceWeights::V1Default().whole,
+                    "v1 reranker uses v1 default sentence weights");
+            weighted.SetSentenceReranker(&v2);
+            const auto w2 = weighted.EffectiveSentenceWeights();
+            Require(w2.margin == JapaneseComposer::SentenceWeights::V2Default().margin &&
+                        w2.whole == JapaneseComposer::SentenceWeights::V2Default().whole,
+                    "v2 reranker uses v2 default sentence weights");
+            JapaneseComposer::SentenceWeights custom;
+            custom.margin = 0.9f;
+            weighted.SetSentenceWeights(custom);
+            Require(weighted.EffectiveSentenceWeights().margin == 0.9f,
+                    "explicit SetSentenceWeights overrides automatic v1/v2 defaults");
+        }
+        std::ifstream v2Expected(v2Root / L"expected.tsv", std::ios::binary);
+        std::size_t v2Rows = 0;
+        for (std::string line; std::getline(v2Expected, line); ++v2Rows) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const std::size_t tab = line.find('\t'), second = line.find('\t', tab + 1);
+            const std::wstring ctx = tekito::FromUtf8(std::string_view(line).substr(0, tab));
+            const std::wstring text = tekito::FromUtf8(std::string_view(line).substr(tab + 1, second - tab - 1));
+            const double ref = std::stod(line.substr(second + 1));
+            const std::wstring single[] = {text};
+            const double got = v2.LogProbabilities(single, ctx).front();
+            Require(std::abs(got - ref) < 0.15, ("v2 score of " + Utf8(text)).c_str());
+            tekito::japanese::SentenceReranker::Reader reader(v2, ctx);
+            const double fromReader = reader.LogProbability(text, true);
+            Require(std::abs(fromReader - got) < 1e-5, ("v2 Reader matches LogProbabilities for " + Utf8(text)).c_str());
+        }
+        Require(v2Rows == 5, "every v2 expected row is read");
+
+        tekito::japanese::SentenceReranker::Memory v2Mem;
+        const std::wstring batch1[] = {L"今日は晴れです。", L"今日は雨です。"};
+        const std::wstring batch2[] = {L"今日は晴れです。", L"abc 12"};
+        const auto full1 = v2.LogProbabilities(batch1, L"今日は天気です。", nullptr);
+        std::vector<std::pair<double, double>> rel1;
+        const std::size_t pick1 = v2.Choose(batch1, 2, 0.0, L"今日は天気です。", &rel1, &v2Mem);
+        Require(pick1 == v2.Choose(batch1, 2, 0.0, L"今日は天気です。", nullptr, nullptr),
+                "v2 Choice with memory matches stateless Choice");
+        Require(std::abs((rel1[1].first - rel1[0].first) - (full1[1] - full1[0])) < 1e-5,
+                "v2 relative delta matches full scores");
+        const auto full2Mem = v2.LogProbabilities(batch2, L"今日は天気です。", &v2Mem);
+        const auto full2Fresh = v2.LogProbabilities(batch2, L"今日は天気です。", nullptr);
+        Require(std::abs(full2Mem[0] - full2Fresh[0]) < 1e-5 && std::abs(full2Mem[1] - full2Fresh[1]) < 1e-5,
+                "v2 Memory reuse matches stateless LogProbabilities");
+
+        // Verify batched int8 GEMM matches single-vector DotRows bit-for-bit
+        // across all tail paths (4, 2, 1 vectors and odd row counts).
+        for (const std::size_t rowCount : {std::size_t{1}, std::size_t{3}, std::size_t{5}, std::size_t{9}}) {
+            constexpr std::size_t n = 64;
+            std::vector<std::int8_t> mat(rowCount * n);
+            for (std::size_t i = 0; i < mat.size(); ++i) mat[i] = static_cast<std::int8_t>((i * 37) % 255 - 127);
+            for (const std::size_t batch : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}, std::size_t{7}}) {
+                std::vector<std::int8_t> vecs(batch * n);
+                for (std::size_t i = 0; i < vecs.size(); ++i) vecs[i] = static_cast<std::int8_t>((i * 53 + 11) % 255 - 127);
+                std::vector<std::int32_t> batched(batch * rowCount, 0), single(rowCount, 0);
+                tekito::DotRowsBatch(mat.data(), rowCount, n, vecs.data(), batch, batched.data());
+                for (std::size_t b = 0; b < batch; ++b) {
+                    tekito::DotRows(mat.data(), rowCount, n, vecs.data() + b * n, single.data());
+                    for (std::size_t r = 0; r < rowCount; ++r) {
+                        Require(batched[b * rowCount + r] == single[r], "DotRowsBatch matches DotRows bit-for-bit");
+                    }
+                }
+            }
+        }
+    }
+
     // The composer: the check only picks among the phrases' candidates, and
     // its switch turns it off.
     const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
@@ -3179,6 +3308,21 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         checked.Clear();
         checked.SetSentenceCheck(true);
         plain.Clear();
+    }
+
+    // Sentence punctuation (、。) stays in the user's punctuation style and does
+    // not waste sentence-check candidate slots on ASCII , / . variants.
+    {
+        Type(checked, L"kyouha,iitenkidesu.");
+        checked.Convert();
+        const auto& cs = checked.LastCheckedSentences();
+        Require(!cs.shown.empty() && cs.shown.size() == cs.read.size(),
+                "sentence check records shown and read candidates");
+        for (const auto& s : cs.shown) {
+            Require(s.find(L',') == std::wstring::npos && s.find(L'.') == std::wstring::npos,
+                    "sentence check does not emit ASCII punctuation duplicates for 、。");
+        }
+        checked.Clear();
     }
 
     // What learning put first stays first.
@@ -3744,6 +3888,161 @@ void TestCandidateOrder(const RomajiTable& table, const MiniPack& pack) {
     }
 }
 
+// Phase 2 UX checks: non-destructive scrolling over longer-word candidates,
+// complete "other forms" tail with divider, key-repeat stopping at list ends,
+// Down opening candidates from unconverted/live text, and multi-column nav.
+void TestCandidateScrollAndOrdering(const RomajiTable& table, const MiniPack& pack) {
+    using tekito::japanese::KeyCommand;
+    using tekito::japanese::KeyPress;
+    using tekito::japanese::PhraseCandidate;
+    using Action = KeyCommand::Action;
+    using Key = tekito::keys::Key;
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    tekito::japanese::KeyOptions options;
+    options.pageSize = 2;
+    const auto press = [](Key key, bool shift = false, bool repeat = false) {
+        auto p = KeyPress::Of(key, shift ? tekito::keys::kShift : 0);
+        p.repeat = repeat;
+        return p;
+    };
+
+    // 1. Scrolling across a longer-word candidate previews in Preedit/Segments
+    //    without mutating the candidate list or resetting selection to 0.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"watashinonamaehanakanodesu");
+        composer.Convert();
+        composer.ResizeFocus(-2);  // わた|しの|名前は|中野です (or わた|し|...)
+        composer.ShowCandidates();
+        const auto* initial = composer.FocusedCandidates();
+        Require(initial && !initial->empty(), "resized phrase has candidates");
+        std::size_t longerAt = initial->size();
+        for (std::size_t i = 0; i < initial->size(); ++i) {
+            if ((*initial)[i].length > 2) {
+                longerAt = i;
+                break;
+            }
+        }
+        if (longerAt == initial->size()) {
+            // Try shrinking by 1 more in case phrase split was 3+1.
+            composer.ResizeFocus(-1);
+            composer.ShowCandidates();
+            initial = composer.FocusedCandidates();
+            for (std::size_t i = 0; initial && i < initial->size(); ++i) {
+                if ((*initial)[i].length > 1) {
+                    longerAt = i;
+                    break;
+                }
+            }
+        }
+        Require(initial && longerAt < initial->size(), "longer-word candidate appears over split phrases");
+        const std::size_t listSize = initial->size();
+        const std::wstring longerText = (*initial)[longerAt].text;
+        for (std::size_t step = 0; step < longerAt; ++step) composer.NextCandidate();
+        Require(composer.FocusedSelection() == longerAt, "scrolling lands on longer-word candidate without resetting");
+        Require(composer.FocusedCandidates()->size() == listSize, "candidate list is not destroyed while scrolling");
+        Require(composer.Preedit().starts_with(longerText), "Preedit previews the longer-word candidate");
+        Require(!composer.Segments().empty() && composer.Segments().front().text == longerText,
+                "Segments preview the longer-word candidate without duplicating covered phrases");
+        // Scrolling past it keeps advancing cleanly without resetting to 0.
+        composer.NextCandidate();
+        Require(composer.FocusedSelection() == (longerAt + 1) % listSize,
+                "continuing Down moves past the longer-word candidate");
+        Require(composer.FocusedCandidates()->size() == listSize, "candidate list stays intact after passing it");
+        // Stepping back to it and committing finalizes the longer-word choice.
+        composer.PreviousCandidate();
+        Require(composer.FocusedSelection() == longerAt, "Up steps back to the longer-word candidate");
+        const std::wstring committed = composer.Commit();
+        Require(committed.starts_with(longerText), "Commit finalizes the previewed longer-word candidate");
+    }
+
+    // 2. Complete "other forms" tail (Group::Typed) preserved alongside upper
+    //    hiragana/katakana, with a divider (groupStart) at the tail start.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"nakano");
+        composer.Convert();
+        composer.ShowCandidates();
+        const auto* cands = composer.FocusedCandidates();
+        Require(cands && cands->size() >= 6, "nakano has words and typed forms");
+        std::size_t typedStart = cands->size();
+        for (std::size_t i = 0; i < cands->size(); ++i) {
+            if ((*cands)[i].group == PhraseCandidate::Group::Typed) {
+                typedStart = i;
+                break;
+            }
+        }
+        Require(typedStart < cands->size() && typedStart > 0, "Group::Typed tail starts after normal candidates");
+        Require(cands->back().text == L"なかの" && (*cands)[cands->size() - 2].text == L"ナカノ" &&
+                    (*cands)[cands->size() - 3].text == L"ﾅｶﾉ",
+                "tail ends with half-width, katakana, hiragana so Up reaches them in order");
+        const auto view = tekito::japanese::CandidateListFor(composer, 9);
+        Require(view.rows.size() == cands->size() && view.rows[typedStart].groupStart,
+                "CandidateListFor marks the start of Group::Typed with a divider");
+    }
+
+    // 3. Held-key auto-repeat stops at candidate list ends; fresh press wraps.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"nakano");
+        composer.Convert();
+        composer.ShowCandidates();
+        const std::size_t size = composer.FocusedCandidates()->size();
+        Require(size >= 5, "nakano has enough candidates for repeat checks");
+        const auto upRepeat = tekito::japanese::TranslateKey(composer, press(Key::Up, false, true), options);
+        Require(upRepeat && upRepeat->action == Action::Nothing, "held Up at top stops instead of wrapping");
+        const auto upFresh = tekito::japanese::TranslateKey(composer, press(Key::Up, false, false), options);
+        Require(upFresh && upFresh->action == Action::PreviousCandidate, "fresh Up at top wraps to the tail");
+        (void)tekito::japanese::ApplyKey(composer, *upFresh);
+        Require(composer.FocusedSelection() == size - 1, "fresh Up landed on the last candidate (hiragana)");
+        const auto downRepeat = tekito::japanese::TranslateKey(composer, press(Key::Down, false, true), options);
+        Require(downRepeat && downRepeat->action == Action::Nothing, "held Down at bottom stops instead of wrapping");
+        const auto downFresh = tekito::japanese::TranslateKey(composer, press(Key::Down, false, false), options);
+        Require(downFresh && downFresh->action == Action::NextCandidate, "fresh Down at bottom wraps to #0");
+        (void)tekito::japanese::ApplyKey(composer, *downFresh);
+        Require(composer.FocusedSelection() == 0, "fresh Down wrapped to #0");
+    }
+
+    // 4. Down in Composition and LiveConversion (without predictions) opens
+    //    candidates; multi-column Tab / Right / Left step by columns.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"nakano");
+        const auto downTyping = tekito::japanese::TranslateKey(composer, press(Key::Down), options);
+        Require(downTyping && downTyping->action == Action::ShowCandidates,
+                "Down while typing (no predictions) opens candidates");
+        (void)tekito::japanese::ApplyKey(composer, *downTyping);
+        Require(composer.IsConverted() && composer.IsCandidateListOpen(), "Down opened the candidate list");
+
+        // Tab enters page 2 (index 2); Tab/Right step by full column (+2).
+        const auto hit = [&](const KeyPress& k) {
+            const auto cmd = tekito::japanese::TranslateKey(composer, k, options);
+            if (!cmd) return false;
+            (void)tekito::japanese::ApplyKey(composer, *cmd);
+            return true;
+        };
+        Require(hit(press(Key::Tab)) && composer.FocusedSelection() == 2, "Tab enters page 2 column 0");
+        Require(hit(press(Key::Tab)) && composer.FocusedSelection() == 4, "Tab steps by full column (+pageSize)");
+        Require(hit(press(Key::Left)) && composer.FocusedSelection() == 2, "Left steps back one column (-pageSize)");
+        Require(hit(press(Key::Right)) && composer.FocusedSelection() == 4, "Right steps forward one column (+pageSize)");
+        composer.Clear();
+
+        // LiveConversion: Down without predictions opens candidates.
+        composer.SetLiveConversion(true);
+        Type(composer, L"nakano");
+        Require(composer.IsLivePreview(), "live preview is active");
+        const auto downLive = tekito::japanese::TranslateKey(composer, press(Key::Down), options);
+        Require(downLive && downLive->action == Action::ShowCandidates,
+                "Down in live conversion (no predictions) opens candidates");
+        (void)tekito::japanese::ApplyKey(composer, *downLive);
+        Require(!composer.IsLivePreview() && composer.IsCandidateListOpen(), "Down opened candidates from live preview");
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -3793,6 +4092,7 @@ int main(int argc, char** argv) {
     TestNotation();
     TestKanjiSets();
     TestMeanings();
+    TestCandidateScrollAndOrdering(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

@@ -13,7 +13,7 @@ import {
 } from "./ui.jsx";
 import { brandVariables, hueColor, tekitoTheme } from "./theme.js";
 import { mascotRainbow } from "./mascot.jsx";
-import { CatalogPage, footPages, modePages, navIcons, navPages, pageGroups } from "./catalog.jsx";
+import { CatalogPage, footPages, modePages, navIcons, navPages, pageGroups, sharedJapaneseMixSuffixes, TypingPage } from "./catalog.jsx";
 import { AllSettingsPage, HomePage } from "./home.jsx";
 import { EncryptionRow, LiveWordsRow } from "./rows.jsx";
 import { KeymapList, KeymapPage } from "./keymap.jsx";
@@ -24,11 +24,13 @@ const pageIds = [...navPages, ...footPages];
 // Pages opened from elsewhere (the list, or the setup's --page) that are
 // not in the list.
 const subPages = ["romaji", "keymap"];
-// Links from before the pages were rearranged.
+// Links from before the pages were rearranged (including native `--page`).
 const pageAliases = {
-  conversion: "japanese", slips: "japanese", notation: "japanese", ai: "general", switching: "general", english: "auto",
-  typing: "keys", special: "candidates",
+  general: "system", candidates: "appearance", japanese: "typing", mixed: "typing", auto: "typing",
+  conversion: "typing", slips: "typing", notation: "typing", ai: "system", switching: "keys", english: "typing",
+  special: "typing",
 };
+const hashModeMap = { japanese: "japanese", mixed: "mixed", auto: "auto", english: "auto" };
 
 // Only until the host's first reply arrives: the settings, and their
 // defaults (UserSettings{}), come from it.
@@ -39,8 +41,13 @@ function pageFromHash() {
   return pageAliases[id] || (pageIds.includes(id) || subPages.includes(id) ? id : "home");
 }
 
+function modeFromHash() {
+  return hashModeMap[window.location.hash.slice(1)] || null;
+}
+
 function App() {
   const [page, setPage] = useState(pageFromHash);
+  const [typingMode, setTypingMode] = useState(() => modeFromHash() || "japanese");
   const [connection, setConnection] = useState({ status: "loading", error: "" });
   const [settings, setSettings] = useState(initialSettings);
   const [defaults, setDefaults] = useState({});
@@ -255,10 +262,10 @@ function App() {
     return response.ok;
   };
 
-  // A mode's page while the mode is on; otherwise Auto's.
+  // All top-level pages stay visible; TypingPage adapts its mode tabs to `on`.
   const on = { japanese, mixed, auto: true, direct: true };
-  const known = pageIds.includes(page) || subPages.includes(page) ? page : "home";
-  const current = modePages.includes(known) && !on[known] ? "auto" : known;
+  const current = pageIds.includes(page) || subPages.includes(page) ? page : "home";
+  const activeTypingMode = on[typingMode] ? typingMode : (on.japanese ? "japanese" : on.mixed ? "mixed" : "auto");
   // Each visit draws the page afresh, so one opened from search on the page
   // already shown opens its 詳細 too. A setting opened from Home is brought
   // into view and marked for a moment.
@@ -269,13 +276,15 @@ function App() {
   useEffect(() => {
     const go = () => {
       setPage(pageFromHash());
+      const hashedMode = modeFromHash();
+      if (hashedMode) setTypingMode(hashedMode);
       setVisit((n) => n + 1);
       setFocusRow(null);
     };
     window.addEventListener("hashchange", go);
     return () => window.removeEventListener("hashchange", go);
   }, []);
-  const open = (id, rowId, details) => {
+  const open = (id, rowId, details, targetMode) => {
     if (details) {
       try {
         window.localStorage.setItem(`tekito.details.${details}`, "1");
@@ -283,7 +292,13 @@ function App() {
         // Opening 詳細 for it is a convenience only.
       }
     }
-    setPage(id);
+    if (modePages.includes(id)) {
+      setTypingMode(id);
+      setPage("typing");
+    } else {
+      if (targetMode && modePages.includes(targetMode)) setTypingMode(targetMode);
+      setPage(id);
+    }
     setVisit((n) => n + 1);
     setFocusRow(rowId || null);
     if (!rowId) document.querySelector(".content")?.scrollTo(0, 0);
@@ -313,6 +328,25 @@ function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const copyJapaneseToMix = () => {
+    const c = t.mixed.copyFromJapanese;
+    setConfirm({
+      title: c.title,
+      message: c.message,
+      confirmLabel: c.button,
+      action: async () => {
+        for (const suffix of sharedJapaneseMixSuffixes) {
+          const fromKey = `japanese${suffix}`;
+          const toKey = `mix${suffix}`;
+          if (fromKey in settings && toKey in settings && settings[fromKey] !== settings[toKey]) {
+            await setSetting(toKey, settings[fromKey]);
+          }
+        }
+        showNotice(c.done);
+      },
+    });
+  };
+
   const japaneseKeyboard = Boolean(runtime.japaneseKeyboard);
   const ctx = {
     t, settings, setSetting, runAction, setConfirm, showKeys: setKeys, open, on, japaneseInstalled,
@@ -320,7 +354,7 @@ function App() {
     japaneseKeyboard, aiModels, postalCodes, openRomaji: () => open("romaji"), openKeymap: () => open("keymap"),
     japaneseInstalling: Boolean(runtime.japaneseInstalling), japaneseDataBytes: runtime.japaneseDataBytes || 0,
     japaneseAddable: runtime.japaneseAddable !== false, japaneseDataError: runtime.japaneseDataError || "",
-    encryption, lookPresets, applyLookPreset,
+    encryption, lookPresets, applyLookPreset, copyJapaneseToMix,
     settingsCodeRow: () => (
       <SettingsCodeRow settings={settings} defaults={defaults} setSetting={setSetting} setConfirm={setConfirm} showNotice={showNotice} />
     ),
@@ -340,7 +374,7 @@ function App() {
             </button>
           </NavDrawerHeader>
           <NavDrawerBody>
-            {navPages.filter((id) => !modePages.includes(id) || on[id]).map((id) => <PageItem key={id} id={id} rail={!listOpen} />)}
+            {navPages.map((id) => <PageItem key={id} id={id} rail={!listOpen} />)}
           </NavDrawerBody>
           <NavDrawerFooter>
             {footPages.map((id) => <PageItem key={id} id={id} rail={!listOpen} />)}
@@ -359,7 +393,8 @@ function App() {
               </Card>
             ) : (
               <>
-                {current === "home" && <HomePage ctx={ctx} />}
+                {current === "home" && <HomePage ctx={ctx} defaults={defaults} currentMode={mode} />}
+                {current === "typing" && <TypingPage ctx={ctx} activeMode={activeTypingMode} setActiveMode={setTypingMode} />}
                 {pageGroups[current] && <CatalogPage page={current} ctx={ctx} />}
                 {current === "all" && <AllSettingsPage ctx={ctx} defaults={defaults} />}
                 {current === "dictionary" && <DictionaryPage {...pageProps} japanese={japaneseInstalled} learning={learning} encryption={encryption}

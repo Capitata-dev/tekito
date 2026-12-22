@@ -26,6 +26,8 @@ struct KeyPress {
     // 1-9 for those digit keys (the top row or the number pad), else 0:
     // with the candidate list open they choose from it.
     int digit{0};
+    // Key auto-repeat from holding a key down (WM_KEYDOWN lParam bit 30).
+    bool repeat{false};
 
     [[nodiscard]] bool Shift() const noexcept { return chord.Has(keys::kShift); }
 

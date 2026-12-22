@@ -498,7 +498,6 @@ void JapaneseComposer::NextCandidate() {
     if (!phrase.form) phrase.selected = (phrase.selected + 1) % phrase.candidates.size();
     phrase.form.reset();
     listOpen_ = true;
-    TakeLongerWord();
 }
 
 void JapaneseComposer::PreviousCandidate() {
@@ -518,7 +517,6 @@ void JapaneseComposer::PreviousCandidate() {
     if (!phrase.form) phrase.selected = (phrase.selected + count - 1) % count;
     phrase.form.reset();
     listOpen_ = true;
-    TakeLongerWord();
 }
 
 void JapaneseComposer::SelectCandidate(std::size_t index) {
@@ -533,6 +531,7 @@ void JapaneseComposer::SelectCandidate(std::size_t index) {
 
 void JapaneseComposer::MoveFocus(int delta) {
     if (!IsConverted()) return;
+    if (!preview_) TakeLongerWord();
     listOpen_ = false;
     // From the live conversion the caret is after the last phrase (picking
     // may change the phrases: the pending keys become kana first).
@@ -581,6 +580,7 @@ void JapaneseComposer::CycleKana() {
         ResetLive();
     }
     if (!IsConverted()) BuildPhrases(false);
+    else if (!preview_) TakeLongerWord();
     auto& phrase = phrases_[focus_];
     if (!phrase.form || IsAlphanumeric(*phrase.form)) {
         // First press: the other kana than the one being typed.
@@ -603,6 +603,7 @@ void JapaneseComposer::Transliterate(KanaForm form) {
         ResetLive();
     }
     if (!IsConverted()) BuildPhrases(false);
+    else if (!preview_) TakeLongerWord();
     auto& phrase = phrases_[focus_];
     phrase.letterCase = IsAlphanumeric(form) && phrase.form == form ? (phrase.letterCase + 1) % 4 : 0;
     phrase.form = form;

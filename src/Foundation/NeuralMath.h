@@ -22,6 +22,32 @@ enum class Simd { None, Ssse3, Avx2 };
 void DotRows(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vector,
              std::int32_t* out) noexcept;
 
+// Same as DotRows across `batch` input vectors (`vectors[b * n ..]`), writing
+// `out[b * rows + r]`. Shares weight loads across vectors in AVX2.
+void DotRowsBatch(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vectors,
+                  std::size_t batch, std::int32_t* out) noexcept;
+
+// Each of `rows` rows of `matrix` (n floats each, n a multiple of 8) dotted
+// with `vector` plus `bias[r]` (when non-null), into `out`.
+void DotRowsFloat(const float* matrix, std::size_t rows, std::size_t n, const float* vector, const float* bias,
+                  float* out) noexcept;
+
+// out[i] = scales[i] * scale * dots[i], returning max(out).
+[[nodiscard]] float ScaleAndMax(const std::int32_t* dots, const float* scales, float scale, std::size_t n,
+                                float* out) noexcept;
+
+// Float dot product a . b (n floats).
+[[nodiscard]] float DotFloat(const float* a, const float* b, std::size_t n) noexcept;
+
+// out[i] += scale * src[i] (n floats).
+void AddScaledFloat(float* out, const float* src, float scale, std::size_t n) noexcept;
+
+// out[i] = x[i] / sqrt(mean(x^2) + eps) * weight[i] (n floats).
+void RmsNorm(const float* x, const float* weight, std::size_t n, float eps, float* out) noexcept;
+
+// Dot product of float vector a with int8 vector b (n elements).
+[[nodiscard]] float DotFloatInt8(const float* a, const std::int8_t* b, std::size_t n) noexcept;
+
 // `values` as int8 and the scale that gives them back.
 float Quantize(const std::vector<float>& values, std::vector<std::int8_t>& out);
 

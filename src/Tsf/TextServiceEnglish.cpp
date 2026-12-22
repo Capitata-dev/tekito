@@ -195,6 +195,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
     const bool secret = runtimeMode_ && runtimeMode_->Secret();
     const bool privateWindow = ContextIsPrivate(context, editCookie);
     privateField_ = privateWindow || secret;
+    if (privateField_) typedTail_.clear();
     // The mode icon shows a private window where nothing is learned.
     const bool shown = privateWindow && userSettings_.noLearningInPrivate && userSettings_.learningEnabled;
     if (shown != privateWindowShown_) {

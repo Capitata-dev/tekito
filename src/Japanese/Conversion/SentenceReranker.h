@@ -33,6 +33,8 @@ public:
     // by default): a word typed after it is read with it (経費を + せいさん: 精算).
     void SetRampWithContext(bool on) noexcept { rampWithContext_ = on; }
     [[nodiscard]] bool IsOpen() const noexcept { return vocab_ != 0; }
+    // Pack format version (1 = LSTM, 2 = self-normalized Transformer).
+    [[nodiscard]] std::uint32_t FormatVersion() const noexcept { return version_; }
     // How many of the converter's sentences it chooses among.
     [[nodiscard]] std::size_t Top() const noexcept { return prior_.size(); }
 
@@ -71,22 +73,86 @@ private:
         std::uint32_t id;
         float score;
     };
+    struct PieceHash {
+        using is_transparent = void;
+        std::size_t operator()(std::wstring_view text) const noexcept {
+            return std::hash<std::wstring_view>{}(text);
+        }
+    };
+    struct PieceEqual {
+        using is_transparent = void;
+        bool operator()(std::wstring_view a, std::wstring_view b) const noexcept { return a == b; }
+    };
     struct State {
         std::vector<float> h, c;
+        // Transformer per-node KV cache ([layers * kvDim] each) and token position.
+        std::vector<float> k, v;
+        std::size_t pos{0};
+    };
+    struct Scratch {
+        std::vector<float> x, g, projected, logits;
+        std::vector<std::int8_t> qx, qh, qp;
+        std::vector<std::int32_t> fromInput, fromHidden, dots;
+        // Transformer working buffers.
+        std::vector<float> norm, qkv, attnOut, ffn, scores;
+        std::vector<const float*> histK, histV;
+    };
+    struct TransformerLayer {
+        const float* attnNorm{nullptr};
+        const std::int8_t* wqkv{nullptr};
+        const float* wqkvScale{nullptr};
+        const std::int8_t* wo{nullptr};
+        const float* woScale{nullptr};
+        const float* ffnNorm{nullptr};
+        const std::int8_t* wgu{nullptr};
+        const float* wguScale{nullptr};
+        const std::int8_t* wdown{nullptr};
+        const float* wdownScale{nullptr};
     };
 
-    [[nodiscard]] State Start(std::wstring_view context = {}) const;
-    [[nodiscard]] State Step(const State& state, std::uint32_t piece) const;
+    [[nodiscard]] bool OpenV1(const std::uint8_t* data, std::size_t size, std::size_t at, std::uint32_t& vocabOut,
+                              std::uint32_t& embedOut, std::uint32_t& hiddenOut);
+    [[nodiscard]] bool OpenV2(const std::uint8_t* data, std::size_t size, std::size_t at, std::uint32_t& vocabOut,
+                              std::uint32_t& embedOut);
+    [[nodiscard]] State Start(std::wstring_view context, Scratch& scratch) const;
+    [[nodiscard]] State StartTransformer(std::wstring_view context, std::vector<float>& ctxK, std::vector<float>& ctxV,
+                                         std::size_t& ctxLen, Scratch& scratch) const;
+    [[nodiscard]] State Step(const State& state, std::uint32_t piece, Scratch& scratch) const;
+    [[nodiscard]] State StepTransformer(std::uint32_t piece, std::size_t pos, const float* ctxK, const float* ctxV,
+                                        std::size_t ctxLen, const std::vector<const float*>& histK,
+                                        const std::vector<const float*>& histV, Scratch& scratch) const;
+    // Batched Transformer forward pass sharing weight loads across `pieces.size()`
+    // tokens. When `causalChain` is true, item b attends over ctx + histK[0] +
+    // items 0..b (for context prefill or unbranched prefix chains); otherwise
+    // item b attends over ctx + histK[b] + item b (for independent trie siblings).
+    [[nodiscard]] std::vector<State> StepTransformerBatch(std::span<const std::uint32_t> pieces,
+                                                          std::span<const std::size_t> positions, const float* ctxK,
+                                                          const float* ctxV, std::size_t ctxLen,
+                                                          const std::vector<std::vector<const float*>>& histK,
+                                                          const std::vector<std::vector<const float*>>& histV,
+                                                          bool causalChain, Scratch& scratch) const;
+    [[nodiscard]] double ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept;
     // ln p of every piece after `state`'s, as logits less their log-sum.
-    void NextLogits(const State& state, std::vector<float>& logits, float& logSum) const;
+    void NextLogits(const State& state, Scratch& scratch, std::vector<float>& logits, float& logSum) const;
+    // Log probabilities of `sentences` after `context`; when `relative` is
+    // true, skips scoring the common prefix shared by all sentences (all
+    // returned scores shift by the same constant, so differences are exact).
+    [[nodiscard]] std::vector<double> Evaluate(std::span<const std::wstring> sentences, std::wstring_view context,
+                                               Memory* memory, bool relative) const;
 
     MappedFile file_;
+    std::uint32_t version_{1}, arch_{0};
+    bool selfNormalized_{false};
     std::uint32_t vocab_{0}, embed_{0}, hidden_{0};
+    std::uint32_t layers_{0}, heads_{0}, kvHeads_{0}, headDim_{0}, kvDim_{0}, ffnDim_{0};
+    std::uint32_t contextPieces_{24}, maxSeq_{128};
+    float ropeTheta_{10000.0f};
     float scale_{0}, weight_{0}, rampChars_{0}, margin_{0}, unknownScore_{0};
     bool rampWithContext_{true};
     std::vector<float> prior_;
     const std::int8_t* embedding_{nullptr};
     const float* embeddingScale_{nullptr};
+    const float* outBias_{nullptr};
     const std::int8_t* inputWeights_{nullptr};
     const float* inputScale_{nullptr};
     const std::int8_t* hiddenWeights_{nullptr};
@@ -94,8 +160,11 @@ private:
     const float* bias_{nullptr};
     const float* projection_{nullptr};
     const float* projectionBias_{nullptr};
+    std::vector<TransformerLayer> transformerLayers_;
+    const float* finalNorm_{nullptr};
+    std::vector<float> ropeCos_, ropeSin_;
 
-    std::unordered_map<std::wstring, Piece> pieces_;
+    std::unordered_map<std::wstring, Piece, PieceHash, PieceEqual> pieces_;
     std::size_t longestPiece_{0};
     std::uint32_t bytePiece_[256]{};
     std::uint32_t separator_{3}, end_{2};
@@ -106,6 +175,9 @@ public:
     void Clear() noexcept {
         context_.clear();
         nodes_.clear();
+        ctxK_.clear();
+        ctxV_.clear();
+        ctxLen_ = 0;
     }
 
 private:
@@ -114,13 +186,16 @@ private:
         std::uint32_t piece{0};
         std::size_t parent{0};
         std::vector<std::size_t> children;
-        double logProbability{0};
-        // Not read yet: its log probability is to be worked out.
-        bool fresh{true};
+        double edgeLogProb{0};
+        // False until edgeLogProb has been computed from parent's state.
+        bool scored{false};
         std::optional<State> state;
     };
     std::wstring context_;
     std::vector<Node> nodes_;
+    // Cached context KV prefix for TKRR v2 ([ctxLen_ * layers_ * kvDim_]).
+    std::vector<float> ctxK_, ctxV_;
+    std::size_t ctxLen_{0};
 };
 
 class SentenceReranker::Reader final {
@@ -147,6 +222,8 @@ private:
 
     const SentenceReranker& model_;
     std::vector<Node> nodes_;
+    std::vector<float> ctxK_, ctxV_;
+    std::size_t ctxLen_{0};
 };
 
 }  // namespace tekito::japanese

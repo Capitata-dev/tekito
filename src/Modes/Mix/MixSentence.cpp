@@ -348,7 +348,7 @@ void MixComposer::CheckMixedSentence() {
         std::vector<std::wstring> english(parts.size());
         for (std::size_t k = 0; k < parts.size(); ++k) english[k] = withWord[k][again[k]];
         const std::wstring both[] = {join(read), join(english)};
-        const auto scores = reranker_->LogProbabilities(both, precedingText_, &rerankerMemory_);
+        const auto scores = reranker_->LogProbabilities(both, RerankerContext(), &rerankerMemory_);
         // The model reads katakana easily (果てに vs ヘイトに, 当て vs
         // アーテー), so a loanword less well known than a common one
         // (score 6: データ, ゲーム) takes more: ヘイト at 3 needs 29.
@@ -391,7 +391,7 @@ void MixComposer::CheckMixedSentence() {
         auto asEnglish = read;
         asEnglish[i] = katakana.front().katakana;
         const std::wstring both[] = {join(asEnglish), join(asJapanese)};
-        const auto scores = reranker_->LogProbabilities(both, precedingText_, &rerankerMemory_);
+        const auto scores = reranker_->LogProbabilities(both, RerankerContext(), &rerankerMemory_);
         // The model reads a loanword less known than a common one worse,
         // so the Japanese takes more over it (as above).
         const double margin = kLanguageMargin + kPerKnown * std::max(0.0, kCommonLoanword - katakana.front().score);
@@ -733,7 +733,7 @@ void MixComposer::RereadWithSlip(std::size_t index) {
     std::swap(phrases_, phrases);
     if (slips_ && table_) {
         const std::wstring preceding =
-            precedingText_ + JoinChunks({settled_.begin(), settled_.begin() + static_cast<std::ptrdiff_t>(index)});
+            RerankerContext() + JoinChunks({settled_.begin(), settled_.begin() + static_cast<std::ptrdiff_t>(index)});
         if (auto fix = BestSlipFix(keys, phrases, chunk.context, words, preceding, nullptr)) {
             phrases = std::move(fix->phrases);
             reading = std::move(fix->reading);

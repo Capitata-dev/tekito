@@ -383,24 +383,15 @@ void JapaneseComposer::AddTypedForms() {
                 return converter_ && converter_->WordCount(c.text).value_or(0.0) >= kWrittenCount;
             });
         }
-        // The forms end the list, the first one last, all but the first
-        // candidate moved there.
+        // Keep natural hiragana/katakana in the upper candidate list and always
+        // append a complete "other forms" (Group::Typed) section at the end so
+        // Up from #1 reliably reaches hiragana -> katakana -> half-width -> keys.
         const std::int64_t cost = candidates.back().cost;
         std::vector<PhraseCandidate> tail;
         for (auto& [text, kind] : forms) {
             if (text.empty()) continue;
             if (std::any_of(tail.begin(), tail.end(), [&](const PhraseCandidate& c) { return c.text == text; })) continue;
-            const auto seen = std::find_if(candidates.begin(), candidates.end(),
-                                           [&](const PhraseCandidate& c) { return c.text == text; });
-            // The first stays, and so does the keys as typed after a slip
-            // undone (its second place).
-            if (seen == candidates.begin() || (seen != candidates.end() && !seen->reading.empty())) continue;
-            if (seen != candidates.end()) {
-                tail.push_back(std::move(*seen));
-                candidates.erase(seen);
-            } else {
-                tail.push_back({std::move(text), cost, kind, false});
-            }
+            tail.push_back({std::move(text), cost, kind, false});
         }
         if (tail.empty()) {
             const auto kept = std::find_if(candidates.begin(), candidates.end(),
@@ -451,6 +442,65 @@ void JapaneseComposer::PutShownFirst() {
         phrase.selected = 0;
         phrase.chosenByCheck = true;
     }
+    // Promote contextually strong alternative candidates (2nd, 3rd, ...) from
+    // the sentence check's scores right below #1, so opening the candidate list
+    // surfaces context-appropriate homophones instead of context-blind order.
+    const auto& checked = lastCheckedSentences_;
+    if (checked.reading != conversionReading_ || checked.scores.size() != checked.shown.size() ||
+        checked.shown.empty()) {
+        return;
+    }
+    std::wstring chosenSentence;
+    for (const auto& phrase : phrases_) chosenSentence += PhraseText(phrase);
+    const auto baseIt = std::find(checked.shown.begin(), checked.shown.end(), chosenSentence);
+    const std::size_t baseIdx = baseIt != checked.shown.end()
+                                    ? static_cast<std::size_t>(baseIt - checked.shown.begin())
+                                    : checked.chosen;
+    if (baseIdx >= checked.scores.size()) return;
+    const float baseScore = checked.scores[baseIdx];
+    constexpr float kMaxDrop = 4.0f;
+    constexpr std::size_t kPromoted = 4;
+
+    std::wstring before;
+    for (std::size_t i = 0; i < phrases_.size(); ++i) {
+        auto& phrase = phrases_[i];
+        const std::wstring own = PhraseText(phrase);
+        std::wstring after;
+        for (std::size_t j = i + 1; j < phrases_.size(); ++j) after += PhraseText(phrases_[j]);
+        if (!phrase.learned && !phrase.form && phrase.selected == 0 && phrase.candidates.size() > 2 &&
+            phrase.candidates.front().reading.empty()) {
+            std::vector<std::pair<std::wstring, float>> alts;
+            for (std::size_t k = 0; k < checked.shown.size(); ++k) {
+                if (checked.scores[k] < baseScore - kMaxDrop) continue;
+                const auto& s = checked.shown[k];
+                if (s.size() <= before.size() + after.size() || !s.starts_with(before) || !s.ends_with(after)) continue;
+                std::wstring piece = s.substr(before.size(), s.size() - before.size() - after.size());
+                if (piece.empty() || piece == own) continue;
+                const auto existing = std::find_if(alts.begin(), alts.end(),
+                                                   [&](const auto& p) { return p.first == piece; });
+                if (existing == alts.end()) {
+                    alts.emplace_back(std::move(piece), checked.scores[k]);
+                } else if (checked.scores[k] > existing->second) {
+                    existing->second = checked.scores[k];
+                }
+            }
+            std::stable_sort(alts.begin(), alts.end(),
+                             [](const auto& a, const auto& b) { return a.second > b.second; });
+            std::size_t insertAt = 1;
+            for (const auto& [text, score] : alts) {
+                (void)score;
+                if (insertAt > kPromoted || insertAt >= phrase.candidates.size()) break;
+                const auto found = std::find_if(
+                    phrase.candidates.begin() + static_cast<std::ptrdiff_t>(insertAt), phrase.candidates.end(),
+                    [&](const PhraseCandidate& c) { return c.text == text && c.reading.empty(); });
+                if (found != phrase.candidates.end()) {
+                    std::rotate(phrase.candidates.begin() + static_cast<std::ptrdiff_t>(insertAt), found, found + 1);
+                    ++insertAt;
+                }
+            }
+        }
+        before += own;
+    }
 }
 
 void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
@@ -496,7 +546,7 @@ void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
     constexpr std::size_t kSecondPageSymbols = 3;
     bool date = false;
     std::size_t symbols = 0;
-    std::vector<PhraseCandidate> first{std::move(list[0])}, later, rest, typed;
+    std::vector<PhraseCandidate> first{std::move(list[0])}, laterSymbols, later, rest, typed;
     for (std::size_t i = 1; i < list.size(); ++i) {
         auto& c = list[i];
         if (c.group == PhraseCandidate::Group::Typed) {
@@ -504,30 +554,41 @@ void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
             continue;
         }
         bool down = false;
-        bool rather = false;  // down, but not to the second page's start
+        bool secondPageSymbol = false;
         if (c.group == PhraseCandidate::Group::Date) {
             down = date;
             date = true;
         } else if (symbolic(c)) {
             down = symbols > 0;
-            rather = symbols > kSecondPageSymbols;
+            if (symbols > 0 && symbols <= kSecondPageSymbols &&
+                (first.size() < pageSize_ || (emojiOnFirstPage_ && c.group == PhraseCandidate::Group::Symbol))) {
+                secondPageSymbol = true;
+            }
             ++symbols;
         } else {
             down = pieceOfWords(c);
         }
         if (first.size() < pageSize_ && !down) {
             first.push_back(std::move(c));
-        } else if (first.size() < pageSize_ && !rather) {
+        } else if (secondPageSymbol) {
+            laterSymbols.push_back(std::move(c));
+        } else if (first.size() < pageSize_) {
             later.push_back(std::move(c));
         } else {
             rest.push_back(std::move(c));
         }
     }
-    // Too few words to fill the page: those moved down fill it, in order.
-    std::size_t moved = 0;
-    while (first.size() < pageSize_ && moved < later.size()) first.push_back(std::move(later[moved++]));
+    // Too few words to fill the page: displaced words/dates fill it first,
+    // then symbols, in order.
+    std::size_t movedLater = 0;
+    while (first.size() < pageSize_ && movedLater < later.size()) first.push_back(std::move(later[movedLater++]));
+    std::size_t movedSymbols = 0;
+    while (first.size() < pageSize_ && movedSymbols < laterSymbols.size()) {
+        first.push_back(std::move(laterSymbols[movedSymbols++]));
+    }
     list = std::move(first);
-    for (std::size_t i = moved; i < later.size(); ++i) list.push_back(std::move(later[i]));
+    for (std::size_t i = movedSymbols; i < laterSymbols.size(); ++i) list.push_back(std::move(laterSymbols[i]));
+    for (std::size_t i = movedLater; i < later.size(); ++i) list.push_back(std::move(later[i]));
     for (auto& c : rest) list.push_back(std::move(c));
     for (auto& c : typed) list.push_back(std::move(c));
 }
@@ -761,7 +822,15 @@ void JapaneseComposer::AddChunkCandidates(std::size_t i) {
                     phrase.candidates.begin() + static_cast<std::ptrdiff_t>(phrase.selected) + 1);
         phrase.selected = 0;
     }
-    std::size_t insertAt = std::min<std::size_t>(1, phrase.candidates.size());
+    // Place chunk candidates after the phrase's top single-phrase homophones
+    // (and before the "other forms" tail) so single-word alternatives stay easy to pick.
+    constexpr std::size_t kChunkAfter = 3;
+    std::size_t nonTyped = 0;
+    while (nonTyped < phrase.candidates.size() &&
+           phrase.candidates[nonTyped].group != PhraseCandidate::Group::Typed) {
+        ++nonTyped;
+    }
+    std::size_t insertAt = std::min(kChunkAfter, nonTyped);
     for (const Found* f : picked) {
         PhraseCandidate candidate{f->text, 0, PhraseCandidate::Kind::Dictionary};
         candidate.length = length;
