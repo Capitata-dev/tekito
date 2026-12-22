@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,6 +25,11 @@ namespace tekito::japanese {
 // read in place.
 class SentenceReranker final {
 public:
+    SentenceReranker();
+    ~SentenceReranker();
+    SentenceReranker(const SentenceReranker&) = delete;
+    SentenceReranker& operator=(const SentenceReranker&) = delete;
+
     bool Open(const std::filesystem::path& packDirectory);
     // Up to how many characters the sentence model counts for less, in
     // proportion (the pack's own setting; 0: never less).
@@ -32,6 +38,24 @@ public:
     // Whether the text before (Choose's context) counts toward the ramp (on
     // by default): a word typed after it is read with it (経費を + せいさん: 精算).
     void SetRampWithContext(bool on) noexcept { rampWithContext_ = on; }
+    // Context-Aware Decoding (CAD): when non-empty context is present, adds
+    // `beta * ((logP(S|C) - logP(S0|C)) - (logP(S|empty) - logP(S0|empty)))`
+    // (clamped to [-cap, +cap] when cap > 0) to counter unigram frequency bias
+    // against context-matching homophones. Zero when context is empty.
+    void SetContextContrast(float beta, float cap = 0.0f) noexcept {
+        cadBeta_ = beta;
+        cadCap_ = cap;
+    }
+    [[nodiscard]] float ContextContrast() const noexcept { return cadBeta_; }
+    // Optional reversed twin reranker: scores rev(S) on the top forward
+    // candidates for longer sentences and adds `weight * (bwd[i] - bwd[0])`.
+    void SetBackwardReranker(const SentenceReranker* backward, float weight = 0.18f) noexcept {
+        backward_ = backward;
+        backwardWeight_ = weight;
+    }
+    [[nodiscard]] bool HasBackwardReranker() const noexcept { return backward_ && backward_->IsOpen(); }
+    [[nodiscard]] std::vector<double> EvaluateReversed(std::span<const std::wstring> sentences,
+                                                       std::wstring_view context = {}) const;
     [[nodiscard]] bool IsOpen() const noexcept { return vocab_ != 0; }
     // Pack format version (1 = LSTM, 2 = self-normalized Transformer).
     [[nodiscard]] std::uint32_t FormatVersion() const noexcept { return version_; }
@@ -110,6 +134,7 @@ private:
         const float* wdownScale{nullptr};
     };
 
+    [[nodiscard]] bool OpenFile(const std::filesystem::path& binPath, const std::filesystem::path& piecesPath);
     [[nodiscard]] bool OpenV1(const std::uint8_t* data, std::size_t size, std::size_t at, std::uint32_t& vocabOut,
                               std::uint32_t& embedOut, std::uint32_t& hiddenOut);
     [[nodiscard]] bool OpenV2(const std::uint8_t* data, std::size_t size, std::size_t at, std::uint32_t& vocabOut,
@@ -139,6 +164,9 @@ private:
     // returned scores shift by the same constant, so differences are exact).
     [[nodiscard]] std::vector<double> Evaluate(std::span<const std::wstring> sentences, std::wstring_view context,
                                                Memory* memory, bool relative) const;
+    [[nodiscard]] std::vector<double> EvaluatePieceLists(std::span<const std::vector<std::uint32_t>> pieceLists,
+                                                         std::wstring_view context, Memory* memory,
+                                                         bool relative) const;
 
     MappedFile file_;
     std::uint32_t version_{1}, arch_{0};
@@ -148,6 +176,10 @@ private:
     std::uint32_t contextPieces_{24}, maxSeq_{128};
     float ropeTheta_{10000.0f};
     float scale_{0}, weight_{0}, rampChars_{0}, margin_{0}, unknownScore_{0};
+    float cadBeta_{0.0f}, cadCap_{0.0f};
+    std::unique_ptr<SentenceReranker> ownedBackward_;
+    const SentenceReranker* backward_{nullptr};
+    float backwardWeight_{0.0f};
     bool rampWithContext_{true};
     std::vector<float> prior_;
     const std::int8_t* embedding_{nullptr};

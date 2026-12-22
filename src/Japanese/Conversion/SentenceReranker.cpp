@@ -266,9 +266,12 @@ bool SentenceReranker::OpenV2(const std::uint8_t* data, std::size_t size, std::s
     return true;
 }
 
-bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
+SentenceReranker::SentenceReranker() = default;
+SentenceReranker::~SentenceReranker() = default;
+
+bool SentenceReranker::OpenFile(const std::filesystem::path& binPath, const std::filesystem::path& piecesPath) {
     vocab_ = 0;
-    if (!file_.Open(packDirectory / L"reranker.bin")) return false;
+    if (!file_.Open(binPath)) return false;
     const std::uint8_t* data = file_.Data();
     const std::size_t size = file_.Size();
     std::size_t at = 0;
@@ -291,7 +294,7 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     }
 
     // pieces.tsv: id, type, score, piece.
-    std::ifstream pieces(packDirectory / L"pieces.tsv", std::ios::binary);
+    std::ifstream pieces(piecesPath, std::ios::binary);
     if (!pieces) return false;
     pieces_.clear();
     longestPiece_ = 0;
@@ -330,6 +333,30 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     vocab_ = vocab;
     embed_ = embed;
     hidden_ = hidden;
+    return true;
+}
+
+bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
+    ownedBackward_.reset();
+    backward_ = nullptr;
+    backwardWeight_ = 0.0f;
+    cadBeta_ = 0.0f;
+    cadCap_ = 0.0f;
+    if (!OpenFile(packDirectory / L"reranker.bin", packDirectory / L"pieces.tsv")) return false;
+    if (version_ >= kVersion2) {
+        // Default Context-Aware Decoding contrast for TKRR v2 packs.
+        cadBeta_ = 1.8f;
+        const auto backwardPath = packDirectory / L"backward.bin";
+        std::error_code ec;
+        if (std::filesystem::exists(backwardPath, ec)) {
+            auto bwd = std::make_unique<SentenceReranker>();
+            if (bwd->OpenFile(backwardPath, packDirectory / L"pieces.tsv")) {
+                ownedBackward_ = std::move(bwd);
+                backward_ = ownedBackward_.get();
+                backwardWeight_ = 0.18f;
+            }
+        }
+    }
     return true;
 }
 
@@ -811,8 +838,49 @@ void SentenceReranker::NextLogits(const State& state, Scratch& scratch, std::vec
 
 std::vector<double> SentenceReranker::Evaluate(std::span<const std::wstring> sentences, std::wstring_view context,
                                                Memory* memory, bool relative) const {
-    std::vector<double> result(sentences.size(), 0.0);
-    if (!IsOpen() || sentences.empty()) return result;
+    if (!IsOpen() || sentences.empty()) return std::vector<double>(sentences.size(), 0.0);
+    std::vector<std::vector<std::uint32_t>> pieceLists;
+    pieceLists.reserve(sentences.size());
+    for (const auto& sentence : sentences) {
+        auto pieces = Pieces(sentence);
+        pieces.push_back(end_);
+        pieceLists.push_back(std::move(pieces));
+    }
+    return EvaluatePieceLists(pieceLists, context, memory, relative);
+}
+
+std::vector<double> SentenceReranker::EvaluateReversed(std::span<const std::wstring> sentences,
+                                                       std::wstring_view context) const {
+    if (!IsOpen() || sentences.empty()) return std::vector<double>(sentences.size(), 0.0);
+    std::vector<std::uint32_t> revContext;
+    if (!context.empty() && contextPieces_ > 0) {
+        auto ctx = Pieces(context);
+        if (ctx.size() > contextPieces_) ctx.erase(ctx.begin(), ctx.end() - static_cast<std::ptrdiff_t>(contextPieces_));
+        std::reverse(ctx.begin(), ctx.end());
+        revContext = std::move(ctx);
+    }
+    std::vector<std::vector<std::uint32_t>> pieceLists;
+    pieceLists.reserve(sentences.size());
+    const std::size_t maxLen = maxSeq_ > 2 ? maxSeq_ - 2 : 1;
+    for (const auto& sentence : sentences) {
+        auto pieces = Pieces(sentence);
+        std::reverse(pieces.begin(), pieces.end());
+        if (!revContext.empty()) {
+            pieces.push_back(separator_);
+            pieces.insert(pieces.end(), revContext.begin(), revContext.end());
+        }
+        if (pieces.size() > maxLen) pieces.resize(maxLen);
+        pieces.push_back(end_);
+        pieceLists.push_back(std::move(pieces));
+    }
+    return EvaluatePieceLists(pieceLists, {}, nullptr, true);
+}
+
+std::vector<double> SentenceReranker::EvaluatePieceLists(std::span<const std::vector<std::uint32_t>> pieceLists,
+                                                         std::wstring_view context, Memory* memory,
+                                                         bool relative) const {
+    std::vector<double> result(pieceLists.size(), 0.0);
+    if (!IsOpen() || pieceLists.empty()) return result;
     Scratch scratch;
     Memory local;
     Memory& store = memory ? *memory : local;
@@ -829,10 +897,9 @@ std::vector<double> SentenceReranker::Evaluate(std::span<const std::wstring> sen
             root.state = Start(context, scratch);
         }
     }
-    std::vector<std::size_t> ends(sentences.size());
-    for (std::size_t s = 0; s < sentences.size(); ++s) {
-        auto pieces = Pieces(sentences[s]);
-        pieces.push_back(end_);
+    std::vector<std::size_t> ends(pieceLists.size());
+    for (std::size_t s = 0; s < pieceLists.size(); ++s) {
+        const auto& pieces = pieceLists[s];
         std::size_t at = 0;
         for (const std::uint32_t piece : pieces) {
             std::size_t next = 0;
@@ -988,7 +1055,7 @@ std::vector<double> SentenceReranker::Evaluate(std::span<const std::wstring> sen
             }
         }
     }
-    for (std::size_t s = 0; s < sentences.size(); ++s) {
+    for (std::size_t s = 0; s < pieceLists.size(); ++s) {
         double sum = 0.0;
         for (std::size_t u = ends[s]; u != lca; u = nodes[u].parent) {
             sum += nodes[u].edgeLogProb;
@@ -1012,8 +1079,57 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
     if (!IsOpen() || count + (sentences.size() - ranked) < 2 || count == 0) return 0;
     std::vector<std::wstring> read(sentences.begin(), sentences.begin() + static_cast<std::ptrdiff_t>(count));
     read.insert(read.end(), sentences.begin() + static_cast<std::ptrdiff_t>(ranked), sentences.end());
-    const auto logProbabilities = Evaluate(read, context, memory, true);
-    const double readChars = static_cast<double>(CodePoints(sentences[0]) + (rampWithContext_ ? CodePoints(context) : 0));
+    auto logProbabilities = Evaluate(read, context, memory, true);
+    const std::size_t sentChars = CodePoints(sentences[0]);
+    const std::size_t ctxChars = CodePoints(context);
+    const bool useCad = cadBeta_ > 0.0f && ctxChars >= 4 && version_ >= kVersion2 && read.size() >= 2;
+    const bool useBwd = backward_ && backward_->IsOpen() && backwardWeight_ > 0.0f && sentChars >= 9 && read.size() >= 2;
+    if (useCad || useBwd) {
+        // Only run the secondary passes (CAD context-free and/or Backward
+        // Noisy-Channel twin) on candidate 0 plus the top forward candidates.
+        constexpr std::size_t kSecondaryTop = 8;
+        std::vector<std::size_t> active;
+        active.reserve(std::min(read.size(), kSecondaryTop));
+        active.push_back(0);
+        std::vector<std::size_t> rest;
+        rest.reserve(read.size() - 1);
+        for (std::size_t i = 1; i < read.size(); ++i) rest.push_back(i);
+        if (rest.size() > kSecondaryTop - 1) {
+            std::partial_sort(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(kSecondaryTop - 1), rest.end(),
+                              [&](std::size_t a, std::size_t b) { return logProbabilities[a] > logProbabilities[b]; });
+            rest.resize(kSecondaryTop - 1);
+        }
+        for (const std::size_t idx : rest) active.push_back(idx);
+        std::vector<std::wstring> subset;
+        subset.reserve(active.size());
+        for (const std::size_t idx : active) subset.push_back(read[idx]);
+        const double ctx0 = logProbabilities[0];
+        if (useCad) {
+            const double ctxRamp = std::min(1.0, static_cast<double>(ctxChars) / 12.0);
+            const auto noContext = Evaluate(subset, {}, nullptr, true);
+            if (noContext.size() == active.size()) {
+                const double noCtx0 = noContext[0];
+                for (std::size_t j = 1; j < active.size(); ++j) {
+                    const std::size_t idx = active[j];
+                    double pmi = (logProbabilities[idx] - ctx0) - (noContext[j] - noCtx0);
+                    if (cadCap_ > 0.0f) pmi = std::clamp(pmi, -static_cast<double>(cadCap_), static_cast<double>(cadCap_));
+                    logProbabilities[idx] += static_cast<double>(cadBeta_) * ctxRamp * pmi;
+                }
+            }
+        }
+        if (useBwd) {
+            // Backward twin specializes in right-to-left within-sentence structure
+            // (rev(S)), keeping cost to ~2ms while Forward + CAD handles context.
+            const auto bwd = backward_->EvaluateReversed(subset, {});
+            if (bwd.size() == active.size()) {
+                const double bwd0 = bwd[0];
+                for (std::size_t j = 1; j < active.size(); ++j) {
+                    logProbabilities[active[j]] += static_cast<double>(backwardWeight_) * (bwd[j] - bwd0);
+                }
+            }
+        }
+    }
+    const double readChars = static_cast<double>(CodePoints(sentences[0]) + (rampWithContext_ ? ctxChars : 0));
     const double ramp = rampChars_ > 0 ? std::min(1.0, readChars / static_cast<double>(rampChars_)) : 1.0;
     std::size_t best = 0;
     std::vector<double> scores(read.size());

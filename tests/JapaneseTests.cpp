@@ -3248,6 +3248,9 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         }
         Require(v2Rows == 5, "every v2 expected row is read");
 
+        Require(v2.ContextContrast() > 0.0f && reranker.ContextContrast() == 0.0f,
+                "v2 enables Context-Aware Decoding by default while v1 keeps it off");
+        v2.SetContextContrast(0.0f);
         tekito::japanese::SentenceReranker::Memory v2Mem;
         const std::wstring batch1[] = {L"今日は晴れです。", L"今日は雨です。"};
         const std::wstring batch2[] = {L"今日は晴れです。", L"abc 12"};
@@ -3258,6 +3261,50 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
                 "v2 Choice with memory matches stateless Choice");
         Require(std::abs((rel1[1].first - rel1[0].first) - (full1[1] - full1[0])) < 1e-5,
                 "v2 relative delta matches full scores");
+
+        // Context-Aware Decoding (CAD): adds beta * ctxRamp * relative PMI when
+        // context has >= 4 code points, and leaves empty-context scores untouched.
+        {
+            const std::wstring longCtx = L"明日の天気予報を確認している。";
+            const auto ctxFull = v2.LogProbabilities(batch1, longCtx, nullptr);
+            const auto noCtxFull = v2.LogProbabilities(batch1, L"", nullptr);
+            v2.SetContextContrast(1.5f);
+            std::vector<std::pair<double, double>> cadScored;
+            (void)v2.Choose(batch1, 2, 0.0, longCtx, &cadScored, nullptr);
+            const double expectedPmi = (ctxFull[1] - ctxFull[0]) - (noCtxFull[1] - noCtxFull[0]);
+            const double expectedDelta = (ctxFull[1] - ctxFull[0]) + 1.5 * expectedPmi;
+            Require(std::abs((cadScored[1].first - cadScored[0].first) - expectedDelta) < 1e-4,
+                    "CAD adjusts relative score by beta * relative context PMI");
+            std::vector<std::pair<double, double>> noCtxCad;
+            (void)v2.Choose(batch1, 2, 0.0, L"", &noCtxCad, nullptr);
+            Require(std::abs((noCtxCad[1].first - noCtxCad[0].first) - (noCtxFull[1] - noCtxFull[0])) < 1e-4,
+                    "CAD leaves empty-context scoring unchanged");
+            v2.SetContextContrast(0.0f);
+        }
+
+        // Backward twin reranker: EvaluateReversed scores reversed pieces and
+        // length-gated blending applies only to sentences with >= 9 code points.
+        {
+            const std::wstring shortPair[] = {L"今日は晴れ。", L"今日は雨。"};
+            const std::wstring longPair[] = {L"今日はとても良い晴れです。", L"今日はとても強い雨です。"};
+            const auto bwdLong = v2.EvaluateReversed(longPair, L"");
+            Require(bwdLong.size() == 2 && std::isfinite(bwdLong[0]) && std::isfinite(bwdLong[1]),
+                    "EvaluateReversed returns finite scores");
+            std::vector<std::pair<double, double>> baseShort, withBwdShort, baseLong, withBwdLong;
+            (void)v2.Choose(shortPair, 2, 0.0, L"", &baseShort, nullptr);
+            (void)v2.Choose(longPair, 2, 0.0, L"", &baseLong, nullptr);
+            v2.SetBackwardReranker(&v2, 0.25f);
+            (void)v2.Choose(shortPair, 2, 0.0, L"", &withBwdShort, nullptr);
+            (void)v2.Choose(longPair, 2, 0.0, L"", &withBwdLong, nullptr);
+            v2.SetBackwardReranker(nullptr, 0.0f);
+            Require(std::abs((withBwdShort[1].first - withBwdShort[0].first) -
+                             (baseShort[1].first - baseShort[0].first)) < 1e-5,
+                    "backward twin skips short sentences (< 9 chars)");
+            const double expectedLongDelta =
+                (baseLong[1].first - baseLong[0].first) + 0.25 * (bwdLong[1] - bwdLong[0]);
+            Require(std::abs((withBwdLong[1].first - withBwdLong[0].first) - expectedLongDelta) < 1e-4,
+                    "backward twin blends reversed score delta for longer sentences");
+        }
         const auto full2Mem = v2.LogProbabilities(batch2, L"今日は天気です。", &v2Mem);
         const auto full2Fresh = v2.LogProbabilities(batch2, L"今日は天気です。", nullptr);
         Require(std::abs(full2Mem[0] - full2Fresh[0]) < 1e-5 && std::abs(full2Mem[1] - full2Fresh[1]) < 1e-5,
