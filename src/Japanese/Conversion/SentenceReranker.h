@@ -159,6 +159,9 @@ private:
                                                           const std::vector<std::vector<const float*>>& histV,
                                                           bool causalChain, Scratch& scratch) const;
     [[nodiscard]] double ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept;
+    [[nodiscard]] bool IsBytePiece(std::uint32_t piece) const noexcept {
+        return piece < isBytePiece_.size() && isBytePiece_[piece] != 0;
+    }
     // ln p of every piece after `state`'s, as logits less their log-sum.
     void NextLogits(const State& state, Scratch& scratch, std::vector<float>& logits, float& logSum) const;
     // Log probabilities of `sentences` after `context`; when `relative` is
@@ -201,6 +204,7 @@ private:
     std::unordered_map<std::wstring, Piece, PieceHash, PieceEqual> pieces_;
     std::size_t longestPiece_{0};
     std::uint32_t bytePiece_[256]{};
+    std::vector<std::uint8_t> isBytePiece_;
     std::uint32_t separator_{3}, end_{2};
 };
 

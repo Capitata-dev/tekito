@@ -3314,6 +3314,17 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         const auto full2Fresh = v2.LogProbabilities(batch2, L"今日は天気です。", nullptr);
         Require(std::abs(full2Mem[0] - full2Fresh[0]) < 1e-5 && std::abs(full2Mem[1] - full2Fresh[1]) < 1e-5,
                 "v2 Memory reuse matches stateless LogProbabilities");
+        {
+            const std::wstring oovBatch[] = {L"今日は糎", L"今日は粍"};
+            const auto oovScores = v2.LogProbabilities(oovBatch, L"", nullptr);
+            for (std::size_t i = 0; i < 2; ++i) {
+                Require(std::isfinite(oovScores[i]) && oovScores[i] <= 0.0,
+                        "v2 OOV byte-fallback log-probability is finite and non-positive");
+                tekito::japanese::SentenceReranker::Reader oovReader(v2, L"");
+                Require(std::abs(oovReader.LogProbability(oovBatch[i], true) - oovScores[i]) < 1e-5,
+                        "v2 Reader matches LogProbabilities on OOV byte-fallback characters");
+            }
+        }
 
         // Verify batched int8 GEMM matches single-vector DotRows bit-for-bit
         // across all tail paths (4, 2, 1 vectors and odd row counts).

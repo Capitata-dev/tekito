@@ -540,6 +540,9 @@ std::optional<tekito::japanese::ReadingAlternationCosts> gAlternations{tekito::j
 const tekito::japanese::UnusualReadings* InstalledUnusualReadings() {
     static const auto readings = [] {
         auto loaded = std::make_unique<tekito::japanese::UnusualReadings>();
+        for (const auto& pack : gAddedPacks) {
+            if (loaded->Open(pack / L"unusual-readings.tsv")) return loaded;
+        }
         if (!loaded->Open(tekito::PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
             loaded.reset();
         }

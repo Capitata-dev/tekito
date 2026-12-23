@@ -299,6 +299,7 @@ bool SentenceReranker::OpenFile(const std::filesystem::path& binPath, const std:
     pieces_.clear();
     longestPiece_ = 0;
     std::fill(std::begin(bytePiece_), std::end(bytePiece_), 0u);
+    isBytePiece_.assign(vocab, 0);
     std::size_t count = 0, bytes = 0;
     for (std::string line; std::getline(pieces, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -319,6 +320,7 @@ bool SentenceReranker::OpenFile(const std::filesystem::path& binPath, const std:
             // <0xHH>
             if (rest.size() != 6) return false;
             bytePiece_[std::strtoul(std::string(rest.substr(3, 2)).c_str(), nullptr, 16) & 0xFF] = id;
+            isBytePiece_[id] = 1;
             ++bytes;
         } else if (type == kNormal || type == kUserDefined) {
             auto piece = FromUtf8(rest);
@@ -1040,19 +1042,36 @@ std::vector<double> SentenceReranker::EvaluatePieceLists(std::span<const std::ve
                 nodes[*it].state = Step(*nodes[nodes[*it].parent].state, nodes[*it].piece, scratch);
             }
         }
-        if (selfNormalized_) {
+        // Self-normalization (log Z ~= 0) can lose calibration on UTF-8
+        // byte-fallback continuations (out-of-vocabulary characters) where
+        // unnormalized logits exceed 0 (>100% probability). Fall back to exact
+        // log-softmax when a byte-fallback transition produces a positive logit,
+        // keeping normal vocabulary tokens on the fast self-normalized path so
+        // CAD context/no-context differences stay symmetric.
+        bool exactSoftmax = !selfNormalized_;
+        if (!exactSoftmax) {
+            const bool parentIsByte = at > 0 && IsBytePiece(nodes[at].piece);
             for (const std::size_t child : nodes[at].children) {
                 if (nodes[child].scored) continue;
-                nodes[child].edgeLogProb = ScoreSelfNormalized(*nodes[at].state, nodes[child].piece);
-                nodes[child].scored = true;
+                const double lp = ScoreSelfNormalized(*nodes[at].state, nodes[child].piece);
+                if (lp > 0.0 && (parentIsByte || IsBytePiece(nodes[child].piece))) {
+                    exactSoftmax = true;
+                    break;
+                }
+                nodes[child].edgeLogProb = lp;
             }
-        } else {
+        }
+        if (exactSoftmax) {
             float logSum = 0;
             NextLogits(*nodes[at].state, scratch, scratch.logits, logSum);
             for (const std::size_t child : nodes[at].children) {
                 if (nodes[child].scored) continue;
                 nodes[child].edgeLogProb = static_cast<double>(scratch.logits[nodes[child].piece] - logSum);
                 nodes[child].scored = true;
+            }
+        } else {
+            for (const std::size_t child : nodes[at].children) {
+                if (!nodes[child].scored) nodes[child].scored = true;
             }
         }
     }
@@ -1209,9 +1228,14 @@ double SentenceReranker::Reader::LogProbability(std::wstring_view text, bool end
         }
         if (next == 0) {
             double edge = 0.0;
-            if (model_.selfNormalized_) {
+            bool exactSoftmax = !model_.selfNormalized_;
+            if (!exactSoftmax) {
                 edge = model_.ScoreSelfNormalized(StateOf(at), piece);
-            } else {
+                if (edge > 0.0 && ((at > 0 && model_.IsBytePiece(nodes_[at].piece)) || model_.IsBytePiece(piece))) {
+                    exactSoftmax = true;
+                }
+            }
+            if (exactSoftmax) {
                 if (nodes_[at].logits.empty()) {
                     const State& state = StateOf(at);
                     model_.NextLogits(state, scratch, nodes_[at].logits, nodes_[at].logSum);
