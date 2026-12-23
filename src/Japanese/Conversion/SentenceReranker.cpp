@@ -346,8 +346,11 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     cadCap_ = 0.0f;
     if (!OpenFile(packDirectory / L"reranker.bin", packDirectory / L"pieces.tsv")) return false;
     if (version_ >= kVersion2) {
-        // Default Context-Aware Decoding contrast for TKRR v2 packs.
+        // Default Context-Aware Decoding contrast for TKRR v2 packs, capped to
+        // prevent rare/OOV candidates with extreme no-context scores from
+        // receiving unbounded PMI bonuses.
         cadBeta_ = 1.8f;
+        cadCap_ = 4.5f;
         const auto backwardPath = packDirectory / L"backward.bin";
         std::error_code ec;
         if (std::filesystem::exists(backwardPath, ec)) {

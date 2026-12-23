@@ -1045,16 +1045,19 @@ void JapaneseComposer::AddSpecial(std::wstring_view reading, std::vector<PhraseC
             }
         }
     }
-    // A unit read in kana (みり after 3, きろぐらむ): its symbol too, right
-    // after its katakana (ミリ, mm). Not きろ alone, which is km or kg, nor
-    // ぎが and めが.
+    // A unit read in kana (みり after 3, きろぐらむ, or after a number such as
+    // 50せんちめーとる / ごじゅうせんちめーとるの): its symbol right after its
+    // katakana form (センチメートル, cm; 50センチメートル, 50cm), above rare
+    // kanji forms. Not きろ alone, which is km or kg, nor ぎが and めが.
     if (specialOptions_.numbers) {
         static constexpr std::pair<std::wstring_view, std::wstring_view> kUnits[] = {
-            {L"みり", L"mm"}, {L"みりめーとる", L"mm"}, {L"せんち", L"cm"}, {L"せんちめーとる", L"cm"},
-            {L"めーとる", L"m"}, {L"きろめーとる", L"km"}, {L"みりぐらむ", L"mg"}, {L"ぐらむ", L"g"},
-            {L"きろぐらむ", L"kg"}, {L"みりりっとる", L"mL"}, {L"りっとる", L"L"}, {L"てらばいと", L"TB"},
-            {L"ぎがばいと", L"GB"}, {L"めがばいと", L"MB"}, {L"きろばいと", L"KB"}, {L"へるつ", L"Hz"},
-            {L"きろわっと", L"kW"}, {L"わっと", L"W"}, {L"ぼると", L"V"},
+            {L"みりめーとる", L"mm"}, {L"せんちめーとる", L"cm"}, {L"きろめーとる", L"km"},
+            {L"みりぐらむ", L"mg"},   {L"きろぐらむ", L"kg"},     {L"みりりっとる", L"mL"},
+            {L"てらばいと", L"TB"},   {L"ぎがばいと", L"GB"},     {L"めがばいと", L"MB"},
+            {L"きろばいと", L"KB"},   {L"きろわっと", L"kW"},     {L"めーとる", L"m"},
+            {L"りっとる", L"L"},      {L"へるつ", L"Hz"},         {L"みり", L"mm"},
+            {L"せんち", L"cm"},       {L"ぐらむ", L"g"},          {L"わっと", L"W"},
+            {L"ぼると", L"V"},
         };
         const auto unit = std::find_if(std::begin(kUnits), std::end(kUnits), [&](const auto& u) { return u.first == reading; });
         if (unit != std::end(kUnits)) {
@@ -1063,6 +1066,39 @@ void JapaneseComposer::AddSpecial(std::wstring_view reading, std::vector<PhraseC
                                          [&](const PhraseCandidate& c) { return c.text == katakana; });
             insert(at == candidates.end() ? 1 : static_cast<std::size_t>(at - candidates.begin()) + 1,
                    {std::wstring(unit->second)}, {});
+        } else {
+            // Also offer number + unit symbol (50cm, 50cmの, 3.5km) right after
+            // its katakana form (50センチメートル, 50センチメートルの, 3.5キロメートル).
+            const auto isNumChar = [](wchar_t c) {
+                return IsDigit(c) || c == L'.' || c == L',' || c == L'\xFF0E' || c == L'\xFF0C';
+            };
+            for (const auto& u : kUnits) {
+                const std::size_t rpos = reading.find(u.first);
+                if (rpos == std::wstring_view::npos) continue;
+                const std::wstring katakana = ToKatakana(std::wstring(u.first));
+                const std::wstring_view rSuffix = reading.substr(rpos + u.first.size());
+                const auto at = std::find_if(candidates.begin(), candidates.end(), [&](const PhraseCandidate& c) {
+                    const std::size_t pos = c.text.find(katakana);
+                    if (pos == std::wstring::npos) return false;
+                    const std::wstring_view prefix(c.text.data(), pos);
+                    if (rpos == 0 && !prefix.empty()) return false;
+                    if (rpos > 0 && (prefix.empty() || !IsDigit(prefix.front()) ||
+                                     !std::all_of(prefix.begin(), prefix.end(), isNumChar))) {
+                        return false;
+                    }
+                    const std::wstring_view suffix(c.text.data() + pos + katakana.size(),
+                                                   c.text.size() - pos - katakana.size());
+                    return suffix == rSuffix;
+                });
+                if (at != candidates.end()) {
+                    const std::size_t pos = at->text.find(katakana);
+                    const std::wstring prefix = at->text.substr(0, pos);
+                    const std::wstring suffix = at->text.substr(pos + katakana.size());
+                    insert(static_cast<std::size_t>(at - candidates.begin()) + 1,
+                           {prefix + std::wstring(u.second)}, suffix);
+                    break;
+                }
+            }
         }
     }
     // A date or time word, and what follows it in the phrase as long as the

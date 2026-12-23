@@ -2839,6 +2839,27 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
             "a number's candidates have it in kanji");
     composer.Clear();
 
+    // Unit symbols (cm, 50cm) come right after their katakana forms.
+    {
+        JapaneseComposer unitOnly(&table);
+        unitOnly.SetSpecialConversions(&special);
+        Type(unitOnly, L"sentime-toru");
+        unitOnly.Convert();
+        const auto* unitList = unitOnly.FocusedCandidates();
+        Require(unitList && std::any_of(unitList->begin(), unitList->end(), [](const auto& c) { return c.text == L"cm"; }),
+                "せんちめーとる offers cm");
+        unitOnly.Clear();
+
+        unitOnly.SetHalfWidthDigits(true);
+        Type(unitOnly, L"50sentime-toru");
+        unitOnly.Convert();
+        const auto* numUnitList = unitOnly.FocusedCandidates();
+        Require(numUnitList &&
+                    std::any_of(numUnitList->begin(), numUnitList->end(), [](const auto& c) { return c.text == L"50cm"; }),
+                "50せんちめーとる offers 50cm");
+        unitOnly.Clear();
+    }
+
     Type(composer, L"yajirusi");
     composer.Convert();
     const auto* arrows = composer.FocusedCandidates();
