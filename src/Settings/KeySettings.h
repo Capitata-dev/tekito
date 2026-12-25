@@ -16,6 +16,7 @@ namespace tekito::userdata {
 [[nodiscard]] inline keys::KeyChoices KeyChoicesFor(const UserSettings& settings) noexcept {
     keys::KeyChoices choices;
     choices.toggleKey = settings.toggleKey;
+    choices.customToggleKey = settings.customToggleKey;
     choices.altSwitches = settings.altSwitches;
     choices.altLeftMode = settings.altLeftMode;
     choices.altRightMode = settings.altRightMode;

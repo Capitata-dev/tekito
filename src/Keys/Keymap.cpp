@@ -312,12 +312,19 @@ std::wstring ChangesForChoices(const KeyChoices& choices) {
     const std::wstring roundText = ModeRoundText(round);
     std::wstring changes;
     // The switch key: the keyboard's own (Hankaku/Zenkaku, Alt+` on a US
-    // keyboard), Ctrl+Space or Ctrl+Shift+Space, or none.
+    // keyboard), Ctrl+Space, Ctrl+Shift+Space, a custom chord, or none.
     const bool ownKey = choices.toggleKey == 1;
     if (!ownKey) {
         changes += L"-\tAny\tHankakuZenkaku\n-\tAny\tShift+HankakuZenkaku\n-\tAny\tAlt+HankakuZenkaku\n-\tAny\tAlt+`\n";
     }
-    const std::wstring keyText = choices.toggleKey == 2 ? L"Ctrl+Space" : choices.toggleKey == 3 ? L"Ctrl+Shift+Space" : L"";
+    std::wstring keyText;
+    if (choices.toggleKey == 2) {
+        keyText = L"Ctrl+Space";
+    } else if (choices.toggleKey == 3) {
+        keyText = L"Ctrl+Shift+Space";
+    } else if (choices.toggleKey == 4) {
+        if (const auto parsed = ParseChord(choices.customToggleKey)) keyText = ChordText(*parsed);
+    }
     if (!keyText.empty()) changes += L"+\tAny\t" + keyText + L"\tNextMode\t" + roundText + L'\n';
     if (ownKey && roundText != L"japanese,mix,auto") {
         for (const auto* key : {L"HankakuZenkaku", L"Shift+HankakuZenkaku", L"Alt+HankakuZenkaku", L"Alt+`"}) {

@@ -208,10 +208,11 @@ private:
     bool TranslateModeKey(WPARAM wParam, ModeKey& key) const;
     // What `chord` does to the mode now; nothing when it is not a mode key.
     std::optional<ModeKey> ModeKeyFor(keys::KeyChord chord) const;
+    std::optional<ModeKey> ModifierTapModeKey(keys::Key exact) const;
     ModeKey ModeKeyOf(keys::Operation operation, std::wstring_view argument) const;
-    // TSF does not pass Alt to text services: a keyboard hook on this
-    // thread (the application's own) sees it, while an Alt pressed alone
-    // has a row in the keymap.
+    // TSF does not pass standalone modifier taps to text services: a keyboard
+    // hook on this thread (the application's own) sees them while a modifier
+    // pressed alone (Alt, Shift, Ctrl) has a row in the keymap.
     void UpdateAltHook(bool on);
     // A key the hook saw (its virtual key and flags, as the keyboard hook gives
     // them): whether it is taken from the application (Alt let go after a
@@ -220,11 +221,11 @@ private:
     static LRESULT CALLBACK AltHookProc(int code, WPARAM wParam, LPARAM lParam);
     static void CALLBACK OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD);
     HHOOK altHook_{nullptr};
-    // Alt pressed, alone so far (true: the right one).
-    std::optional<bool> altTap_;
+    // Standalone modifier pressed, alone so far.
+    std::optional<keys::Key> altTap_;
     ULONGLONG altDownAt_{0};
-    // A tap to switch with once the hook has returned.
-    std::optional<bool> altTapped_;
+    // A modifier tap to switch with once the hook has returned.
+    std::optional<keys::Key> altTapped_;
     UINT_PTR altTimer_{0};
     void ApplyModeKey(ITfContext* context, const ModeKey& key);
     // The mode the switch key (and a click on the mode button) goes to.

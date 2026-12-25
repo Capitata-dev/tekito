@@ -258,12 +258,13 @@ std::wstring SettingsApp::SettingsStateJson() {
     json += L",\"excludedApps\":" + NameListJson(settings_.excludedApps);
     // The user's own key changes (the keys.* requests change them).
     json += L",\"keyChanges\":\"" + JsonEscape(settings_.keyChanges) + L"\"";
+    json += L",\"customToggleKey\":\"" + JsonEscape(settings_.customToggleKey) + L"\"";
     json += L",\"builtInExcludedApps\":" +
             NameListJson({std::begin(tekito::userdata::kBuiltInExcludedApps),
                           std::end(tekito::userdata::kBuiltInExcludedApps)});
     // The defaults, for All settings and the settings code.
     json += L"},\"defaults\":{" + tekito::userdata::SettingsJsonMembers(tekito::userdata::UserSettings{}) +
-            L",\"secretMode\":false,\"excludedApps\":[],\"keyChanges\":\"\"";
+            L",\"secretMode\":false,\"excludedApps\":[],\"keyChanges\":\"\",\"customToggleKey\":\"\"";
     json += L"},\"mode\":\"" + std::wstring(mode) + L"\",\"runtime\":{\"tsf\":\"" +
             tsf + L"\",\"dataPacks\":\"" + dataPackSummary_ + L"\",\"japaneseData\":\"" +
             japaneseDataSummary_ + L"\",\"japanese\":" + (japaneseAvailable_ ? L"true" : L"false") +

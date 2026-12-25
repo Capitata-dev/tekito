@@ -78,7 +78,11 @@ const en = {
   all: { every: "All", changed: (n) => `Changed (${n})`, reset: "Reset to default", none: "No settings are changed.", filter: "Filter settings" },
 
   general: {
-    switchKey: { title: "Switch key", none: "None" },
+    switchKey: {
+      title: "Switch key", none: "None", custom: "Custom",
+      set: "Set key", recording: "Press a key...",
+      hint: "Press any shortcut, or tap Shift / Alt / Ctrl alone (holding Shift still types uppercase).",
+    },
     windowSize: { title: "Candidate list size", description: "The size of the text and the list.", small: "Small", normal: "Normal", large: "Large", larger: "Larger" },
     altSwitches: {
       title: "Switch with the left and right Alt", description: "Each Alt pressed alone switches to the mode chosen for it. For keyboards without Japanese keys.",
@@ -306,7 +310,9 @@ const en = {
     taskbar: "Taskbar button: click to switch, right-click to choose a mode",
     keyNames: {
       HankakuZenkaku: "Hankaku/Zenkaku", Henkan: "Henkan", Muhenkan: "Muhenkan", Hiragana: "Hiragana", Katakana: "Katakana",
-      ImeOn: "IME On", ImeOff: "IME Off", LeftAlt: "Left Alt", RightAlt: "Right Alt", Oem102: "102nd key",
+      ImeOn: "IME On", ImeOff: "IME Off", LeftAlt: "Left Alt", RightAlt: "Right Alt",
+      Shift: "Shift", LeftShift: "Left Shift", RightShift: "Right Shift", LeftCtrl: "Left Ctrl", RightCtrl: "Right Ctrl",
+      Oem102: "102nd key",
     },
     states: {
       Any: "Any time", Idle: "Before typing", Composing: "While typing", Composition: "Typed, not converted",
@@ -553,7 +559,11 @@ const ja = {
   all: { every: "すべて", changed: (n) => `変更した設定（${n}）`, reset: "既定に戻す", none: "変更した設定はありません。", filter: "設定を絞り込む" },
 
   general: {
-    switchKey: { title: "切り替えキー", none: "なし" },
+    switchKey: {
+      title: "切り替えキー", none: "なし", custom: "カスタム",
+      set: "キーを設定", recording: "キーを押してください…",
+      hint: "任意のショートカットや、Shift・Alt・Ctrl の単独押しを設定できます（Shift 長押しは通常どおり大文字入力）。",
+    },
     windowSize: { title: "候補一覧の大きさ", description: "文字と一覧の大きさ", small: "小さめ", normal: "ふつう", large: "大きめ", larger: "特大" },
     altSwitches: {
       title: "左右の Alt で切り替え", description: "Alt だけを押すと、それぞれに選んだモードに切り替わります（日本語キーのないキーボード向け）",
@@ -781,7 +791,9 @@ const ja = {
     taskbar: "タスクバーのボタン：クリックで切り替え、右クリックでモードを選択",
     keyNames: {
       HankakuZenkaku: "半角/全角", Henkan: "変換", Muhenkan: "無変換", Hiragana: "ひらがな", Katakana: "カタカナ",
-      ImeOn: "IME オン", ImeOff: "IME オフ", LeftAlt: "左 Alt", RightAlt: "右 Alt", Oem102: "ろ",
+      ImeOn: "IME オン", ImeOff: "IME オフ", LeftAlt: "左 Alt", RightAlt: "右 Alt",
+      Shift: "Shift", LeftShift: "左 Shift", RightShift: "右 Shift", LeftCtrl: "左 Ctrl", RightCtrl: "右 Ctrl",
+      Oem102: "ろ",
     },
     states: {
       Any: "いつでも", Idle: "入力前", Composing: "入力中", Composition: "変換前",

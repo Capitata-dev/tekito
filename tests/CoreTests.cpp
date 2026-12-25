@@ -439,7 +439,8 @@ void TestShiftSpaceAndRestore() {
 // changes, and the earlier switch settings carried over as changes.
 void TestKeymap() {
     using namespace tekito::keys;
-    for (const auto* text : {L"Ctrl+Shift+Space", L"Alt+`", L"Henkan", L"Shift+F7", L"Esc", L"Ctrl+\\", L"LeftAlt"}) {
+    for (const auto* text : {L"Ctrl+Shift+Space", L"Alt+`", L"Henkan", L"Shift+F7", L"Esc", L"Ctrl+\\", L"LeftAlt",
+                             L"Shift", L"LeftShift", L"RightShift", L"LeftCtrl", L"RightCtrl"}) {
         const auto chord = ParseChord(text);
         Require(chord && ChordText(*chord) == text, "a chord reads back as written");
     }
@@ -551,6 +552,29 @@ void TestKeymap() {
     const auto* left = withAlts.Find(KeyState::Any, {Key::LeftAlt, 0});
     Require(left && left->operation == Operation::ToAuto && !withAlts.Find(KeyState::Any, {Key::RightAlt, 0}),
             "an Alt set to a mode switches to it; one set to none has no row");
+
+    // Custom switch key (toggleKey = 4), including standalone Shift tap.
+    Require(tekito::keys::IsModifierTapKey(Key::Shift) && tekito::keys::IsModifierTapKey(Key::LeftShift) &&
+                tekito::keys::IsModifierTapKey(Key::RightShift) && tekito::keys::IsModifierTapKey(Key::LeftCtrl) &&
+                tekito::keys::IsModifierTapKey(Key::RightCtrl) && !tekito::keys::IsModifierTapKey(Key::Space),
+            "standalone modifier tap keys are classified cleanly");
+    KeyChoices customShift;
+    customShift.toggleKey = 4;
+    customShift.customToggleKey = L"Shift";
+    customShift.switchModes = 1 | 4;
+    const auto withShift = WithChanges(PresetKeymap(0, Layout::Us), ChangesForChoices(customShift));
+    const auto* shiftRow = withShift.Find(KeyState::Any, {Key::Shift, 0});
+    Require(shiftRow && shiftRow->operation == Operation::NextMode && shiftRow->argument == L"japanese,auto" &&
+                !withShift.Find(KeyState::Any, {Key{'`'}, kAlt}),
+            "custom Shift switch key replaces Alt+` and cycles the chosen round");
+    KeyChoices customChord;
+    customChord.toggleKey = 4;
+    customChord.customToggleKey = L"alt+space";
+    const auto withAltSpace = WithChanges(jis, ChangesForChoices(customChord));
+    const auto* altSpaceRow = withAltSpace.Find(KeyState::Any, {Key::Space, kAlt});
+    Require(altSpaceRow && altSpaceRow->operation == Operation::NextMode &&
+                !withAltSpace.Find(KeyState::Any, {Key::HankakuZenkaku, 0}),
+            "custom shortcut switch key normalizes case and replaces Hankaku/Zenkaku");
 
     // The settings' keymap: the preset, the simple rows' choices, then the
     // user's own changes.
@@ -3155,7 +3179,8 @@ void TestSqliteUserSettingsRepository() {
     source.english.socialExpressionRange = 4;
     source.socialPersonalization = 2;
     source.candidateWindowStyle = 1;
-    source.toggleKey = 3;
+    source.toggleKey = 4;
+    source.customToggleKey = L"Shift";
     source.uiLanguage = 2;
     source.keyboardType = 1;
     source.lastJapaneseProfileMode = tekito::InputMode::Convert;
@@ -3255,7 +3280,8 @@ void TestSqliteUserSettingsRepository() {
                 !loaded.candidateWindowEnabled && !loaded.english.phoneticSuggestions &&
                 loaded.english.socialExpressionRange == 4 && loaded.socialPersonalization == 2,
             "settings repository restores Input and Learning settings");
-    Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 3 &&
+    Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 4 &&
+                loaded.customToggleKey == L"Shift" &&
                 loaded.uiLanguage == 2,
             "settings repository restores the candidate style and toggle key");
     Require(loaded.keyboardType == 1 &&

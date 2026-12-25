@@ -321,47 +321,76 @@ LRESULT CALLBACK TextService::AltHookProc(int code, WPARAM wParam, LPARAM lParam
     return CallNextHookEx(nullptr, code, wParam, lParam);
 }
 
+std::optional<TextService::ModeKey> TextService::ModifierTapModeKey(keys::Key exact) const {
+    if (auto found = ModeKeyFor({exact, 0})) return found;
+    if (exact == keys::Key::LeftShift || exact == keys::Key::RightShift) {
+        return ModeKeyFor({keys::Key::Shift, 0});
+    }
+    return std::nullopt;
+}
+
 bool TextService::OnAltHookKey(WPARAM key, LPARAM flags) {
     constexpr ULONGLONG kTapMs = 600;
     const bool up = (static_cast<ULONG_PTR>(flags) & 0x80000000u) != 0;
-    const bool alt = key == VK_MENU || key == VK_LMENU || key == VK_RMENU;
-    if (!alt) {
-        // Any other key pressed with it: Alt is for a shortcut.
+    const bool isAlt = key == VK_MENU || key == VK_LMENU || key == VK_RMENU;
+    const bool isShift = key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT;
+    const bool isCtrl = key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL;
+    if (!isAlt && !isShift && !isCtrl) {
+        // Any other key pressed with it: modifier is used for typing or a shortcut.
         if (!up) altTap_.reset();
         return false;
     }
-    const bool right = key == VK_RMENU || (flags & (1 << 24)) != 0;
+    keys::Key exact = keys::Key::None;
+    bool others = false;
+    if (isAlt) {
+        const bool right = key == VK_RMENU || (flags & (1 << 24)) != 0;
+        exact = right ? keys::Key::RightAlt : keys::Key::LeftAlt;
+        others = KeyDown(VK_CONTROL) || KeyDown(VK_SHIFT) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
+    } else if (isShift) {
+        const UINT scan = static_cast<UINT>((flags >> 16) & 0xFF);
+        const bool right = key == VK_RSHIFT || MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT;
+        exact = right ? keys::Key::RightShift : keys::Key::LeftShift;
+        others = KeyDown(VK_CONTROL) || KeyDown(VK_MENU) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN) ||
+                 KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON);
+    } else {
+        const bool right = key == VK_RCONTROL || (flags & (1 << 24)) != 0;
+        exact = right ? keys::Key::RightCtrl : keys::Key::LeftCtrl;
+        others = KeyDown(VK_SHIFT) || KeyDown(VK_MENU) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN) ||
+                 KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON);
+    }
     if (!up) {
-        // Held down: as it was.
+        // Held down (auto-repeat): keep as it was; holding Shift still types uppercase.
         if ((flags & (1 << 30)) != 0) return false;
-        // Not with Ctrl (AltGr is Ctrl and the right Alt), Shift or Windows.
-        const bool others = KeyDown(VK_CONTROL) || KeyDown(VK_SHIFT) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
-        if (altKeys_ && !others && !ProcessPassesThrough() &&
-            ModeKeyFor({right ? keys::Key::RightAlt : keys::Key::LeftAlt, 0})) {
-            altTap_ = right;
+        if (altKeys_ && !others && !ProcessPassesThrough() && ModifierTapModeKey(exact)) {
+            altTap_ = exact;
             altDownAt_ = GetTickCount64();
         } else {
             altTap_.reset();
         }
         return false;
     }
-    const bool tapped = altTap_ && *altTap_ == right && GetTickCount64() - altDownAt_ <= kTapMs;
+    const bool tapped = altTap_ && *altTap_ == exact && GetTickCount64() - altDownAt_ <= kTapMs &&
+                        !KeyDown(VK_LBUTTON) && !KeyDown(VK_RBUTTON);
     altTap_.reset();
     if (!tapped || !altKeys_) return false;
-    if (TraceEnabled()) Trace(right ? L"Alt tapped (right)" : L"Alt tapped (left)");
-    // Taken from the application, so that its menu does not open; its
-    // keyboard state lets go of Alt all the same.
-    BYTE state[256]{};
-    if (GetKeyboardState(state)) {
-        state[VK_MENU] &= 0x7F;
-        state[VK_LMENU] &= 0x7F;
-        state[VK_RMENU] &= 0x7F;
-        SetKeyboardState(state);
-    }
+    if (TraceEnabled()) Trace(L"Modifier tapped");
     // Switched once the hook has returned (committing may edit the text).
-    altTapped_ = right;
+    altTapped_ = exact;
     altTimer_ = SetTimer(nullptr, altTimer_, 0, &TextService::OnAltTapTimer);
-    return true;
+    if (isAlt) {
+        // Taken from the application, so that its menu does not open; its
+        // keyboard state lets go of Alt all the same.
+        BYTE state[256]{};
+        if (GetKeyboardState(state)) {
+            state[VK_MENU] &= 0x7F;
+            state[VK_LMENU] &= 0x7F;
+            state[VK_RMENU] &= 0x7F;
+            SetKeyboardState(state);
+        }
+        return true;
+    }
+    // Let Shift/Ctrl key-up reach the app so modifiers never stick.
+    return false;
 }
 
 void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
@@ -369,10 +398,10 @@ void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
     TextService* self = altHookOwner;
     if (!self || id != self->altTimer_) return;
     self->altTimer_ = 0;
-    const auto right = std::exchange(self->altTapped_, std::nullopt);
-    if (!right) return;
+    const auto tapped = std::exchange(self->altTapped_, std::nullopt);
+    if (!tapped) return;
     self->SyncRuntimeState();
-    if (const auto key = self->ModeKeyFor({*right ? keys::Key::RightAlt : keys::Key::LeftAlt, 0})) {
+    if (const auto key = self->ModifierTapModeKey(*tapped)) {
         self->ApplyModeKey(self->sinkContext_.Get(), *key);
     }
 }
@@ -401,7 +430,7 @@ void TextService::RebuildKeymap() {
     const auto layout = userdata::UsesJapaneseKeyboard(userSettings_.keyboardType) ? keys::Layout::Japanese : keys::Layout::Us;
     keymap_ = userdata::KeymapFor(userSettings_, layout);
     altKeys_ = std::any_of(keymap_.Rows().begin(), keymap_.Rows().end(), [](const keys::Assignment& row) {
-        return row.chord.key == keys::Key::LeftAlt || row.chord.key == keys::Key::RightAlt;
+        return keys::IsModifierTapKey(row.chord.key);
     });
 }
 

@@ -8,6 +8,7 @@ import {
   AiModelRow, ExcludedApps, kanjiStop, kanjiStops, NumbersRow, PostalCodes, RowsRow, SpecialRow,
   EncryptionRow, LiveWordsRow, SwitchOrder, switchKeyCaps, wasFound, WidthsRow,
 } from "./rows.jsx";
+import { CustomSwitchKeyControl } from "./keymap.jsx";
 
 // Top-level navigation pages (organized by purpose) and footer pages.
 export const navPages = ["home", "typing", "keys", "appearance", "dictionary", "system"];
@@ -72,7 +73,7 @@ export function catalog(ctx) {
   const toggleKeys = [1, 2, 3].map((value) => {
     const caps = switchKeyCaps(value, ctx.japaneseKeyboard, t);
     return [value, <Keycaps keys={caps} />, caps.join(" + ")];
-  }).concat([[0, g.switchKey.none]]);
+  }).concat([[4, g.switchKey.custom], [0, g.switchKey.none]]);
   const gpus = ctx.aiModels.gpus || [];
   const delays = (values) => values.map((value, index) => [value, [j.delays.none, j.delays.short, j.delays.medium, j.delays.long][index]]);
   const spellings = a.spelling.options.map((name, value) => [value, name]);
@@ -266,9 +267,12 @@ export function catalog(ctx) {
 
     // キーと切り替え
     {
-      id: "switchKey", page: "keys", group: "switching", keys: ["toggleKey"], title: g.switchKey.title,
+      id: "switchKey", page: "keys", group: "switching", keys: ["toggleKey", "customToggleKey"], title: g.switchKey.title,
       render: () => (
-        <Row icon="keyboard" title={g.switchKey.title}>
+        <Row icon="keyboard" title={g.switchKey.title} sub={s.toggleKey === 4 ? (
+          <CustomSwitchKeyControl value={s.customToggleKey || ""} japaneseKeyboard={ctx.japaneseKeyboard}
+            onChange={(value) => set("customToggleKey", value)} />
+        ) : null}>
           <Segmented label={g.switchKey.title} value={s.toggleKey} options={toggleKeys} onChange={(value) => set("toggleKey", value)} />
         </Row>
       ),
