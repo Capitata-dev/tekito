@@ -663,13 +663,9 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 float* qb = qBuf.data() + b * embed_;
                 float* curK = states[b].k.data() + layerOff;
                 float* curV = states[b].v.data() + layerOff;
-                for (std::uint32_t i = 0; i < embed_; ++i) {
-                    qb[i] = layer.wqkvScale[i] * sb * static_cast<float>(db[i]);
-                }
-                for (std::uint32_t i = 0; i < kvDim_; ++i) {
-                    curK[i] = layer.wqkvScale[embed_ + i] * sb * static_cast<float>(db[embed_ + i]);
-                    curV[i] = layer.wqkvScale[embed_ + kvDim_ + i] * sb * static_cast<float>(db[embed_ + kvDim_ + i]);
-                }
+                DequantScale(db, layer.wqkvScale, sb, embed_, qb);
+                DequantScale(db + embed_, layer.wqkvScale + embed_, sb, kvDim_, curK);
+                DequantScale(db + embed_ + kvDim_, layer.wqkvScale + embed_ + kvDim_, sb, kvDim_, curV);
                 const std::size_t ropePos = std::min(positions[b], std::size_t{maxSeq_} - 1);
                 const float* cosRow = ropeCos_.data() + ropePos * (headDim_ / 2);
                 const float* sinRow = ropeSin_.data() + ropePos * (headDim_ / 2);
@@ -752,9 +748,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 const float sb = scales[b];
                 const std::int32_t* db = dots.data() + b * embed_;
                 float* xb = xs.data() + b * embed_;
-                for (std::uint32_t e = 0; e < embed_; ++e) {
-                    xb[e] += layer.woScale[e] * sb * static_cast<float>(db[e]);
-                }
+                DequantAdd(db, layer.woScale, sb, embed_, xb);
             }
         } else {
             // Selective State Space Block: Causal Depthwise Conv1D + RG-LRU.
@@ -787,10 +781,8 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 const std::int32_t* db = dots.data() + b * twoSd;
                 float* bx = bxBuf.data() + b * sd;
                 float* by = byBuf.data() + b * sd;
-                for (std::size_t d = 0; d < sd; ++d) {
-                    bx[d] = layer.winScale[d] * sb * static_cast<float>(db[d]);
-                    by[d] = layer.winScale[sd + d] * sb * static_cast<float>(db[sd + d]);
-                }
+                DequantScale(db, layer.winScale, sb, sd, bx);
+                DequantScale(db + sd, layer.winScale + sd, sb, sd, by);
             }
 
             // 2. Exact causal depthwise Conv1D + update ssmConv history only when needed.
@@ -817,7 +809,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                     }
                     if (!src) continue;
                     const float* wk = layer.convW + k * sd;
-                    for (std::size_t d = 0; d < sd; ++d) dst[d] += wk[d] * src[d];
+                    MulAddFloat(dst, wk, src, sd);
                 }
                 if (histSlots > 0 && wantsSsm(b)) {
                     float* outConv = states[b].ssmConv.data() + layer.ssmConvOff;
@@ -853,9 +845,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 const float sb = scales[b];
                 const std::int32_t* db = dots.data() + b * twoSd;
                 float* ai = aiBuf.data() + b * twoSd;
-                for (std::size_t d = 0; d < twoSd; ++d) {
-                    ai[d] = layer.waiScale[d] * sb * static_cast<float>(db[d]) + layer.waiBias[d];
-                }
+                DequantScaleBias(db, layer.waiScale, layer.waiBias, sb, twoSd, ai);
             }
 
             // 4. RG-LRU recurrence update + SiLU output gate (AVX2 vectorized).
@@ -890,9 +880,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 const float sb = scales[b];
                 const std::int32_t* db = dots.data() + b * embed_;
                 float* xb = xs.data() + b * embed_;
-                for (std::uint32_t e = 0; e < embed_; ++e) {
-                    xb[e] += layer.woutScale[e] * sb * static_cast<float>(db[e]);
-                }
+                DequantAdd(db, layer.woutScale, sb, embed_, xb);
             }
         }
 
@@ -920,9 +908,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
             const float sb = scales[b];
             const std::int32_t* db = dots.data() + b * embed_;
             float* xb = xs.data() + b * embed_;
-            for (std::uint32_t e = 0; e < embed_; ++e) {
-                xb[e] += layer.wdownScale[e] * sb * static_cast<float>(db[e]);
-            }
+            DequantAdd(db, layer.wdownScale, sb, embed_, xb);
         }
     }
 

@@ -40,6 +40,13 @@ void SwiGluDequant(const std::int32_t* dots, const float* wguScale, float actSca
 void RgLruStep(const float* ra, const float* ri, const float* decayRate, const float* prevH, const float* convB,
                const float* by, std::size_t n, float* curH, float* outY) noexcept;
 
+// Vectorized int32 -> float dequantization and elementwise FMA helpers.
+void DequantScale(const std::int32_t* dots, const float* rowScales, float actScale, std::size_t n, float* out) noexcept;
+void DequantScaleBias(const std::int32_t* dots, const float* rowScales, const float* bias, float actScale,
+                      std::size_t n, float* out) noexcept;
+void DequantAdd(const std::int32_t* dots, const float* rowScales, float actScale, std::size_t n, float* out) noexcept;
+void MulAddFloat(float* out, const float* a, const float* b, std::size_t n) noexcept;
+
 // Each of `rows` rows of `matrix` (n floats each, n a multiple of 8) dotted
 // with `vector` plus `bias[r]` (when non-null), into `out`.
 void DotRowsFloat(const float* matrix, std::size_t rows, std::size_t n, const float* vector, const float* bias,
