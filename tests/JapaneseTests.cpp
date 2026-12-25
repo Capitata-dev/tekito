@@ -3362,7 +3362,12 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
                 for (std::size_t b = 0; b < batch; ++b) {
                     tekito::DotRows(mat.data(), rowCount, n, vecs.data() + b * n, single.data());
                     for (std::size_t r = 0; r < rowCount; ++r) {
-                        Require(batched[b * rowCount + r] == single[r], "DotRowsBatch matches DotRows bit-for-bit");
+                        std::int32_t ref = 0;
+                        for (std::size_t c = 0; c < n; ++c) {
+                            ref += static_cast<std::int32_t>(mat[r * n + c]) * vecs[b * n + c];
+                        }
+                        Require(single[r] == ref, "DotRows matches scalar reference bit-for-bit");
+                        Require(batched[b * rowCount + r] == ref, "DotRowsBatch matches scalar reference bit-for-bit");
                     }
                 }
             }

@@ -7,11 +7,11 @@
 #include <string_view>
 #include <vector>
 
-// Small helpers the Japanese models share: int8 dot products (AVX2 or SSSE3
-// when the CPU has them), a vector exp sum, and NFKC.
+// Small helpers the Japanese models share: int8 dot products (AVX-VNNI, AVX2,
+// or SSSE3 when the CPU has them), a vector exp sum, and NFKC.
 namespace tekito {
 
-enum class Simd { None, Ssse3, Avx2 };
+enum class Simd { None, Ssse3, Avx2, AvxVnni };
 [[nodiscard]] Simd CurrentSimd() noexcept;
 
 // The sum of exp(x[i] - shift), x[i] <= shift.
