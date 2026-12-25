@@ -280,7 +280,8 @@ std::optional<std::wstring> MixComposer::CommitAsEnglish() {
         englishText_.push_back(L' ');
         if (learning_ && IsConverted()) {
             const auto& phrase = phrases_[focus_];
-            if (phrase.selected < phrase.candidates.size()) {
+            if (!phrase.form && phrase.selected < phrase.candidates.size() &&
+                phrase.candidates[phrase.selected].kind != PhraseCandidate::Kind::Special) {
                 learning_->RecordChoice(conversionReading_, phrase.candidates[phrase.selected].text,
                                         phrase.candidates.front().text);
             }
