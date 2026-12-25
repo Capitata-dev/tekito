@@ -131,7 +131,7 @@ private:
         // Transformer / SSM working buffers (reused across trie depth levels).
         std::vector<float> norm, qkv, attnOut, ffn, scores;
         std::vector<float> batchXs, batchScales, batchQ, batchAttn, batchFfn;
-        std::vector<float> batchBx, batchBy, batchConv, batchAi, batchSsmY;
+        std::vector<float> batchBx, batchBy, batchConv, batchAi, batchSsmY, tmpSsmH;
         std::vector<std::int8_t> batchQEmbed, batchQFfn, batchQSsm;
         std::vector<const float*> histK, histV;
     };
@@ -167,6 +167,8 @@ private:
         const float* wguScale{nullptr};
         const std::int8_t* wdown{nullptr};
         const float* wdownScale{nullptr};
+        // Precomputed AVX-VNNI weight row sums (128 * sum_i w_i), empty on non-VNNI CPUs.
+        std::vector<std::int32_t> wqkvBias, woBias, winBias, waiRowBias, woutBias, wguBias, wdownBias;
     };
 
     [[nodiscard]] bool OpenFile(const std::filesystem::path& binPath, const std::filesystem::path& piecesPath);
@@ -188,7 +190,9 @@ private:
                                                           const std::vector<std::vector<const float*>>& histK,
                                                           const std::vector<std::vector<const float*>>& histV,
                                                           std::span<const State* const> parentStates,
-                                                          bool causalChain, Scratch& scratch) const;
+                                                          bool causalChain, Scratch& scratch,
+                                                          bool keepIntermediateSsm = true,
+                                                          std::span<const std::uint8_t> keepSsm = {}) const;
     [[nodiscard]] double ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept;
     [[nodiscard]] bool IsBytePiece(std::uint32_t piece) const noexcept {
         return piece < isBytePiece_.size() && isBytePiece_[piece] != 0;
@@ -227,6 +231,7 @@ private:
     const std::int8_t* embedding_{nullptr};
     const float* embeddingScale_{nullptr};
     const float* outBias_{nullptr};
+    std::vector<std::int32_t> embeddingBias_;
     const std::int8_t* inputWeights_{nullptr};
     const float* inputScale_{nullptr};
     const std::int8_t* hiddenWeights_{nullptr};

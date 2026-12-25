@@ -303,6 +303,23 @@ bool SentenceReranker::OpenV2(const std::uint8_t* data, std::size_t size, std::s
     embedding_ = reinterpret_cast<const std::int8_t*>(embedding);
     embeddingScale_ = reinterpret_cast<const float*>(embeddingScale);
     outBias_ = reinterpret_cast<const float*>(outBias);
+    embeddingBias_.clear();
+    if (CurrentSimd() == Simd::AvxVnni) {
+        ComputeRowBias(embedding_, vocab, embed, embeddingBias_);
+        for (auto& layer : parsedLayers) {
+            if (layer.kind == 0) {
+                ComputeRowBias(layer.wqkv, qkvRows, embed, layer.wqkvBias);
+                ComputeRowBias(layer.wo, embed, embed, layer.woBias);
+            } else {
+                const std::size_t sd = layer.ssmDim;
+                ComputeRowBias(layer.win, 2 * sd, embed, layer.winBias);
+                ComputeRowBias(layer.wai, 2 * sd, sd, layer.waiRowBias);
+                ComputeRowBias(layer.wout, embed, sd, layer.woutBias);
+            }
+            ComputeRowBias(layer.wgu, 2 * std::size_t{layer.ffnDim}, embed, layer.wguBias);
+            ComputeRowBias(layer.wdown, embed, layer.ffnDim, layer.wdownBias);
+        }
+    }
     transformerLayers_ = std::move(parsedLayers);
     finalNorm_ = finalNorm;
 
@@ -553,7 +570,7 @@ SentenceReranker::State SentenceReranker::StartTransformer(std::wstring_view con
     std::vector<std::vector<const float*>> emptyHist(1);
     const State* nullParent = nullptr;
     auto states = StepTransformerBatch(seq, positions, nullptr, nullptr, 0, emptyHist, emptyHist,
-                                       std::span<const State* const>(&nullParent, 1), true, scratch);
+                                       std::span<const State* const>(&nullParent, 1), true, scratch, false);
     if (stepStride > 0 && ctxCount > 0) {
         ctxK.reserve(ctxCount * stepStride);
         ctxV.reserve(ctxCount * stepStride);
@@ -570,7 +587,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
     std::span<const std::uint32_t> pieces, std::span<const std::size_t> positions, const float* ctxK,
     const float* ctxV, std::size_t ctxLen, const std::vector<std::vector<const float*>>& histK,
     const std::vector<std::vector<const float*>>& histV, std::span<const State* const> parentStates,
-    bool causalChain, Scratch& scratch) const {
+    bool causalChain, Scratch& scratch, bool keepIntermediateSsm, std::span<const std::uint8_t> keepSsm) const {
     const std::size_t batch = pieces.size();
     std::vector<State> states(batch);
     if (batch == 0) return states;
@@ -579,6 +596,16 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
     const std::size_t qkvRows = std::size_t{embed_} + 2 * std::size_t{kvDim_};
     const std::uint32_t groupSize = heads_ / kvHeads_;
     const float invSqrtD = 1.0f / std::sqrt(static_cast<float>(headDim_));
+    const auto wantsSsm = [&](std::size_t b) noexcept {
+        if (causalChain) return keepIntermediateSsm || (b + 1 == batch);
+        return keepSsm.empty() || keepSsm[b] != 0;
+    };
+    const auto wantsOutH = [&](std::size_t b) noexcept {
+        return !causalChain || keepIntermediateSsm || (b + 1 == batch);
+    };
+    const auto biasPtr = [](const std::vector<std::int32_t>& v) noexcept -> const std::int32_t* {
+        return v.empty() ? nullptr : v.data();
+    };
 
     auto& xs = scratch.batchXs;
     xs.resize(batch * embed_);
@@ -588,9 +615,11 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
             states[b].k.resize(stepStride);
             states[b].v.resize(stepStride);
         }
-        if (ssmStateSize_ > 0) states[b].ssmH.resize(ssmStateSize_);
-        if (ssmConvSize_ > 0) states[b].ssmConv.resize(ssmConvSize_);
-        states[b].h.resize(embed_);
+        if (wantsSsm(b)) {
+            if (ssmStateSize_ > 0) states[b].ssmH.resize(ssmStateSize_);
+            if (ssmConvSize_ > 0) states[b].ssmConv.resize(ssmConvSize_);
+        }
+        if (wantsOutH(b)) states[b].h.resize(embed_);
         const std::int8_t* embRow = embedding_ + std::size_t{pieces[b]} * embed_;
         const float embScale = embeddingScale_[pieces[b]];
         float* xb = xs.data() + b * embed_;
@@ -627,7 +656,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 scales[b] = quantizeInto(normBuf.data(), embed_, qEmbed.data() + b * embed_);
             }
             dots.resize(batch * qkvRows);
-            DotRowsBatch(layer.wqkv, qkvRows, embed_, qEmbed.data(), batch, dots.data());
+            DotRowsBatch(layer.wqkv, qkvRows, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.wqkvBias));
             for (std::size_t b = 0; b < batch; ++b) {
                 const float sb = scales[b];
                 const std::int32_t* db = dots.data() + b * qkvRows;
@@ -718,7 +747,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
 
             // 3. Batched output projection + residual.
             dots.resize(batch * embed_);
-            DotRowsBatch(layer.wo, embed_, embed_, qEmbed.data(), batch, dots.data());
+            DotRowsBatch(layer.wo, embed_, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.woBias));
             for (std::size_t b = 0; b < batch; ++b) {
                 const float sb = scales[b];
                 const std::int32_t* db = dots.data() + b * embed_;
@@ -752,7 +781,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 scales[b] = quantizeInto(normBuf.data(), embed_, qEmbed.data() + b * embed_);
             }
             dots.resize(batch * twoSd);
-            DotRowsBatch(layer.win, twoSd, embed_, qEmbed.data(), batch, dots.data());
+            DotRowsBatch(layer.win, twoSd, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.winBias));
             for (std::size_t b = 0; b < batch; ++b) {
                 const float sb = scales[b];
                 const std::int32_t* db = dots.data() + b * twoSd;
@@ -764,7 +793,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 }
             }
 
-            // 2. Exact causal depthwise Conv1D + update ssmConv ring/shift history.
+            // 2. Exact causal depthwise Conv1D + update ssmConv history only when needed.
             for (std::size_t b = 0; b < batch; ++b) {
                 const State* pState = causalChain ? (parentStates.empty() ? nullptr : parentStates[0])
                                                   : (b < parentStates.size() ? parentStates[b] : nullptr);
@@ -790,7 +819,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                     const float* wk = layer.convW + k * sd;
                     for (std::size_t d = 0; d < sd; ++d) dst[d] += wk[d] * src[d];
                 }
-                if (histSlots > 0) {
+                if (histSlots > 0 && wantsSsm(b)) {
                     float* outConv = states[b].ssmConv.data() + layer.ssmConvOff;
                     for (std::size_t slot = 0; slot < histSlots; ++slot) {
                         const float* src = nullptr;
@@ -819,7 +848,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
 
             // 3. Batched selective gate projection -> [ra, ri].
             dots.resize(batch * twoSd);
-            DotRowsBatch(layer.wai, twoSd, sd, qSsm.data(), batch, dots.data());
+            DotRowsBatch(layer.wai, twoSd, sd, qSsm.data(), batch, dots.data(), biasPtr(layer.waiRowBias));
             for (std::size_t b = 0; b < batch; ++b) {
                 const float sb = scales[b];
                 const std::int32_t* db = dots.data() + b * twoSd;
@@ -829,12 +858,13 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                 }
             }
 
-            // 4. RG-LRU recurrence update + SiLU output gate.
+            // 4. RG-LRU recurrence update + SiLU output gate (AVX2 vectorized).
+            scratch.tmpSsmH.resize(sd);
             for (std::size_t b = 0; b < batch; ++b) {
                 const float* prevH = nullptr;
                 if (causalChain) {
                     if (b > 0) {
-                        prevH = states[b - 1].ssmH.data() + layer.ssmHOff;
+                        prevH = wantsSsm(b - 1) ? (states[b - 1].ssmH.data() + layer.ssmHOff) : scratch.tmpSsmH.data();
                     } else if (!parentStates.empty() && parentStates[0] && !parentStates[0]->ssmH.empty()) {
                         prevH = parentStates[0]->ssmH.data() + layer.ssmHOff;
                     }
@@ -843,29 +873,19 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                         prevH = parentStates[b]->ssmH.data() + layer.ssmHOff;
                     }
                 }
-                float* curH = states[b].ssmH.data() + layer.ssmHOff;
+                float* curH = wantsSsm(b) ? (states[b].ssmH.data() + layer.ssmHOff) : scratch.tmpSsmH.data();
                 const float* convB = convBuf.data() + b * sd;
                 const float* ra = aiBuf.data() + b * twoSd;
                 const float* ri = ra + sd;
                 const float* by = byBuf.data() + b * sd;
                 float* yb = ssmY.data() + b * sd;
-                for (std::size_t d = 0; d < sd; ++d) {
-                    const float r = Sigmoid(ra[d]);
-                    const float ig = Sigmoid(ri[d]);
-                    const float exponent = std::clamp(-8.0f * r * layer.decayRate[d], -20.0f, -1e-4f);
-                    const float a = std::exp(exponent);
-                    const float gamma = std::sqrt(std::max(0.0f, 1.0f - a * a) + 1e-4f);
-                    const float hPrev = prevH ? prevH[d] : 0.0f;
-                    const float hNew = a * hPrev + gamma * ig * convB[d];
-                    curH[d] = hNew;
-                    yb[d] = hNew * (by[d] * Sigmoid(by[d]));
-                }
+                RgLruStep(ra, ri, layer.decayRate, prevH, convB, by, sd, curH, yb);
                 scales[b] = quantizeInto(yb, sd, qSsm.data() + b * sd);
             }
 
             // 5. Batched SSM output projection + residual.
             dots.resize(batch * embed_);
-            DotRowsBatch(layer.wout, embed_, sd, qSsm.data(), batch, dots.data());
+            DotRowsBatch(layer.wout, embed_, sd, qSsm.data(), batch, dots.data(), biasPtr(layer.woutBias));
             for (std::size_t b = 0; b < batch; ++b) {
                 const float sb = scales[b];
                 const std::int32_t* db = dots.data() + b * embed_;
@@ -886,20 +906,16 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
             scales[b] = quantizeInto(normBuf.data(), embed_, qEmbed.data() + b * embed_);
         }
         dots.resize(batch * guRows);
-        DotRowsBatch(layer.wgu, guRows, embed_, qEmbed.data(), batch, dots.data());
+        DotRowsBatch(layer.wgu, guRows, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.wguBias));
         for (std::size_t b = 0; b < batch; ++b) {
             const float sb = scales[b];
             const std::int32_t* db = dots.data() + b * guRows;
             float* fb = ffnBuf.data() + b * layerFfn;
-            for (std::uint32_t j = 0; j < layerFfn; ++j) {
-                const float gate = layer.wguScale[j] * sb * static_cast<float>(db[j]);
-                const float up = layer.wguScale[layerFfn + j] * sb * static_cast<float>(db[layerFfn + j]);
-                fb[j] = (gate * Sigmoid(gate)) * up;
-            }
+            SwiGluDequant(db, layer.wguScale, sb, layerFfn, fb);
             scales[b] = quantizeInto(fb, layerFfn, qFfn.data() + b * layerFfn);
         }
         dots.resize(batch * embed_);
-        DotRowsBatch(layer.wdown, embed_, layerFfn, qFfn.data(), batch, dots.data());
+        DotRowsBatch(layer.wdown, embed_, layerFfn, qFfn.data(), batch, dots.data(), biasPtr(layer.wdownBias));
         for (std::size_t b = 0; b < batch; ++b) {
             const float sb = scales[b];
             const std::int32_t* db = dots.data() + b * embed_;
@@ -911,7 +927,7 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
     }
 
     for (std::size_t b = 0; b < batch; ++b) {
-        RmsNorm(xs.data() + b * embed_, finalNorm_, embed_, 1e-6f, states[b].h.data());
+        if (wantsOutH(b)) RmsNorm(xs.data() + b * embed_, finalNorm_, embed_, 1e-6f, states[b].h.data());
     }
     return states;
 }
@@ -928,7 +944,8 @@ void SentenceReranker::NextLogits(const State& state, Scratch& scratch, std::vec
     if (version_ == kVersion2) {
         const float sp = Quantize(state.h, scratch.qp);
         scratch.dots.resize(vocab_);
-        DotRows(embedding_, vocab_, embed_, scratch.qp.data(), scratch.dots.data());
+        DotRows(embedding_, vocab_, embed_, scratch.qp.data(), scratch.dots.data(),
+                embeddingBias_.empty() ? nullptr : embeddingBias_.data());
         logits.resize(vocab_);
         float largest = -std::numeric_limits<float>::infinity();
         for (std::uint32_t v = 0; v < vocab_; ++v) {
@@ -1134,15 +1151,25 @@ std::vector<double> SentenceReranker::EvaluatePieceLists(std::span<const std::ve
                 std::vector<std::size_t> levelPos(level.size());
                 std::vector<std::vector<const float*>> hk(level.size()), hv(level.size());
                 std::vector<const State*> parents(level.size());
+                std::vector<std::uint8_t> keepSsm(level.size(), 0);
                 for (std::size_t i = 0; i < level.size(); ++i) {
                     const std::size_t u = level[i];
                     levelPieces[i] = nodes[u].piece;
                     levelPos[i] = nodes[nodes[u].parent].state->pos + 1;
                     parents[i] = &*nodes[nodes[u].parent].state;
                     if (attnLayers_ > 0) gatherAncestors(nodes[u].parent, hk[i], hv[i]);
+                    if (ssmLayers_ > 0) {
+                        // Only retain SSM state if this node has a child whose
+                        // state will be evaluated (or may be reused in memory).
+                        keepSsm[i] = (memory != nullptr) ||
+                                     std::any_of(nodes[u].children.begin(), nodes[u].children.end(),
+                                                 [&](std::size_t ch) { return needState[ch] != 0; })
+                                         ? 1
+                                         : 0;
+                    }
                 }
                 auto states = StepTransformerBatch(levelPieces, levelPos, store.ctxK_.data(), store.ctxV_.data(),
-                                                   store.ctxLen_, hk, hv, parents, false, scratch);
+                                                   store.ctxLen_, hk, hv, parents, false, scratch, true, keepSsm);
                 for (std::size_t i = 0; i < level.size(); ++i) nodes[level[i]].state = std::move(states[i]);
             }
         }

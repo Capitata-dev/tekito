@@ -17,15 +17,28 @@ enum class Simd { None, Ssse3, Avx2, AvxVnni };
 // The sum of exp(x[i] - shift), x[i] <= shift.
 [[nodiscard]] float SumExp(const float* x, std::size_t n, float shift) noexcept;
 
+// Precomputes 128 * sum_i(matrix[r * n + i]) per row so AVX-VNNI dot products
+// can skip per-call weight row-sum accumulation.
+void ComputeRowBias(const std::int8_t* matrix, std::size_t rows, std::size_t n, std::vector<std::int32_t>& out);
+
 // Each of `rows` rows of `matrix` (n int8 each, n a multiple of 16) dotted
 // with `vector`, into `out`; values within +-127.
 void DotRows(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vector,
-             std::int32_t* out) noexcept;
+             std::int32_t* out, const std::int32_t* rowBias = nullptr) noexcept;
 
 // Same as DotRows across `batch` input vectors (`vectors[b * n ..]`), writing
-// `out[b * rows + r]`. Shares weight loads across vectors in AVX2.
+// `out[b * rows + r]`. Shares weight loads across vectors in AVX2/AVX-VNNI.
 void DotRowsBatch(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vectors,
-                  std::size_t batch, std::int32_t* out) noexcept;
+                  std::size_t batch, std::int32_t* out, const std::int32_t* rowBias = nullptr) noexcept;
+
+// Fused SwiGLU dequantization: out[j] = SiLU(wguScale[j] * actScale * dots[j])
+// * (wguScale[ffnDim + j] * actScale * dots[ffnDim + j]).
+void SwiGluDequant(const std::int32_t* dots, const float* wguScale, float actScale, std::size_t ffnDim,
+                   float* out) noexcept;
+
+// Vectorized RG-LRU recurrence step + SiLU output gate across `n` SSM channels.
+void RgLruStep(const float* ra, const float* ri, const float* decayRate, const float* prevH, const float* convB,
+               const float* by, std::size_t n, float* curH, float* outY) noexcept;
 
 // Each of `rows` rows of `matrix` (n floats each, n a multiple of 8) dotted
 // with `vector` plus `bias[r]` (when non-null), into `out`.
