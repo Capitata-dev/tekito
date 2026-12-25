@@ -92,9 +92,11 @@ def main() -> int:
     assert spec.name == "nmt_nfkc" and spec.add_dummy_prefix and spec.escape_whitespaces, spec.name
     assert proto.trainer_spec.byte_fallback and proto.trainer_spec.model_type == 1
 
-    saved = torch.load(model_dir / args.checkpoint, map_location="cpu")
+    saved = torch.load(model_dir / args.checkpoint, map_location="cpu", weights_only=False)
     cfg = saved["cfg"]
-    assert cfg["arch"] == "transformer", f"unsupported arch for TKRR v2 exporter: {cfg['arch']}"
+    arch_str = cfg["arch"]
+    assert arch_str in ("transformer", "hybrid"), f"unsupported arch for TKRR v2 exporter: {arch_str}"
+    arch_id = 1 if arch_str == "transformer" else 2
     state = {k: v.float().numpy() for k, v in saved["model"].items()}
 
     vocab = int(cfg["vocab"])
@@ -107,6 +109,9 @@ def main() -> int:
     max_seq = int(cfg["max_seq"])
     rope_theta = float(cfg.get("rope_theta", 10000.0))
     flags = 1 if cfg.get("self_normalized", False) else 0
+    layer_specs = cfg.get("layer_specs", None)
+    if arch_id == 2:
+        assert layer_specs and len(layer_specs) == layers, "hybrid arch requires layer_specs of length layers"
     prior = saved["prior"].float().numpy() if "prior" in saved else np.zeros((0,), dtype=np.float32)
     if args.extend_top > len(prior) and len(prior) > 0:
         extra = args.extend_top - len(prior)
@@ -128,7 +133,7 @@ def main() -> int:
     blob += struct.pack(
         "<12I",
         2,
-        1,  # arch = CausalTransformer
+        arch_id,  # 1 = CausalTransformer, 2 = Hybrid (Attention/SWA + RG-LRU SSM)
         flags,
         vocab,
         embed,
@@ -143,6 +148,16 @@ def main() -> int:
     blob += struct.pack("<6f", rope_theta, scale, args.weight, args.ramp_chars, args.margin, unk_score)
     if top > 0:
         blob += prior.astype(np.float32).tobytes()
+    if arch_id == 2:
+        for sp_row in layer_specs:
+            blob += struct.pack(
+                "<5I",
+                int(sp_row["kind"]),
+                int(sp_row.get("window", 0)),
+                int(sp_row.get("ssm_dim", 0)),
+                int(sp_row.get("conv_k", 0)),
+                int(sp_row["ffn_dim"]),
+            )
 
     emb_q, emb_s = quantize_rows(state["embed.weight"])
     append_aligned(blob, emb_q)
@@ -151,22 +166,49 @@ def main() -> int:
 
     for i in range(layers):
         prefix = f"blocks.{i}."
-        append_aligned(blob, state[prefix + "attn_norm.weight"].astype(np.float32))
-        wqkv = np.concatenate(
-            [state[prefix + "wq.weight"], state[prefix + "wk.weight"], state[prefix + "wv.weight"]], axis=0
-        )
-        wqkv_q, wqkv_s = quantize_rows(wqkv)
-        append_aligned(blob, wqkv_q)
-        append_aligned(blob, wqkv_s)
-        wo_q, wo_s = quantize_rows(state[prefix + "wo.weight"])
-        append_aligned(blob, wo_q)
-        append_aligned(blob, wo_s)
-        append_aligned(blob, state[prefix + "ffn_norm.weight"].astype(np.float32))
-        wgu = np.concatenate([state[prefix + "w_gate.weight"], state[prefix + "w_up.weight"]], axis=0)
+        kind = int(layer_specs[i]["kind"]) if arch_id == 2 else 0
+        if kind == 0:
+            norm_key = prefix + ("attn_norm.weight" if (prefix + "attn_norm.weight") in state else "norm.weight")
+            append_aligned(blob, state[norm_key].astype(np.float32))
+            wqkv = np.concatenate(
+                [state[prefix + "wq.weight"], state[prefix + "wk.weight"], state[prefix + "wv.weight"]], axis=0
+            )
+            wqkv_q, wqkv_s = quantize_rows(wqkv)
+            append_aligned(blob, wqkv_q)
+            append_aligned(blob, wqkv_s)
+            wo_q, wo_s = quantize_rows(state[prefix + "wo.weight"])
+            append_aligned(blob, wo_q)
+            append_aligned(blob, wo_s)
+        else:
+            append_aligned(blob, state[prefix + "norm.weight"].astype(np.float32))
+            win_q, win_s = quantize_rows(state[prefix + "w_in.weight"])
+            append_aligned(blob, win_q)
+            append_aligned(blob, win_s)
+            append_aligned(blob, state[prefix + "conv_w"].astype(np.float32))
+            append_aligned(blob, state[prefix + "conv_b"].astype(np.float32))
+            if (prefix + "w_ai.weight") in state:
+                wai = state[prefix + "w_ai.weight"]
+                wai_b = state[prefix + "w_ai.bias"]
+            else:
+                wai = np.concatenate([state[prefix + "w_a.weight"], state[prefix + "w_i.weight"]], axis=0)
+                wai_b = np.concatenate([state[prefix + "w_a.bias"], state[prefix + "w_i.bias"]], axis=0)
+            wai_q, wai_s = quantize_rows(wai)
+            append_aligned(blob, wai_q)
+            append_aligned(blob, wai_s)
+            append_aligned(blob, wai_b.astype(np.float32))
+            decay_rate = np.exp(np.clip(state[prefix + "log_a"].astype(np.float32), -8.0, 2.0)).astype(np.float32)
+            append_aligned(blob, decay_rate)
+            wout_q, wout_s = quantize_rows(state[prefix + "w_out.weight"])
+            append_aligned(blob, wout_q)
+            append_aligned(blob, wout_s)
+        ffn_prefix = prefix + ("ffn." if (prefix + "ffn.norm.weight") in state else "")
+        ffn_norm_key = (ffn_prefix + "norm.weight") if (ffn_prefix + "norm.weight") in state else (prefix + "ffn_norm.weight")
+        append_aligned(blob, state[ffn_norm_key].astype(np.float32))
+        wgu = np.concatenate([state[ffn_prefix + "w_gate.weight"], state[ffn_prefix + "w_up.weight"]], axis=0)
         wgu_q, wgu_s = quantize_rows(wgu)
         append_aligned(blob, wgu_q)
         append_aligned(blob, wgu_s)
-        wdown_q, wdown_s = quantize_rows(state[prefix + "w_down.weight"])
+        wdown_q, wdown_s = quantize_rows(state[ffn_prefix + "w_down.weight"])
         append_aligned(blob, wdown_q)
         append_aligned(blob, wdown_s)
 

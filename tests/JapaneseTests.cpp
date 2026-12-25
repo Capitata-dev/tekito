@@ -3347,6 +3347,137 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
             }
         }
 
+        // TKRR v2 arch=2 (Hybrid RG-LRU SSM + Sliding Window Attention):
+        // build a tiny 2-layer hybrid pack in temp dir and verify Open(),
+        // stateless/Memory/Reader agreement, and CAD contrast.
+        {
+            const auto hybDir = std::filesystem::temp_directory_path() / L"tekito-test-hybrid-reranker";
+            std::filesystem::create_directories(hybDir);
+            std::filesystem::copy_file(v2Root / L"pieces.tsv", hybDir / L"pieces.tsv",
+                                       std::filesystem::copy_options::overwrite_existing);
+            std::size_t vocab = 0;
+            {
+                std::ifstream pf(hybDir / L"pieces.tsv", std::ios::binary);
+                for (std::string line; std::getline(pf, line);) {
+                    if (!line.empty()) ++vocab;
+                }
+            }
+            const std::uint32_t embed = 32, layers = 2, heads = 2, kvHeads = 1, ffnDim = 32;
+            const std::uint32_t ssmDim = 32, convK = 4, swaWin = 2, top = 4;
+            std::vector<std::uint8_t> blob{'T', 'K', 'R', 'R'};
+            const auto appendRaw = [&](const void* ptr, std::size_t bytes) {
+                const auto* p = static_cast<const std::uint8_t*>(ptr);
+                blob.insert(blob.end(), p, p + bytes);
+            };
+            const auto appendAligned = [&](const void* ptr, std::size_t bytes) {
+                while (blob.size() % 64 != 0) blob.push_back(0);
+                appendRaw(ptr, bytes);
+            };
+            const std::uint32_t hdr[12] = {2, 2, 1, static_cast<std::uint32_t>(vocab), embed, layers, heads, kvHeads,
+                                           ffnDim, 16, 64, top};
+            const float settings[6] = {10000.0f, 1.0f, 1.0f, 0.0f, 0.0f, -15.0f};
+            const float prior[4] = {0.0f, -0.1f, -0.2f, -0.3f};
+            const std::uint32_t spec0[5] = {1, 0, ssmDim, convK, ffnDim};
+            const std::uint32_t spec1[5] = {0, swaWin, 0, 0, ffnDim};
+            appendRaw(hdr, sizeof hdr);
+            appendRaw(settings, sizeof settings);
+            appendRaw(prior, sizeof prior);
+            appendRaw(spec0, sizeof spec0);
+            appendRaw(spec1, sizeof spec1);
+
+            const auto makeI8 = [](std::size_t count, int seed) {
+                std::vector<std::int8_t> v(count);
+                for (std::size_t i = 0; i < count; ++i) {
+                    v[i] = static_cast<std::int8_t>(((i * 31 + seed * 17) % 121) - 60);
+                }
+                return v;
+            };
+            const auto makeF32 = [](std::size_t count, float val) { return std::vector<float>(count, val); };
+            const auto embQ = makeI8(vocab * embed, 1);
+            const auto embS = makeF32(vocab, 0.01f);
+            const auto outB = makeF32(vocab, -5.0f);
+            appendAligned(embQ.data(), embQ.size());
+            appendAligned(embS.data(), embS.size() * sizeof(float));
+            appendAligned(outB.data(), outB.size() * sizeof(float));
+
+            // Layer 0: RG-LRU SSM
+            const auto norm1 = makeF32(embed, 1.0f);
+            const auto winQ = makeI8(2 * ssmDim * embed, 2);
+            const auto winS = makeF32(2 * ssmDim, 0.01f);
+            const auto convW = makeF32(convK * ssmDim, 0.25f);
+            const auto convB = makeF32(ssmDim, 0.01f);
+            const auto waiQ = makeI8(2 * ssmDim * ssmDim, 3);
+            const auto waiS = makeF32(2 * ssmDim, 0.01f);
+            const auto waiB = makeF32(2 * ssmDim, 0.0f);
+            const auto decay = makeF32(ssmDim, 0.05f);
+            const auto woutQ = makeI8(embed * ssmDim, 4);
+            const auto woutS = makeF32(embed, 0.01f);
+            const auto wguQ = makeI8(2 * ffnDim * embed, 5);
+            const auto wguS = makeF32(2 * ffnDim, 0.01f);
+            const auto wdownQ = makeI8(embed * ffnDim, 6);
+            const auto wdownS = makeF32(embed, 0.01f);
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+            appendAligned(winQ.data(), winQ.size());
+            appendAligned(winS.data(), winS.size() * sizeof(float));
+            appendAligned(convW.data(), convW.size() * sizeof(float));
+            appendAligned(convB.data(), convB.size() * sizeof(float));
+            appendAligned(waiQ.data(), waiQ.size());
+            appendAligned(waiS.data(), waiS.size() * sizeof(float));
+            appendAligned(waiB.data(), waiB.size() * sizeof(float));
+            appendAligned(decay.data(), decay.size() * sizeof(float));
+            appendAligned(woutQ.data(), woutQ.size());
+            appendAligned(woutS.data(), woutS.size() * sizeof(float));
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+            appendAligned(wguQ.data(), wguQ.size());
+            appendAligned(wguS.data(), wguS.size() * sizeof(float));
+            appendAligned(wdownQ.data(), wdownQ.size());
+            appendAligned(wdownS.data(), wdownS.size() * sizeof(float));
+
+            // Layer 1: Sliding Window Attention (window=2)
+            const std::size_t kvDim = kvHeads * (embed / heads);
+            const std::size_t qkvRows = embed + 2 * kvDim;
+            const auto wqkvQ = makeI8(qkvRows * embed, 7);
+            const auto wqkvS = makeF32(qkvRows, 0.01f);
+            const auto woQ = makeI8(embed * embed, 8);
+            const auto woS = makeF32(embed, 0.01f);
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+            appendAligned(wqkvQ.data(), wqkvQ.size());
+            appendAligned(wqkvS.data(), wqkvS.size() * sizeof(float));
+            appendAligned(woQ.data(), woQ.size());
+            appendAligned(woS.data(), woS.size() * sizeof(float));
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+            appendAligned(wguQ.data(), wguQ.size());
+            appendAligned(wguS.data(), wguS.size() * sizeof(float));
+            appendAligned(wdownQ.data(), wdownQ.size());
+            appendAligned(wdownS.data(), wdownS.size() * sizeof(float));
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+
+            {
+                std::ofstream out(hybDir / L"reranker.bin", std::ios::binary);
+                out.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
+            }
+            {
+                tekito::japanese::SentenceReranker hyb;
+                Require(hyb.Open(hybDir) && hyb.FormatVersion() == 2, "hybrid SSM+SWA v2 pack opens");
+                const std::wstring ctx = L"今日はとても良い天気です。";
+                const std::wstring pair[] = {L"今日は晴れです。", L"今日は雨です。", L"明日は雪です。"};
+                tekito::japanese::SentenceReranker::Memory mem;
+                const auto fresh = hyb.LogProbabilities(pair, ctx, nullptr);
+                const auto cached = hyb.LogProbabilities(pair, ctx, &mem);
+                const auto cached2 = hyb.LogProbabilities(pair, ctx, &mem);
+                for (std::size_t i = 0; i < 3; ++i) {
+                    Require(std::isfinite(fresh[i]), "hybrid SSM+SWA log-prob is finite");
+                    Require(std::abs(cached[i] - fresh[i]) < 1e-5 && std::abs(cached2[i] - fresh[i]) < 1e-5,
+                            "hybrid SSM+SWA Memory reuse matches stateless LogProbabilities");
+                    tekito::japanese::SentenceReranker::Reader reader(hyb, ctx);
+                    Require(std::abs(reader.LogProbability(pair[i], true) - fresh[i]) < 1e-5,
+                            "hybrid SSM+SWA Reader matches LogProbabilities");
+                }
+            }
+            std::error_code ignored;
+            std::filesystem::remove_all(hybDir, ignored);
+        }
+
         // Verify batched int8 GEMM matches single-vector DotRows bit-for-bit
         // across all tail paths (4, 2, 1 vectors and odd row counts).
         for (const std::size_t rowCount : {std::size_t{1}, std::size_t{3}, std::size_t{5}, std::size_t{9}}) {

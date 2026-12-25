@@ -109,26 +109,50 @@ private:
     };
     struct State {
         std::vector<float> h, c;
-        // Transformer per-node KV cache ([layers * kvDim] each) and token position.
+        // Attention layers' KV cache ([attnLayers * kvDim] each) and token position.
         std::vector<float> k, v;
+        // SSM layers' recurrent state and causal conv history.
+        std::vector<float> ssmH, ssmConv;
         std::size_t pos{0};
     };
     struct Scratch {
         std::vector<float> x, g, projected, logits;
         std::vector<std::int8_t> qx, qh, qp;
         std::vector<std::int32_t> fromInput, fromHidden, dots;
-        // Transformer working buffers (reused across trie depth levels).
+        // Transformer / SSM working buffers (reused across trie depth levels).
         std::vector<float> norm, qkv, attnOut, ffn, scores;
         std::vector<float> batchXs, batchScales, batchQ, batchAttn, batchFfn;
-        std::vector<std::int8_t> batchQEmbed, batchQFfn;
+        std::vector<float> batchBx, batchBy, batchConv, batchAi, batchSsmY;
+        std::vector<std::int8_t> batchQEmbed, batchQFfn, batchQSsm;
         std::vector<const float*> histK, histV;
     };
     struct TransformerLayer {
+        std::uint32_t kind{0};      // 0 = Attention (full or sliding window), 1 = RG-LRU SSM
+        std::uint32_t window{0};    // For kind == 0: 0 = full causal, >0 = sliding window width
+        std::uint32_t attnSlot{0};  // Compact slot in KV cache among attention layers
+        std::uint32_t ssmDim{0};    // For kind == 1: SSM channel width
+        std::uint32_t convK{0};     // For kind == 1: causal depthwise conv kernel size
+        std::uint32_t ffnDim{0};    // Per-layer SwiGLU FFN width
+        std::size_t ssmHOff{0};     // Offset into State::ssmH
+        std::size_t ssmConvOff{0};  // Offset into State::ssmConv
         const float* attnNorm{nullptr};
+        // kind == 0 (Attention)
         const std::int8_t* wqkv{nullptr};
         const float* wqkvScale{nullptr};
         const std::int8_t* wo{nullptr};
         const float* woScale{nullptr};
+        // kind == 1 (RG-LRU SSM)
+        const std::int8_t* win{nullptr};
+        const float* winScale{nullptr};
+        const float* convW{nullptr};
+        const float* convB{nullptr};
+        const std::int8_t* wai{nullptr};
+        const float* waiScale{nullptr};
+        const float* waiBias{nullptr};
+        const float* decayRate{nullptr};
+        const std::int8_t* wout{nullptr};
+        const float* woutScale{nullptr};
+        // Shared SwiGLU FFN
         const float* ffnNorm{nullptr};
         const std::int8_t* wgu{nullptr};
         const float* wguScale{nullptr};
@@ -145,18 +169,16 @@ private:
     [[nodiscard]] State StartTransformer(std::wstring_view context, std::vector<float>& ctxK, std::vector<float>& ctxV,
                                          std::size_t& ctxLen, Scratch& scratch) const;
     [[nodiscard]] State Step(const State& state, std::uint32_t piece, Scratch& scratch) const;
-    [[nodiscard]] State StepTransformer(std::uint32_t piece, std::size_t pos, const float* ctxK, const float* ctxV,
-                                        std::size_t ctxLen, const std::vector<const float*>& histK,
-                                        const std::vector<const float*>& histV, Scratch& scratch) const;
-    // Batched Transformer forward pass sharing weight loads across `pieces.size()`
-    // tokens. When `causalChain` is true, item b attends over ctx + histK[0] +
-    // items 0..b (for context prefill or unbranched prefix chains); otherwise
-    // item b attends over ctx + histK[b] + item b (for independent trie siblings).
+    // Batched Transformer / Hybrid-SSM forward pass sharing weight loads across
+    // `pieces.size()` tokens. When `causalChain` is true, item b follows item
+    // b - 1 starting from `parentStates[0]` (context prefill or unbranched
+    // prefix chain); otherwise item b branches from `parentStates[b]`.
     [[nodiscard]] std::vector<State> StepTransformerBatch(std::span<const std::uint32_t> pieces,
                                                           std::span<const std::size_t> positions, const float* ctxK,
                                                           const float* ctxV, std::size_t ctxLen,
                                                           const std::vector<std::vector<const float*>>& histK,
                                                           const std::vector<std::vector<const float*>>& histV,
+                                                          std::span<const State* const> parentStates,
                                                           bool causalChain, Scratch& scratch) const;
     [[nodiscard]] double ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept;
     [[nodiscard]] bool IsBytePiece(std::uint32_t piece) const noexcept {
@@ -178,6 +200,8 @@ private:
     bool selfNormalized_{false};
     std::uint32_t vocab_{0}, embed_{0}, hidden_{0};
     std::uint32_t layers_{0}, heads_{0}, kvHeads_{0}, headDim_{0}, kvDim_{0}, ffnDim_{0};
+    std::uint32_t attnLayers_{0}, ssmLayers_{0};
+    std::size_t ssmStateSize_{0}, ssmConvSize_{0};
     std::uint32_t contextPieces_{24}, maxSeq_{128};
     float ropeTheta_{10000.0f};
     float scale_{0}, weight_{0}, rampChars_{0}, margin_{0}, unknownScore_{0};
