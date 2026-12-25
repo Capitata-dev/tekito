@@ -647,6 +647,25 @@ function DictionaryPage({ settings, setSetting, runAction, setConfirm, japanese,
   const t = useText();
   const d = t.dictionary;
   const l = t.learningList;
+  const [jaQuery, setJaQuery] = useState("");
+  const [jaFilter, setJaFilter] = useState("all");
+  const hasJaGroups = useMemo(
+    () => japaneseWords.some((w) => w.action === "auto" || w.action === "suppress"),
+    [japaneseWords],
+  );
+  const filteredJa = useMemo(() => {
+    const needle = jaQuery.trim().toLowerCase();
+    return japaneseWords.filter((word) => {
+      if (jaFilter === "auto" && word.action !== "auto") return false;
+      if (jaFilter === "suppress" && word.action !== "suppress") return false;
+      if (jaFilter === "manual" && (word.action === "auto" || word.action === "suppress")) return false;
+      return !needle || `${word.reading} ${word.surface}`.toLowerCase().includes(needle);
+    });
+  }, [japaneseWords, jaQuery, jaFilter]);
+  const pinJapaneseWord = (word) => runAction("japaneseWords.save", {
+    reading: word.reading, surface: word.surface, kind: word.kind || "noun", action: "first",
+    originalReading: word.reading, originalSurface: word.surface,
+  }, t.japaneseWords.pinned);
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -700,20 +719,51 @@ function DictionaryPage({ settings, setSetting, runAction, setConfirm, japanese,
           <Row icon="book" title={d.japaneseWords.title} description={d.japaneseWords.description}
             sub={(
               <>
+                {hasJaGroups && (
+                  <div className="list-search" style={{ marginBottom: 8 }}>
+                    <Segmented label={d.japaneseWords.title} value={jaFilter}
+                      options={[
+                        ["all", t.japaneseWords.filters.all],
+                        ["manual", t.japaneseWords.filters.manual],
+                        ["auto", t.japaneseWords.filters.auto],
+                        ["suppress", t.japaneseWords.filters.suppress],
+                      ]}
+                      onChange={setJaFilter} />
+                  </div>
+                )}
+                {japaneseWords.length > 5 && (
+                  <div className="list-search">
+                    <TextBox aria-label={t.japaneseWords.search} placeholder={t.japaneseWords.search} value={jaQuery}
+                      onChange={(event) => setJaQuery(event.target.value)}
+                      before={<Symbol name="search" size={18} />} />
+                  </div>
+                )}
                 <ul className="list" aria-label={d.japaneseWords.title}>
-                  {japaneseWords.map((word) => (
+                  {filteredJa.map((word) => (
                     <li key={`${word.reading}\u0001${word.surface}`}>
                       <span className="reading">{word.reading}</span>
                       <button type="button" className="text" style={{ border: 0, background: "none", textAlign: "left", padding: 0 }}
                         onClick={() => setModal({ japanese: true, mode: "edit", word })}>{word.surface}</button>
-                      <span className="tag">{word.action === "suppress" ? t.japaneseWords.actions.suppress.label : t.japaneseWords.kinds[word.kind] || word.kind}</span>
+                      <span className="tag">
+                        {word.action === "suppress"
+                          ? t.japaneseWords.actions.suppress.label
+                          : word.action === "auto"
+                            ? t.japaneseWords.autoTag
+                            : t.japaneseWords.kinds[word.kind] || word.kind}
+                      </span>
+                      {word.action === "auto" && (
+                        <IconButton icon="keep" label={t.japaneseWords.pinLabel(word.surface)}
+                          onClick={() => pinJapaneseWord(word)} />
+                      )}
                       <IconButton icon="close" label={t.words.removeLabel(word.surface)}
                         onClick={() => askDelete(t.japaneseWords.removeTitle, t.japaneseWords.removeMessage(word.surface),
                           () => runAction("japaneseWords.delete", { reading: word.reading, surface: word.surface }, t.japaneseWords.removed))} />
                     </li>
                   ))}
                 </ul>
-                {japaneseWords.length === 0 && <p className="list-empty">{t.japaneseWords.empty}</p>}
+                {filteredJa.length === 0 && (
+                  <p className="list-empty">{japaneseWords.length === 0 ? t.japaneseWords.empty : t.words.noMatch}</p>
+                )}
               </>
             )}>
             <Button variant="primary" onClick={() => setModal({ japanese: true, mode: "new", word: {} })}>{t.add}</Button>
@@ -1010,9 +1060,9 @@ function DictionaryForm({ entry, onSave, onCancel }) {
 // the form lists them, and what converting does with it.
 const japaneseKinds = ["noun", "proper-noun", "person", "surname", "given-name", "place", "organization",
   "suru-noun", "symbol", "interjection"];
-const japaneseActions = ["first", "suggest", "suppress"];
-// A reading: hiragana, or katakana (the host makes it hiragana).
-const readingPattern = /^[ぁ-ゖァ-ヶーゝゞ]+$/;
+const japaneseActions = ["first", "auto", "suggest", "suppress"];
+// A reading: hiragana, katakana, digits, or symbols (no whitespace or Latin letters).
+const readingPattern = /^[ぁ-ゖァ-ヶーゝゞ0-9０-９!-\/:-@\[-\`\{-\~！-／：-＠［-｀｛-～]{1,32}$/;
 
 function JapaneseWordForm({ word, onSave, onCancel }) {
   const t = useText();

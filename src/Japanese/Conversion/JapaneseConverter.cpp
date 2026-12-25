@@ -1198,6 +1198,31 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     }
                 }
             }
+            if (kanaTail && user) {
+                const std::uint16_t tailLeft = nodes[path[first + 1]].left;
+                const auto addUserHead = [&](const std::vector<JapaneseUserDictionary::Entry>* list, bool contextual) {
+                    if (!list) return;
+                    std::size_t at = std::min<std::size_t>(1, phrase.candidates.size());
+                    for (const auto& word : *list) {
+                        const std::wstring text = word.surface + tailText;
+                        if (has(text)) continue;
+                        std::int64_t cost = matrix_.Cost(leftContext, word.left) + word.cost +
+                                            matrix_.Cost(word.right, tailLeft) + tailCost;
+                        if (contextual && !phrase.candidates.empty()) {
+                            cost = std::min(cost, phrase.candidates.front().cost + 800);
+                        }
+                        PhraseCandidate candidate{text, cost, PhraseCandidate::Kind::Dictionary, false};
+                        candidate.rightId = nodes[path[end - 1]].right;
+                        const auto pos = contextual ? std::min(at++, phrase.candidates.size()) : 0;
+                        heads.insert(heads.begin() + static_cast<std::ptrdiff_t>(pos),
+                                     topics && LanguageModel::IsContentWord(word.surface) ? word.surface : std::wstring{});
+                        counters.insert(counters.begin() + static_cast<std::ptrdiff_t>(pos), std::wstring{});
+                        phrase.candidates.insert(phrase.candidates.begin() + static_cast<std::ptrdiff_t>(pos),
+                                                 std::move(candidate));
+                    }
+                };
+                addUserHead(user->Contextual(headReading), true);
+            }
         }
         if (topics && !heads.empty() && (!heads.front().empty() || !counters.front().empty())) {
             // When the first choice stands on a content word, the candidates
@@ -1375,6 +1400,28 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
             });
             phrase.candidates.insert(phrase.candidates.begin(), std::make_move_iterator(userFirst.begin()),
                                      std::make_move_iterator(userFirst.end()));
+        }
+
+        // Auto-learned contextual words enter near the top with a modest cost
+        // margin so the neural sentence reranker can choose them when context
+        // fits without blindly overriding everyday homophones.
+        if (const auto* words = user ? user->Contextual(phraseReading) : nullptr) {
+            std::size_t at = std::min<std::size_t>(1, phrase.candidates.size());
+            const std::int64_t frontCost = phrase.candidates.empty() ? 0 : phrase.candidates.front().cost;
+            for (const auto& word : *words) {
+                const auto found = std::find_if(phrase.candidates.begin(), phrase.candidates.end(),
+                                                [&](const PhraseCandidate& c) { return c.text == word.surface; });
+                const auto index = static_cast<std::size_t>(found - phrase.candidates.begin());
+                if (found != phrase.candidates.end() && index < at) continue;
+                std::int64_t cost = matrix_.Cost(leftContext, word.left) + word.cost +
+                                    matrix_.Cost(word.right, rightContext);
+                if (!phrase.candidates.empty()) cost = std::min(cost, frontCost + 800);
+                PhraseCandidate candidate{word.surface, cost, PhraseCandidate::Kind::Dictionary, false};
+                candidate.rightId = word.right;
+                if (found != phrase.candidates.end()) phrase.candidates.erase(found);
+                phrase.candidates.insert(phrase.candidates.begin() + static_cast<std::ptrdiff_t>(at++),
+                                         std::move(candidate));
+            }
         }
 
         // The words only to offer come second (moved there if the

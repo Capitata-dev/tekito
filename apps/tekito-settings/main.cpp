@@ -1,6 +1,7 @@
 // TEKITO.exe's Settings mode: the command-line tasks (the installer's and
 // uninstaller's), then the window (SettingsApp.h).
 
+#include "apps/tekito-settings/QuickRegister.h"
 #include "apps/tekito-settings/SettingsApp.h"
 
 using namespace tekito::settings;
@@ -104,6 +105,7 @@ std::optional<int> InstallAiFromCommandLine() {
 }  // namespace
 
 int RunTekitoSettings(HINSTANCE instance) {
+    if (const auto quick = RunQuickRegisterFromCommandLine(instance)) return *quick;
     if (const auto companion = RunCompanionFromCommandLine()) return *companion;
     if (const auto exported = ExportDictionariesFromCommandLine()) return *exported;
     if (const auto erased = EraseUserDataFromCommandLine()) return *erased;

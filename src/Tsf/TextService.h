@@ -5,6 +5,7 @@
 #include "Modes/Auto/EnglishTyping.h"
 #include "Modes/Mix/MixComposer.h"
 #include "English/UserLearning.h"
+#include "Japanese/Learning/ReconstructLearner.h"
 #include "Keys/Keymap.h"
 #include "Tsf/CandidateListElement.h"
 #include "Tsf/CandidateWindow.h"
@@ -185,6 +186,10 @@ private:
     void UpdateKanaInputKey(bool on);
     void ToggleKanaInput(ITfContext* context);
     bool kanaInputKeyPreserved_{false};
+    // Ctrl+F7: open quick word registration with selected text.
+    void UpdateQuickRegisterKey(bool on);
+    void OpenQuickRegister(ITfContext* context);
+    bool quickRegisterKeyPreserved_{false};
     // Mirrors the mode in the open/close compartment, and in the Japanese
     // profile also in the conversion-mode compartment.
     void SyncModeCompartments();
@@ -440,11 +445,16 @@ private:
     // The text the composer committed last (see CheckJapaneseContext).
     std::wstring lastJapaneseCommit_;
     japanese::JapaneseLearningStore japaneseLearning_;
+    japanese::ReconstructLearner reconstructLearner_;
+    std::wstring peakJapaneseReading_;
     // The words the user added for Japanese, as stored and as looked up.
     std::vector<japanese::UserWord> japaneseUserWords_;
     japanese::JapaneseUserDictionary japaneseUserDictionary_;
     // Ctrl+Delete hid a word: kept in the user's words as not shown.
     void HideJapaneseWord(const std::wstring& reading, const std::wstring& surface);
+    // Silently stores a reconstructed word as an auto-learned contextual entry.
+    void LearnJapaneseUserWord(const std::wstring& reading, const std::wstring& surface);
+    void FinalizeReconstructBoundary();
     // The postal codes the user added in Settings, if any (reopened with the
     // user's words).
     std::shared_ptr<const japanese::PostalCodes> postalCodes_;

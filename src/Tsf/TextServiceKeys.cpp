@@ -188,6 +188,12 @@ HRESULT TextService::OnPreservedKey(ITfContext* context, REFGUID guid, BOOL* eat
         *eaten = TRUE;
         return S_OK;
     }
+    if (guid == GUID_TekitoQuickRegisterKey) {
+        SyncRuntimeState();
+        OpenQuickRegister(context);
+        *eaten = TRUE;
+        return S_OK;
+    }
     for (std::size_t i = 0; i < preservedChords_.size(); ++i) {
         if (guid != kModeKeyGuids[i]) continue;
         SyncRuntimeState();
@@ -288,11 +294,23 @@ void TextService::NoteTyped(std::wstring_view text) {
 
 void TextService::NotePassedKey(WPARAM key) {
     switch (key) {
-    case VK_RETURN: NoteTyped(L"\n"); break;
-    case VK_SPACE: NoteTyped(L" "); break;
-    case VK_TAB: NoteTyped(L"\t"); break;
+    case VK_RETURN:
+        FinalizeReconstructBoundary();
+        NoteTyped(L"\n");
+        break;
+    case VK_SPACE:
+        FinalizeReconstructBoundary();
+        NoteTyped(L" ");
+        break;
+    case VK_TAB:
+        FinalizeReconstructBoundary();
+        NoteTyped(L"\t");
+        break;
     case VK_BACK:
         if (!typedTail_.empty()) typedTail_.pop_back();
+        if (userSettings_.learningEnabled && !(runtimeMode_ && runtimeMode_->Secret()) && !privateField_) {
+            reconstructLearner_.OnBackspace(GetTickCount64());
+        }
         break;
     case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
     case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
@@ -311,8 +329,10 @@ void TextService::NotePassedKey(WPARAM key) {
                                             keyboardState, buffer, 4, 4, GetKeyboardLayout(0))
                               : 0;
         if (count == 1 && buffer[0] >= 0x20) {
+            FinalizeReconstructBoundary();
             NoteTyped(std::wstring_view(buffer, 1));
         } else {
+            FinalizeReconstructBoundary();
             typedTail_.clear();
             lastJapaneseCommit_.clear();
             ForEachComposer([](auto& composer) { composer.ForgetContext(); });

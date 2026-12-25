@@ -113,14 +113,52 @@ void TextService::ApplyLiveWords() {
 }
 
 void TextService::HideJapaneseWord(const std::wstring& reading, const std::wstring& surface) {
-    japanese::UserWord word{reading, surface, japanese::UserWordKind::Noun, japanese::UserWordAction::Suppress};
-    if (std::find(japaneseUserWords_.begin(), japaneseUserWords_.end(), word) != japaneseUserWords_.end()) return;
-    japaneseUserWords_.push_back(std::move(word));
+    // If the hidden entry was auto-learned, simply forget it rather than
+    // keeping a permanent Suppress rule behind it.
+    const auto autoIt = std::find_if(japaneseUserWords_.begin(), japaneseUserWords_.end(),
+                                     [&](const japanese::UserWord& w) {
+                                         return w.reading == reading && w.surface == surface &&
+                                                w.action == japanese::UserWordAction::Auto;
+                                     });
+    if (autoIt != japaneseUserWords_.end()) {
+        japaneseUserWords_.erase(autoIt);
+    } else {
+        japanese::UserWord word{reading, surface, japanese::UserWordKind::Noun, japanese::UserWordAction::Suppress};
+        if (std::find(japaneseUserWords_.begin(), japaneseUserWords_.end(), word) != japaneseUserWords_.end()) return;
+        japaneseUserWords_.push_back(std::move(word));
+    }
     RefreshJapaneseUserWords();
     // Kept with the user's words (Settings lists it as not shown), and the
     // other apps typing with TEKITO read them again.
     if (settingsRepository_ && settingsRepository_->SaveJapaneseUserWords(japaneseUserWords_) && runtimeMode_) {
         runtimeMode_->NotifyDictionaryChanged();
+    }
+}
+
+void TextService::LearnJapaneseUserWord(const std::wstring& reading, const std::wstring& surface) {
+    if (!userSettings_.learningEnabled || (runtimeMode_ && runtimeMode_->Secret()) || privateField_ || reading.empty() || surface.empty()) {
+        return;
+    }
+    const bool exists = std::any_of(japaneseUserWords_.begin(), japaneseUserWords_.end(),
+                                    [&](const japanese::UserWord& w) {
+                                        return w.reading == reading && w.surface == surface;
+                                    });
+    if (exists) return;
+    japaneseUserWords_.push_back({reading, surface, japanese::UserWordKind::Noun, japanese::UserWordAction::Auto});
+    RefreshJapaneseUserWords();
+    if (settingsRepository_ && settingsRepository_->SaveJapaneseUserWords(japaneseUserWords_) && runtimeMode_) {
+        runtimeMode_->NotifyDictionaryChanged();
+    }
+}
+
+void TextService::FinalizeReconstructBoundary() {
+    peakJapaneseReading_.clear();
+    if (!userSettings_.learningEnabled || (runtimeMode_ && runtimeMode_->Secret()) || privateField_) {
+        reconstructLearner_.Reset();
+        return;
+    }
+    if (const auto learned = reconstructLearner_.OnBoundary(GetTickCount64())) {
+        LearnJapaneseUserWord(learned->reading, learned->surface);
     }
 }
 
@@ -135,6 +173,7 @@ void TextService::SetJapaneseProfile(bool japanese) {
         mix::AttachMixData(mix_);
         RefreshJapaneseUserWords();
     }
+    UpdateQuickRegisterKey(JapaneseModeAvailable());
     SetInputMode(SharedMode());
 }
 
@@ -528,6 +567,111 @@ void TextService::ToggleKanaInput(ITfContext* context) {
     if (settingsRepository_ && settingsRepository_->SaveSettings(userSettings_) && runtimeMode_) {
         runtimeMode_->NotifySettingsChanged();
         runtimeSettingsGeneration_ = runtimeMode_->SettingsGeneration();
+    }
+}
+
+namespace {
+
+constexpr TF_PRESERVEDKEY kQuickRegisterKey{VK_F7, TF_MOD_CONTROL};
+
+class SelectionReadSession final : public ITfEditSession {
+public:
+    SelectionReadSession(ITfContext* context, std::wstring& out) : context_(context), out_(out) {
+        if (context_) context_->AddRef();
+    }
+    ~SelectionReadSession() {
+        if (context_) context_->Release();
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** obj) override {
+        if (!obj) return E_INVALIDARG;
+        *obj = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *obj = static_cast<ITfEditSession*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refCount_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG count = --refCount_;
+        if (count == 0) delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie ec) override {
+        if (!context_) return S_OK;
+        TF_SELECTION sel{};
+        ULONG fetched = 0;
+        if (FAILED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range) {
+            return S_OK;
+        }
+        ComPtr<ITfRange> range;
+        range.Attach(sel.range);
+        wchar_t buffer[65]{};
+        ULONG chars = 0;
+        if (SUCCEEDED(range->GetText(ec, 0, buffer, 64, &chars)) && chars > 0) {
+            out_.assign(buffer, chars);
+        }
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refCount_{1};
+    ITfContext* context_{nullptr};
+    std::wstring& out_;
+};
+
+std::wstring QuoteCommandLineArg(std::wstring_view arg) {
+    std::wstring out = L"\"";
+    for (wchar_t c : arg) {
+        if (c == L'"' || c == L'\r' || c == L'\n') continue;
+        out.push_back(c);
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+}  // namespace
+
+void TextService::UpdateQuickRegisterKey(bool on) {
+    if (ProcessPassesThrough() || !japaneseProfile_) on = false;
+    if (on == quickRegisterKeyPreserved_ || !threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
+    ComPtr<ITfKeystrokeMgr> keystrokeManager;
+    if (FAILED(threadManager_->QueryInterface(IID_PPV_ARGS(keystrokeManager.Put())))) return;
+    if (on) {
+        constexpr wchar_t kDescription[] = L"Register word in TEKITO";
+        (void)keystrokeManager->PreserveKey(clientId_, GUID_TekitoQuickRegisterKey, &kQuickRegisterKey, kDescription,
+                                            static_cast<ULONG>(std::size(kDescription) - 1));
+    } else {
+        (void)keystrokeManager->UnpreserveKey(GUID_TekitoQuickRegisterKey, &kQuickRegisterKey);
+    }
+    quickRegisterKeyPreserved_ = on;
+}
+
+void TextService::OpenQuickRegister(ITfContext* context) {
+    std::wstring selected;
+    if (context && clientId_ != TF_CLIENTID_NULL && !privateField_) {
+        auto* session = new (std::nothrow) SelectionReadSession(context, selected);
+        if (session) {
+            HRESULT hrSession = S_OK;
+            (void)context->RequestEditSession(clientId_, session, TF_ES_SYNC | TF_ES_READ, &hrSession);
+            session->Release();
+        }
+    }
+    while (!selected.empty() && (selected.front() == L' ' || selected.front() == L'\t' || selected.front() == L'\r' || selected.front() == L'\n')) {
+        selected.erase(selected.begin());
+    }
+    while (!selected.empty() && (selected.back() == L' ' || selected.back() == L'\t' || selected.back() == L'\r' || selected.back() == L'\n')) {
+        selected.pop_back();
+    }
+    if (selected.empty() && !privateField_ && !lastJapaneseCommit_.empty() && lastJapaneseCommit_.size() <= 64) {
+        selected = lastJapaneseCommit_;
+    }
+    if (selected.empty()) {
+        RunApp(L"--register");
+    } else {
+        const std::wstring args = L"--register " + QuoteCommandLineArg(selected);
+        RunApp(args.c_str());
     }
 }
 

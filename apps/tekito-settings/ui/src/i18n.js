@@ -343,7 +343,7 @@ const en = {
 
   dictionary: {
     words: "Words",
-    japaneseWords: { title: "Japanese words", description: "Add names and words the dictionary lacks." },
+    japaneseWords: { title: "Japanese words", description: "Add names, phrases, or shortcuts (press Ctrl+F7 while typing to register quickly)." },
     englishWords: { title: "English words", description: "Add words never to fix, and short forms to expand." },
     liveWords: {
       title: "Words from files",
@@ -461,17 +461,23 @@ const en = {
     addTitle: "Add a Japanese word",
     editTitle: "Edit the Japanese word",
     readingLabel: "Reading",
-    readingPlaceholder: "e.g. てきとう",
-    readingHelp: "In hiragana.",
-    readingInvalid: "Use hiragana or katakana only.",
+    readingPlaceholder: "e.g. てきとう, @めあど",
+    readingHelp: "Hiragana, digits, or symbols (up to 32 chars, no spaces).",
+    readingInvalid: "Use hiragana, katakana, digits, or symbols only (no spaces or Latin letters).",
     surfaceLabel: "Word",
     surfacePlaceholder: "e.g. TEKITO",
     actionLabel: "When converting",
     actions: {
       first: { label: "First", help: "Comes first when converted." },
+      auto: { label: "Context", help: "Chosen automatically when it fits the sentence context." },
       suggest: { label: "Candidate", help: "Shown as a candidate." },
       suppress: { label: "Never", help: "Never shown for this reading." },
     },
+    filters: { all: "All", manual: "Registered", auto: "Auto-learned", suppress: "Hidden" },
+    autoTag: "Auto",
+    pinLabel: (surface) => `Pin ${surface} as first choice`,
+    pinned: "Pinned to user dictionary",
+    search: "Search Japanese words",
     kindLabel: "Part of speech",
     kinds: {
       noun: "Noun", "proper-noun": "Proper noun", person: "Person's name", surname: "Surname", "given-name": "Given name",
@@ -824,7 +830,7 @@ const ja = {
 
   dictionary: {
     words: "単語",
-    japaneseWords: { title: "日本語の単語", description: "人名や辞書にない語を登録できます" },
+    japaneseWords: { title: "日本語の単語", description: "人名や辞書にない語、略語を登録できます（入力中は Ctrl+F7 で即登録）" },
     englishWords: { title: "英語の単語", description: "修正させたくない語や、略語の展開を登録できます" },
     liveWords: {
       title: "ファイルの単語",
@@ -942,17 +948,23 @@ const ja = {
     addTitle: "日本語の単語を追加",
     editTitle: "日本語の単語を編集",
     readingLabel: "読み",
-    readingPlaceholder: "例：てきとう",
-    readingHelp: "ひらがなで登録できます。",
-    readingInvalid: "ひらがなとカタカナ以外は使えません。",
+    readingPlaceholder: "例：てきとう、@めあど",
+    readingHelp: "ひらがな・数字・記号が使えます（スペースや英字は不可・32文字まで）。",
+    readingInvalid: "ひらがな・カタカナ・数字・記号以外は使えません（スペースや英字は不可）。",
     surfaceLabel: "単語",
     surfacePlaceholder: "例：TEKITO",
     actionLabel: "変換時",
     actions: {
       first: { label: "第1候補", help: "変換すると第1候補に表示されます。" },
+      auto: { label: "文脈で判断", help: "前後の文脈に合うときに自動で選ばれます。" },
       suggest: { label: "候補に表示", help: "候補に表示されます。" },
       suppress: { label: "表示しない", help: "この読みでは候補に表示されません。" },
     },
+    filters: { all: "すべて", manual: "登録済み", auto: "自動学習", suppress: "非表示" },
+    autoTag: "自動学習",
+    pinLabel: (surface) => `「${surface}」を第1候補に固定`,
+    pinned: "第1候補に固定しました",
+    search: "日本語の単語を検索",
     kindLabel: "品詞",
     kinds: {
       noun: "名詞", "proper-noun": "固有名詞", person: "人名", surname: "姓", "given-name": "名", place: "地名",

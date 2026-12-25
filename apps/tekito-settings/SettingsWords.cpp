@@ -179,18 +179,10 @@ bool SettingsApp::SaveRomaji(const std::vector<tekito::japanese::RomajiTable::Ch
     return true;
 }
 
-// A reading in hiragana: katakana becomes hiragana; anything else is
-// not a reading.
+// Normalizes a reading: hiragana/katakana and ASCII/symbol shorthand (e.g.
+// "@mail", ";;", "0120") are accepted for snippets and shortcuts.
 std::optional<std::wstring> SettingsApp::HiraganaReading(std::wstring_view text) {
-    std::wstring reading;
-    for (wchar_t c : text) {
-        if (c >= 0x30A1 && c <= 0x30F6) c = static_cast<wchar_t>(c - 0x60);
-        const bool kana = (c >= 0x3041 && c <= 0x3096) || c == 0x30FC || c == 0x309D || c == 0x309E;
-        if (!kana) return std::nullopt;
-        reading.push_back(c);
-    }
-    if (reading.empty()) return std::nullopt;
-    return reading;
+    return tekito::japanese::NormalizeUserReading(text);
 }
 
 // Adds a word, or replaces the one named by originalReading and
@@ -202,7 +194,8 @@ bool SettingsApp::SaveJapaneseWordFromMessage(const WebMessage& message, std::ws
     const auto action = tekito::japanese::ActionFromName(message.String(L"action"))
                             .value_or(tekito::japanese::UserWordAction::First);
     if (!reading) {
-        error = Text(L"The reading is needed in hiragana.", L"読みはひらがなで登録できます。");
+        error = Text(L"The reading accepts hiragana, numbers, or ASCII symbols (1–32 chars, no spaces).",
+                     L"読みにはひらがな・英数字・記号が使えます（スペース不可・32文字まで）。");
         return false;
     }
     if (surface.empty() || !kind) {

@@ -58,6 +58,7 @@ add_executable(TEKITO WIN32
     apps/tekito-settings/Companion.cpp
     apps/tekito-settings/CompanionBubble.cpp
     apps/tekito-settings/CompanionLookup.cpp
+    apps/tekito-settings/QuickRegister.cpp
     assets/tekito_app.rc
 )
 target_include_directories(TEKITO PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src third_party/webview2/include)

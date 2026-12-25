@@ -41,6 +41,8 @@ extern const GUID GUID_TekitoDisplayAttributeHeld;
 extern const GUID GUID_TekitoDisplayAttributePending;
 // Alt+カタカナひらがな (the ローマ字 key): かな入力 on or off.
 extern const GUID GUID_TekitoKanaInputKey;
+// Ctrl+F7: quick word registration (pre-filled with selected text).
+extern const GUID GUID_TekitoQuickRegisterKey;
 
 // The keys with Ctrl, Alt or Windows that switch modes, one each: TSF
 // sends those to a text service only as preserved keys (the first is the

@@ -36,10 +36,15 @@ enum class UserWordAction : std::uint8_t {
     First,     // converting its reading gives it first
     Suggest,   // offered in the list, second; the conversion is not changed
     Suppress,  // never offered for its reading (a wrong conversion to hide)
+    Auto,      // auto-learned from user edits; enters the lattice so context decides
 };
 
 [[nodiscard]] std::wstring_view ActionName(UserWordAction action) noexcept;
 [[nodiscard]] std::optional<UserWordAction> ActionFromName(std::wstring_view name) noexcept;
+// Normalizes a Japanese user dictionary reading: hiragana, katakana (to
+// hiragana), and printable ASCII/symbol shorthand (full-width ASCII to
+// half-width lowercase), 1..32 chars with no whitespace/control chars.
+[[nodiscard]] std::optional<std::wstring> NormalizeUserReading(std::wstring_view text);
 
 // A word the user added: its hiragana reading and how it is written.
 struct UserWord {
@@ -83,17 +88,20 @@ public:
         std::uint16_t left{0};
         std::uint16_t right{0};
         std::int32_t cost{0};
+        bool contextual{false};
     };
 
     // Words to offer whose kind has no part of speech are left out.
     void Set(const std::vector<UserWord>& words, const UserPartsOfSpeech& parts);
     [[nodiscard]] bool Empty() const noexcept {
-        return byReading_.empty() && suggested_.empty() && suppressed_.empty();
+        return byReading_.empty() && contextual_.empty() && suggested_.empty() && suppressed_.empty();
     }
     [[nodiscard]] std::size_t Size() const noexcept { return size_; }
 
     // The words to give first, read exactly `reading`.
     [[nodiscard]] const std::vector<Entry>* Exact(std::wstring_view reading) const;
+    // Auto-learned words read exactly `reading`, scored in context.
+    [[nodiscard]] const std::vector<Entry>* Contextual(std::wstring_view reading) const;
     // The words only to offer, read exactly `reading`.
     [[nodiscard]] const std::vector<Entry>* Suggested(std::wstring_view reading) const;
     // Whether `surface` is never to be offered for `reading`.
@@ -104,7 +112,11 @@ public:
     void ForEachPrefixOf(std::wstring_view text, Found&& found) const {
         const std::size_t longest = std::min(longest_, text.size());
         for (std::size_t length = 1; length <= longest; ++length) {
-            if (const auto* entries = Exact(text.substr(0, length))) {
+            const auto slice = text.substr(0, length);
+            if (const auto* entries = Exact(slice)) {
+                for (const auto& entry : *entries) found(length, entry);
+            }
+            if (const auto* entries = Contextual(slice)) {
                 for (const auto& entry : *entries) found(length, entry);
             }
         }
@@ -115,6 +127,7 @@ public:
 
 private:
     std::map<std::wstring, std::vector<Entry>, std::less<>> byReading_;
+    std::map<std::wstring, std::vector<Entry>, std::less<>> contextual_;
     std::map<std::wstring, std::vector<Entry>, std::less<>> suggested_;
     std::map<std::wstring, std::vector<std::wstring>, std::less<>> suppressed_;
     std::size_t longest_{0};

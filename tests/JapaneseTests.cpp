@@ -6,6 +6,7 @@
 #include "Modes/Mix/MixComposer.h"
 #include "Japanese/Dictionary/JapaneseDictionary.h"
 #include "Japanese/Learning/JapaneseLearning.h"
+#include "Japanese/Learning/ReconstructLearner.h"
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
 #include "Japanese/Slips/KeyConverter.h"
 #include "Japanese/Conversion/LanguageModel.h"
@@ -4300,6 +4301,143 @@ void TestCandidateScrollAndOrdering(const RomajiTable& table, const MiniPack& pa
     }
 }
 
+void TestReconstructLearnerAndDictOverhaul(const RomajiTable& table, const MiniPack& pack) {
+    using namespace tekito::japanese;
+    // 1. ReconstructLearner: discard "さいこう" -> commit "再度"+BS -> commit "校正"+BS -> "再校"
+    {
+        tekito::japanese::ReconstructLearner learner;
+        learner.OnCancelComposition(L"さいこう", 1000);
+        Require(!learner.OnCommit(L"さいど", L"再度", 2000).has_value(), "first piece waits");
+        learner.OnBackspace(2200);
+        Require(!learner.OnCommit(L"こうせい", L"校正", 3000).has_value(), "second piece waits before trim");
+        learner.OnBackspace(3200);
+        // Continuing with a particle ("をする") emits the assembled word cleanly.
+        const auto learned = learner.OnCommit(L"をする", L"をする", 4000);
+        Require(learned.has_value(), "reconstructed word emitted before unrelated continuation");
+        RequireText(learned->reading, L"さいこう", "learned reading matches discarded target");
+        RequireText(learned->surface, L"再校", "learned surface is trimmed reconstruction");
+    }
+    // 2. ReconstructLearner: split commit ("さい" -> "再" + "こう" -> "校") + boundary
+    {
+        tekito::japanese::ReconstructLearner learner;
+        learner.OnCancelComposition(L"さいこう", 1000);
+        Require(!learner.OnCommit(L"さい", L"再", 2000).has_value(), "first split piece waits");
+        Require(!learner.OnCommit(L"こう", L"校", 3000).has_value(), "second split piece waits for boundary");
+        const auto learned = learner.OnBoundary(3500);
+        Require(learned.has_value() && learned->reading == L"さいこう" && learned->surface == L"再校",
+                "split commit learns reconstructed word on boundary");
+    }
+    // 3. ReconstructLearner: commit wrong candidate ("最高"), backspace all, then reconstruct ("再校")
+    {
+        tekito::japanese::ReconstructLearner learner;
+        Require(!learner.OnCommit(L"さいこう", L"最高", 1000).has_value(), "normal commit does not emit");
+        learner.OnBackspace(1200);
+        learner.OnBackspace(1400);
+        (void)learner.OnCommit(L"さいど", L"再度", 2000);
+        learner.OnBackspace(2200);
+        (void)learner.OnCommit(L"こうせい", L"校正", 3000);
+        learner.OnBackspace(3200);
+        const auto learned = learner.OnBoundary(3600);
+        Require(learned.has_value() && learned->reading == L"さいこう" && learned->surface == L"再校",
+                "post-commit full backspace triggers reconstruction learning");
+    }
+    // 4. ReconstructLearner: rendaku match ("ほんばこ" <- "ほん" + "はこ")
+    {
+        tekito::japanese::ReconstructLearner learner;
+        learner.OnCancelComposition(L"ほんばこ", 1000);
+        (void)learner.OnCommit(L"ほん", L"本", 1500);
+        (void)learner.OnCommit(L"はこ", L"箱", 2000);
+        const auto learned = learner.OnBoundary(2500);
+        Require(learned.has_value() && learned->reading == L"ほんばこ" && learned->surface == L"本箱",
+                "rendaku reading overlap is accepted");
+    }
+    // 5. ReconstructLearner: rejects unrelated retype, timeout, and identical rewrite
+    {
+        tekito::japanese::ReconstructLearner learner;
+        learner.OnCancelComposition(L"きょうは", 1000);
+        (void)learner.OnCommit(L"あした", L"明日", 1500);
+        learner.OnBackspace(1600);
+        (void)learner.OnCommit(L"てんき", L"天気", 2000);
+        learner.OnBackspace(2100);
+        Require(!learner.OnBoundary(2500).has_value(), "unrelated retype is rejected");
+
+        learner.OnCancelComposition(L"さいこう", 1000);
+        (void)learner.OnCommit(L"さい", L"再", 40000);
+        (void)learner.OnCommit(L"こう", L"校", 41000);
+        Require(!learner.OnBoundary(42000).has_value(), "timed-out reconstruction is rejected");
+
+        (void)learner.OnCommit(L"さいこう", L"最高", 1000);
+        learner.OnBackspace(1100);
+        learner.OnBackspace(1200);
+        (void)learner.OnCommit(L"さい", L"最", 1500);
+        (void)learner.OnCommit(L"こう", L"高", 1800);
+        Require(!learner.OnBoundary(2000).has_value(), "retyping identical discarded surface is ignored");
+    }
+    // 6. Flexible readings & UserWordAction::Auto contextual dictionary entries
+    {
+        using tekito::japanese::NormalizeUserReading;
+        Require(NormalizeUserReading(L"テキトウ") == std::optional<std::wstring>(L"てきとう"),
+                "katakana reading normalizes to hiragana");
+        Require(NormalizeUserReading(L"＠めあど") == std::optional<std::wstring>(L"@めあど"),
+                "full-width symbol shorthand normalizes to half-width");
+        Require(NormalizeUserReading(L"0120") == std::optional<std::wstring>(L"0120"),
+                "numeric shorthand reading is accepted");
+        Require(!NormalizeUserReading(L"a b").has_value() && !NormalizeUserReading(L"abc").has_value() &&
+                    !NormalizeUserReading(L"東京").has_value(),
+                "spaces, Latin letters, and kanji are rejected as Japanese readings");
+
+        const auto parts = UserPartsOfSpeech::Parse("noun\t1\t1\t4000\n");
+        JapaneseUserDictionary dict;
+        dict.Set({{L"@めあど", L"user@example.com", UserWordKind::Noun, UserWordAction::First},
+                  {L"さいこう", L"再校", UserWordKind::Noun, UserWordAction::Auto}},
+                 parts);
+        const auto* mail = dict.Exact(L"＠めあど");
+        Require(mail && mail->size() == 1 && mail->front().surface == L"user@example.com",
+                "full-width symbol lookup matches normalized shorthand entry");
+        const auto* ctx = dict.Contextual(L"さいこう");
+        Require(ctx && ctx->size() == 1 && ctx->front().surface == L"再校" && ctx->front().contextual,
+                "auto-learned word stored as contextual entry");
+        Require(dict.Exact(L"さいこう") == nullptr, "contextual auto word does not force Exact/First");
+        bool prefixHit = false;
+        dict.ForEachPrefixOf(L"さいこうをする", [&](std::size_t len, const JapaneseUserDictionary::Entry& e) {
+            if (len == 4 && e.surface == L"再校" && e.contextual) prefixHit = true;
+        });
+        Require(prefixHit, "contextual auto word enters lattice via ForEachPrefixOf");
+    }
+    // 7. Punctuation fixes: 0.0.0 + .0 -> .0 at #1, and leading 。 skipped on focus
+    {
+        JapaneseConverter converter(pack.dictionary, pack.matrix);
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetHalfWidthDigits(true);
+        composer.SetPrecedingText(L"0.0.0");
+        Type(composer, L".0");
+        RequireText(composer.Preedit(), L".0", "leading period before digit after 0.0.0 becomes decimal dot");
+        composer.Convert();
+        RequireText(composer.Preedit(), L".0", "0.0.0 followed by .0 converts with .0 first");
+
+        composer.Clear();
+        composer.SetHalfWidthDigits(false);
+        composer.SetPrecedingText(L"0.0.0");
+        Type(composer, L".0");
+        RequireText(composer.Preedit(), L"．０", "full-width digit mode uses full-width decimal point");
+        composer.SetHalfWidthDigits(true);
+
+        composer.Clear();
+        composer.SetPrecedingText(L"2026");
+        Type(composer, L".");
+        RequireText(composer.Preedit(), L"。", "lone period after year stays Japanese period");
+
+        composer.Clear();
+        composer.SetPrecedingText(L"こんにちは");
+        Type(composer, L".kikai");
+        composer.Convert();
+        const auto segs = composer.Segments();
+        Require(segs.size() >= 2 && !segs[0].focused && segs[1].focused,
+                "initial conversion focus skips leading punctuation phrase");
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -4350,6 +4488,7 @@ int main(int argc, char** argv) {
     TestKanjiSets();
     TestMeanings();
     TestCandidateScrollAndOrdering(*table, *pack);
+    TestReconstructLearnerAndDictOverhaul(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;
