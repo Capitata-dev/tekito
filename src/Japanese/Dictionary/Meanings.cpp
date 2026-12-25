@@ -9,13 +9,94 @@
 namespace tekito::japanese {
 namespace {
 
-constexpr std::size_t kMaxSenses = 4;
+constexpr std::size_t kMaxSenses = 3;
 constexpr std::size_t kMaxEnglishWord = 48;
+constexpr std::size_t kMaxSenseChars = 90;
 // Endings that make a dictionary form from an inflected stem: 会っ(た) ->
 // 会う, 食べ(ました) -> 食べる, 高(かった) -> 高い.
 constexpr std::array<wchar_t, 11> kEndings{L'う', L'く', L'ぐ', L'す', L'つ', L'ぬ', L'ぶ', L'む', L'る', L'い', L'だ'};
 
 bool IsHiragana(wchar_t c) noexcept { return c >= 0x3041 && c <= 0x309F; }
+bool IsKana(wchar_t c) noexcept { return IsHiragana(c) || (c >= 0x30A1 && c <= 0x30FF) || c == L'ー'; }
+
+// Returns the valid dictionary-form endings when `dropped` was the first
+// hiragana stripped right after `stem` (prevents cross-row false matches like
+// 詰り -> 詰む while keeping 会った -> 会う, 行った -> 行く, 食べました -> 食べる).
+std::vector<wchar_t> EndingsForDropped(wchar_t dropped, bool firstDrop) {
+    if (!firstDrop) return {kEndings.begin(), kEndings.end()};
+    switch (dropped) {
+    case L'い': return {L'う', L'く', L'ぐ', L'い', L'る'};  // 書いた / 泳いだ / 高い / 会い
+    case L'き': return {L'く', L'る'};
+    case L'ぎ': return {L'ぐ', L'る'};
+    case L'し': return {L'す', L'る'};
+    case L'ち': return {L'つ', L'る'};
+    case L'に': return {L'ぬ', L'る'};
+    case L'び': return {L'ぶ', L'る'};
+    case L'み': return {L'む', L'る'};
+    case L'り': return {L'る'};
+    case L'っ': return {L'う', L'く', L'つ', L'る'};  // 会った / 行った / 立った / 取った
+    case L'ん': return {L'ぬ', L'ぶ', L'む'};
+    case L'か': return {L'い', L'く'};  // 高かった / 書かない
+    case L'く': return {L'い', L'く'};  // 高く
+    case L'け': return {L'く', L'る'};
+    case L'げ': return {L'ぐ', L'る'};
+    case L'せ': return {L'す', L'る'};
+    case L'て': return {L'つ', L'る'};
+    case L'ね': return {L'ぬ', L'る'};
+    case L'べ': return {L'ぶ', L'る'};
+    case L'め': return {L'む', L'る'};
+    case L'れ': return {L'る'};
+    case L'わ': return {L'う'};
+    case L'え': return {L'う', L'る'};
+    case L'さ': return {L'す', L'い'};
+    case L'た': return {L'つ', L'る'};
+    case L'な': return {L'ぬ', L'だ'};
+    case L'ば': return {L'ぶ'};
+    case L'ま': return {L'む'};
+    case L'ら': return {L'る'};
+    default: return {L'る', L'い', L'だ'};
+    }
+}
+
+// Removes dictionary-internal date tags like "[720年～]" and trims excess length
+// so candidate popups stay concise and scannable while typing.
+std::wstring PolishSense(std::wstring text) {
+    for (std::size_t open = text.find(L'['); open != std::wstring::npos; open = text.find(L'[', open)) {
+        const std::size_t close = text.find(L']', open + 1);
+        if (close == std::wstring::npos) break;
+        const std::wstring_view inside(text.data() + open + 1, close - open - 1);
+        if (inside.find(L'年') != std::wstring_view::npos || inside.find(L"世紀") != std::wstring_view::npos) {
+            text.erase(open, close - open + 1);
+            continue;
+        }
+        open = close + 1;
+    }
+    while (!text.empty() && (text.back() == L' ' || text.back() == L'　')) text.pop_back();
+    if (text.size() > kMaxSenseChars) {
+        text.resize(kMaxSenseChars - 1);
+        while (!text.empty() && (text.back() == L' ' || text.back() == L'、' || text.back() == L'。' ||
+                                 text.back() == L',' || text.back() == L';')) {
+            text.pop_back();
+        }
+        text.push_back(L'…');
+    }
+    return text;
+}
+
+// True for archaic or pure inflection-note senses that should be ranked after
+// everyday definitions when a word has other senses.
+bool IsSecondarySense(std::wstring_view sense) noexcept {
+    if (sense.find(L"古用") != std::wstring_view::npos || sense.find(L"古語") != std::wstring_view::npos ||
+        sense.find(L"廃語") != std::wstring_view::npos) {
+        return true;
+    }
+    for (const std::wstring_view suffix :
+         {L"の連用形。", L"の連用形", L"の未然形。", L"の未然形", L"の終止形。", L"の終止形",
+          L"の連体形。", L"の連体形", L"の仮定形。", L"の仮定形", L"の命令形。", L"の命令形"}) {
+        if (sense.ends_with(suffix)) return true;
+    }
+    return false;
+}
 
 bool IsLatinWord(std::wstring_view text) noexcept {
     return !text.empty() && std::all_of(text.begin(), text.end(), [](wchar_t c) {
@@ -163,6 +244,11 @@ std::optional<Meaning> MeaningDictionary::Lookup(std::wstring_view text, std::ws
     if (text.empty()) return std::nullopt;
     try {
         if (IsLatinWord(text)) {
+            // Single Latin letters ("a", "i", "x", "s") produce noisy unit /
+            // abbreviation / slang popups while typing the first letter of a word.
+            const std::size_t letters = static_cast<std::size_t>(
+                std::count_if(text.begin(), text.end(), [](wchar_t c) { return c != L' '; }));
+            if (letters < 2) return std::nullopt;
             if (text.size() > kMaxEnglishWord) return Latin(text, language);
             std::wstring lower(text);
             for (wchar_t& c : lower) c = c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c;
@@ -193,9 +279,15 @@ std::optional<Meaning> MeaningDictionary::Lookup(std::wstring_view text, std::ws
             }
             return std::nullopt;
         }
+        // Single kana characters ("あ", "か", "は", "イ") are particles or
+        // in-progress typing rather than dictionary lookups; keep single kanji
+        // ("橋", "箸", "端") so homophone disambiguation still works.
+        if (text.size() == 1 && IsKana(text[0])) return std::nullopt;
         const std::wstring hiragana = ToHiragana(reading);
         if (language == MeaningLanguage::English) {
-            if (auto meaning = Japanese(japaneseInEnglish_, text, hiragana)) return meaning;
+            // Keep English UI consistent: never fall back to Japanese-language
+            // glosses when no English entry exists.
+            return Japanese(japaneseInEnglish_, text, hiragana);
         }
         for (const SortedTsv* source : {&slang_, &wiktionary_, &wordnet_}) {
             if (auto meaning = Japanese(*source, text, hiragana)) return meaning;
@@ -239,12 +331,14 @@ std::optional<Meaning> MeaningDictionary::Japanese(const SortedTsv& source, std:
         if (auto meaning = find(text, reading, strict)) return meaning;
         std::wstring stem(text);
         std::wstring stemReading(reading);
+        std::size_t droppedCount = 0;
         while (stem.size() > 1 && IsHiragana(stem.back())) {
             const wchar_t dropped = stem.back();
             stem.pop_back();
+            ++droppedCount;
             if (!stemReading.empty() && stemReading.back() == dropped) stemReading.pop_back(); else stemReading.clear();
             if (std::all_of(stem.begin(), stem.end(), IsHiragana)) break;
-            for (const wchar_t ending : kEndings) {
+            for (const wchar_t ending : EndingsForDropped(dropped, droppedCount == 1)) {
                 const std::wstring form = stem + ending;
                 const std::wstring formReading = stemReading.empty() ? std::wstring{} : stemReading + ending;
                 if (auto meaning = find(form, formReading, strict)) return meaning;
@@ -260,10 +354,15 @@ std::optional<Meaning> MeaningDictionary::Japanese(const SortedTsv& source, std:
 std::optional<Meaning> MeaningDictionary::Senses(const SortedTsv& source, std::wstring_view word,
                                                  const std::vector<std::string_view>& row) const {
     Meaning meaning{std::wstring(word), {}};
+    std::vector<std::wstring> primary;
+    std::vector<std::wstring> secondary;
     const auto add = [&](std::wstring sense) {
-        if (sense.empty() || meaning.senses.size() >= kMaxSenses) return;
-        if (std::find(meaning.senses.begin(), meaning.senses.end(), sense) == meaning.senses.end()) {
-            meaning.senses.push_back(std::move(sense));
+        sense = PolishSense(std::move(sense));
+        if (sense.empty()) return;
+        auto& bucket = IsSecondarySense(sense) ? secondary : primary;
+        if (std::find(primary.begin(), primary.end(), sense) == primary.end() &&
+            std::find(secondary.begin(), secondary.end(), sense) == secondary.end()) {
+            bucket.push_back(std::move(sense));
         }
     };
     // A sense that only points to other entries ("「十代」を参照。") is
@@ -296,7 +395,13 @@ std::optional<Meaning> MeaningDictionary::Senses(const SortedTsv& source, std::w
             if (!other[i].empty()) add(WithoutReference(FromUtf8(other[i]), targets, before));
         }
     }
-    if (meaning.senses.empty()) add(std::move(fallback));
+    if (primary.empty() && secondary.empty()) add(std::move(fallback));
+    for (auto& s : primary) {
+        if (meaning.senses.size() < kMaxSenses) meaning.senses.push_back(std::move(s));
+    }
+    for (auto& s : secondary) {
+        if (meaning.senses.size() < kMaxSenses) meaning.senses.push_back(std::move(s));
+    }
     if (meaning.senses.empty()) return std::nullopt;
     return meaning;
 }

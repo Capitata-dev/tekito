@@ -93,10 +93,10 @@ constexpr int kColumnGap = 4;
 // The meaning in a window of its own beside the list: as wide as its text
 // up to kDetailWidth, its headword level with the selected row (up to
 // kDetailMaxHeight, dropping later senses to fit), kNoteGap from the list.
-constexpr int kDetailWidth = 250;
+constexpr int kDetailWidth = 276;
 constexpr int kNoteGap = 8;
 constexpr int kDetailPadding = 14;
-constexpr int kDetailMaxHeight = 300;
+constexpr int kDetailMaxHeight = 240;
 constexpr int kCaretGap = 6;
 // The mode badge: a row's height square (a circle in glass), held, then
 // faded out.

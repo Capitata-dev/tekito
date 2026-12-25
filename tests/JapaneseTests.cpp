@@ -2643,10 +2643,17 @@ void TestMeanings() {
                 "an English word in Japanese");
     RequireText(in(L"会った", L"あった", MeaningLanguage::English), L"会う:meet: come together",
                 "a Japanese word in English, from its dictionary form");
-    RequireText(in(L"私", L"わたし", MeaningLanguage::English), L"私:自分自身のことを指す一人称。",
-                "with no English meaning, the Japanese one");
+    RequireText(in(L"私", L"わたし", MeaningLanguage::English), L"-",
+                "English UI does not fall back to Japanese glosses when no English meaning exists");
     RequireText(in(L"Meeting", L"", MeaningLanguage::English), first(L"Meeting", L""),
                 "an English word in English is as before");
+    // Single kana and single Latin letters suppress noisy popups; single kanji stays.
+    Require(!meanings.Lookup(L"あ", L"あ") && !meanings.Lookup(L"ア", L"あ") &&
+                !meanings.Lookup(L"a", L"", MeaningLanguage::Japanese) &&
+                !meanings.Lookup(L"x", L"", MeaningLanguage::Word),
+            "single kana and single Latin letters return no meaning");
+    Require(meanings.Lookup(L"私", L"わたし", MeaningLanguage::Japanese).has_value(),
+            "single kanji still shows its meaning for homophone disambiguation");
 
     // Another form of an English word: that word's meaning, with the form.
     const auto form = [&](std::wstring_view text, MeaningLanguage language) {
