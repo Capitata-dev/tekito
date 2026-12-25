@@ -54,6 +54,15 @@ public:
         backwardWeight_ = weight;
     }
     [[nodiscard]] bool HasBackwardReranker() const noexcept { return backward_ && backward_->IsOpen(); }
+    // Optional cross-architecture companion reranker (e.g. RG-LRU SSM paired
+    // with a Transformer): blends `(1 - weight) * primary + weight * companion`
+    // on the top candidates, optionally gated when top-2 primary margin < gateMargin.
+    void SetCompanionReranker(const SentenceReranker* companion, float weight = 0.45f, float gateMargin = 0.0f) noexcept {
+        companion_ = companion;
+        companionWeight_ = weight;
+        companionGateMargin_ = gateMargin;
+    }
+    [[nodiscard]] bool HasCompanionReranker() const noexcept { return companion_ && companion_->IsOpen(); }
     [[nodiscard]] std::vector<double> EvaluateReversed(std::span<const std::wstring> sentences,
                                                        std::wstring_view context = {}) const;
     [[nodiscard]] bool IsOpen() const noexcept { return vocab_ != 0; }
@@ -209,6 +218,10 @@ private:
     std::unique_ptr<SentenceReranker> ownedBackward_;
     const SentenceReranker* backward_{nullptr};
     float backwardWeight_{0.0f};
+    std::unique_ptr<SentenceReranker> ownedCompanion_;
+    const SentenceReranker* companion_{nullptr};
+    float companionWeight_{0.0f};
+    float companionGateMargin_{0.0f};
     bool rampWithContext_{true};
     std::vector<float> prior_;
     const std::int8_t* embedding_{nullptr};

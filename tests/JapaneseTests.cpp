@@ -3473,6 +3473,20 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
                     Require(std::abs(reader.LogProbability(pair[i], true) - fresh[i]) < 1e-5,
                             "hybrid SSM+SWA Reader matches LogProbabilities");
                 }
+                // Companion reranker self-blend preserves identical scores and Choose() result.
+                std::vector<std::pair<double, double>> baseScored, blendScored;
+                const std::size_t basePick = hyb.Choose(pair, 3, 0.0, ctx, &baseScored, nullptr);
+                hyb.SetCompanionReranker(&hyb, 0.5f, 0.0f);
+                Require(hyb.HasCompanionReranker(), "companion reranker attaches cleanly");
+                const std::size_t blendPick = hyb.Choose(pair, 3, 0.0, ctx, &blendScored, nullptr);
+                Require(blendPick == basePick && blendScored.size() == baseScored.size(),
+                        "self-blended companion reranker preserves Choose() result");
+                for (std::size_t i = 0; i < baseScored.size(); ++i) {
+                    Require(std::abs(blendScored[i].first - baseScored[i].first) < 1e-4,
+                            "self-blended companion reranker preserves relative log-prob scale");
+                }
+                hyb.SetCompanionReranker(nullptr, 0.0f, 0.0f);
+                Require(!hyb.HasCompanionReranker(), "companion reranker detaches cleanly");
             }
             std::error_code ignored;
             std::filesystem::remove_all(hybDir, ignored);

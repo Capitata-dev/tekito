@@ -2029,6 +2029,18 @@ int main(int argc, char** argv) {
             const char* bw = std::getenv("TEKITO_EVAL_BWD_WEIGHT");
             reranker.SetBackwardReranker(&backwardReranker, bw && *bw ? std::strtof(bw, nullptr) : 0.25f);
         }
+        tekito::japanese::SentenceReranker companionReranker;
+        if (const char* compPath = std::getenv("TEKITO_EVAL_COMPANION_PACK"); compPath && *compPath) {
+            if (!companionReranker.Open(compPath)) {
+                std::cerr << "could not open companion reranker at " << compPath << "\n";
+                return 1;
+            }
+            const char* cw = std::getenv("TEKITO_EVAL_COMPANION_WEIGHT");
+            const char* cm = std::getenv("TEKITO_EVAL_COMPANION_MARGIN");
+            reranker.SetCompanionReranker(&companionReranker,
+                                          cw && *cw ? std::strtof(cw, nullptr) : 0.45f,
+                                          cm && *cm ? std::strtof(cm, nullptr) : 0.0f);
+        }
         tekito::japanese::KanaSlips slips;
         if (!slipsPack.empty() && !slips.Open(slipsPack)) {
             std::cerr << "could not open the slip finder at " << slipsPack.string() << "\n";

@@ -398,6 +398,10 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     ownedBackward_.reset();
     backward_ = nullptr;
     backwardWeight_ = 0.0f;
+    ownedCompanion_.reset();
+    companion_ = nullptr;
+    companionWeight_ = 0.0f;
+    companionGateMargin_ = 0.0f;
     cadBeta_ = 0.0f;
     cadCap_ = 0.0f;
     if (!OpenFile(packDirectory / L"reranker.bin", packDirectory / L"pieces.tsv")) return false;
@@ -415,6 +419,16 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
                 ownedBackward_ = std::move(bwd);
                 backward_ = ownedBackward_.get();
                 backwardWeight_ = 0.18f;
+            }
+        }
+        const auto companionPath = packDirectory / L"companion.bin";
+        if (std::filesystem::exists(companionPath, ec)) {
+            auto comp = std::make_unique<SentenceReranker>();
+            if (comp->OpenFile(companionPath, packDirectory / L"pieces.tsv")) {
+                ownedCompanion_ = std::move(comp);
+                companion_ = ownedCompanion_.get();
+                companionWeight_ = 0.45f;
+                companionGateMargin_ = 3.0f;
             }
         }
     }
@@ -1256,6 +1270,56 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
     }
     const double readChars = static_cast<double>(CodePoints(sentences[0]) + (rampWithContext_ ? ctxChars : 0));
     const double ramp = rampChars_ > 0 ? std::min(1.0, readChars / static_cast<double>(rampChars_)) : 1.0;
+    if (companion_ && companion_->IsOpen() && companionWeight_ > 0.0f && read.size() >= 2) {
+        constexpr std::size_t kCompTop = 5;
+        std::vector<std::size_t> order(read.size());
+        for (std::size_t i = 0; i < read.size(); ++i) order[i] = i;
+        const auto primaryScore = [&](std::size_t i) {
+            const double prior = i < count ? prior_[i] : prior_.back() - penalty;
+            return weight_ * ramp * scale_ * logProbabilities[i] + prior;
+        };
+        std::sort(order.begin(), order.end(),
+                  [&](std::size_t a, std::size_t b) { return primaryScore(a) > primaryScore(b); });
+        const double topGap = primaryScore(order[0]) - primaryScore(order[1]);
+        if (companionGateMargin_ <= 0.0f || topGap < static_cast<double>(companionGateMargin_)) {
+            std::vector<std::size_t> active;
+            active.reserve(std::min(read.size(), kCompTop + 1));
+            active.push_back(0);
+            for (const std::size_t idx : order) {
+                if (idx == 0) continue;
+                active.push_back(idx);
+                if (active.size() >= kCompTop) break;
+            }
+            std::vector<std::wstring> subset;
+            subset.reserve(active.size());
+            for (const std::size_t idx : active) subset.push_back(read[idx]);
+            auto compLp = companion_->Evaluate(subset, context, nullptr, true);
+            if (compLp.size() == active.size()) {
+                if (useCad) {
+                    const double ctxRamp = std::min(1.0, static_cast<double>(ctxChars) / 12.0);
+                    const auto compNo = companion_->Evaluate(subset, {}, nullptr, true);
+                    if (compNo.size() == active.size()) {
+                        const double c0 = compLp[0];
+                        const double n0 = compNo[0];
+                        for (std::size_t j = 1; j < active.size(); ++j) {
+                            double pmi = (compLp[j] - c0) - (compNo[j] - n0);
+                            if (cadCap_ > 0.0f) {
+                                pmi = std::clamp(pmi, -static_cast<double>(cadCap_), static_cast<double>(cadCap_));
+                            }
+                            compLp[j] += static_cast<double>(cadBeta_) * ctxRamp * pmi;
+                        }
+                    }
+                }
+                const double comp0 = compLp[0];
+                const double w = std::clamp(static_cast<double>(companionWeight_), 0.0, 1.0);
+                for (std::size_t j = 1; j < active.size(); ++j) {
+                    const std::size_t idx = active[j];
+                    logProbabilities[idx] =
+                        (1.0 - w) * logProbabilities[idx] + w * (logProbabilities[0] + (compLp[j] - comp0));
+                }
+            }
+        }
+    }
     std::size_t best = 0;
     std::vector<double> scores(read.size());
     for (std::size_t i = 0; i < read.size(); ++i) {
