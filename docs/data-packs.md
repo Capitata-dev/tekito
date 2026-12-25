@@ -51,6 +51,8 @@ download that setup fetches when Japanese is chosen.
 | `japanese-slang` | Short definitions for curated Japanese slang; these meanings take priority for matching headwords | Written for TEKITO (`scripts/ja/japanese-slang-seeds.tsv`) | TEKITO (see `LICENSE.md`) |
 | `japanese-wiktionary` | What Japanese words mean, shown beside the highlighted candidate | Japanese Wiktionary via kaikki.org | CC BY-SA 4.0 (kept as its own pack) |
 | `japanese-wordnet` | Meanings of the words Wiktionary lacks | Japanese WordNet 1.1 (NICT) | Japanese WordNet license |
+| `japanese-meanings-en` | English glosses of Japanese candidates when candidate meanings are set to English (`scripts/ja/build-bilingual-meaning-packs.py`) | JMdict (EDRDG); Princeton WordNet 3.0; Japanese WordNet 1.1 (NICT) | CC BY-SA 4.0, WordNet license, Japanese WordNet license |
+| `english-meanings-ja` | Japanese glosses of English candidates when candidate meanings are set to Japanese (`scripts/ja/build-bilingual-meaning-packs.py`) | Princeton WordNet 3.0; Japanese WordNet 1.1 (NICT) | WordNet license, Japanese WordNet license |
 | `japanese-zipcode` | The addresses postal codes cover (1000001 → 東京都千代田区千代田); not shipped, added by the user in Settings | Japan Post postal code data | No copyright claimed by Japan Post |
 
 Each pack directory holds its data files, any lookup index, a `manifest.json`
