@@ -318,14 +318,14 @@ private:
         const std::wstring surface = Trim(GetControlText(surfaceEdit_));
         const std::wstring rawReading = Trim(GetControlText(readingEdit_));
         if (surface.empty()) {
-            SetWindowTextW(errorLabel_, japaneseUi_ ? L"単語を入力してください。" : L"Enter a word to register.");
+            SetWindowTextW(errorLabel_, japaneseUi_ ? L"単語が空です。" : L"A word is required.");
             SetFocus(surfaceEdit_);
             return false;
         }
         const auto reading = tekito::japanese::NormalizeUserReading(rawReading);
         if (!reading) {
             SetWindowTextW(errorLabel_,
-                           japaneseUi_ ? L"読みはひらがな・英数字・記号で入力できます。"
+                           japaneseUi_ ? L"読みはひらがな・数字・記号が使えます。"
                                        : L"Reading accepts hiragana, digits, or ASCII symbols.");
             SetFocus(readingEdit_);
             return false;
