@@ -151,6 +151,19 @@ private:
         if (!self) return DefWindowProcW(hwnd, message, wParam, lParam);
 
         switch (message) {
+        case WM_NCHITTEST:
+            if (hwnd == self->panel_) return HTCLIENT;
+            break;
+        case WM_SETCURSOR:
+            if (hwnd == self->panel_ && LOWORD(lParam) == HTCLIENT) {
+                POINT pt{};
+                if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt) &&
+                    self->RowAt(pt.x, pt.y) < self->frame_.rows.size()) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+            }
+            break;
         case WM_MOUSEACTIVATE:
             // Never take focus from the application being typed into.
             return MA_NOACTIVATE;
@@ -232,22 +245,26 @@ private:
         }
     }
 
-    void OnClick(int x, int y) {
-        if (!visible_ || layout_.rowPitch <= 0.0f) return;
+    [[nodiscard]] std::size_t RowAt(int x, int y) const noexcept {
+        if (!visible_ || frame_.badge || frame_.rows.empty() || layout_.rowPitch <= 0.0f) return frame_.rows.size();
         const float fy = static_cast<float>(y) - layout_.padding - layout_.captionHeight;
         const float fx = static_cast<float>(x);
-        if (fy < 0.0f || fx < layout_.padding || fx > layout_.rowRight) return;
-        // Rows are separated by a gap, so the hit test uses the same pitch
-        // the rows are drawn with and ignores clicks between rows.
+        const float rowsBottom = layout_.listHeight - layout_.padding - layout_.footerHeight;
+        if (fy < 0.0f || static_cast<float>(y) >= rowsBottom || fx < 0.0f || fx > layout_.listWidth) {
+            return frame_.rows.size();
+        }
         auto row = static_cast<std::size_t>(fy / layout_.rowPitch);
-        if (fy - static_cast<float>(row) * layout_.rowPitch > layout_.rowHeight) return;
         if (layout_.columnRows > 0 && layout_.columnPitch > 0.0f) {
-            if (row >= layout_.columnRows) return;
-            const float cx = fx - layout_.padding;
+            if (row >= layout_.columnRows) return frame_.rows.size();
+            const float cx = std::max(0.0f, fx - layout_.padding);
             const auto column = static_cast<std::size_t>(cx / layout_.columnPitch);
-            if (cx - static_cast<float>(column) * layout_.columnPitch > layout_.columnWidth) return;
             row += column * layout_.columnRows;
         }
+        return row < frame_.rows.size() ? row : frame_.rows.size();
+    }
+
+    void OnClick(int x, int y) {
+        const std::size_t row = RowAt(x, y);
         if (row >= frame_.rows.size()) return;
         PostMessageW(channel_->notifyHwnd, kMsgSelect, static_cast<WPARAM>(row),
                      static_cast<LPARAM>(frame_.generation));
