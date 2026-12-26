@@ -668,11 +668,13 @@ private:
 
     void EnsureTextFormats() {
         const UINT dpi = ZoomedDpi(panel_);
-        if (formats_.dpi == dpi && formats_.text) return;
+        if (formats_.dpi == dpi && formats_.simple == style_.simple && formats_.text) return;
         const float scale = static_cast<float>(dpi == 0 ? kBaseDpi : dpi) / static_cast<float>(kBaseDpi);
         IDWriteFactory* f = dwrite_.get();
-        IDWriteFontCollection* brand = brandFont_.collection.get();
+        // Simple style uses the native Windows 11 system UI font; Glass keeps M PLUS 1.
+        IDWriteFontCollection* brand = style_.simple ? nullptr : brandFont_.collection.get();
         formats_.dpi = dpi;
+        formats_.simple = style_.simple;
         formats_.text = CreateFormat(f, brand, kFontCandidate * scale, DWRITE_FONT_WEIGHT_NORMAL,
                                      DWRITE_TEXT_ALIGNMENT_LEADING, true);
         formats_.textSelected = CreateFormat(f, brand, kFontCandidate * scale, DWRITE_FONT_WEIGHT_MEDIUM,
