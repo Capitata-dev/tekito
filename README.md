@@ -206,12 +206,13 @@ converts as you type:
   <sub>Mix with live conversion, typed without spaces.</sub>
 </p>
 
-### AI (optional)
+### Check with AI (deprecated)
 
-Turn on **Check with AI** under **Settings → System**, and an AI model
-reviews your Japanese conversions. It runs locally on your CPU, GPU or NPU,
-and nothing you type leaves your PC. Light (about 360 MB) and Accurate
-(about 1.6 GB) models are available.
+**Check with AI** remains available under **Settings → System → More
+settings**, but is currently deprecated now that the built-in conversion
+engine handles context-aware conversion on its own. Leaving it off is
+recommended until a dedicated retrained model is ready. When enabled, it
+runs locally on your CPU, GPU or NPU and nothing you type leaves your PC.
 
 Microsoft IME, Google Japanese Input and ATOK are trademarks of their
 owners; they are named here only to say which files TEKITO reads. TEKITO
@@ -228,7 +229,7 @@ Settings is organized into six purpose-based pages:
 - **Keys & switching** — Mode switch key and order, key presets (AT / MS style), key bindings and the romaji table.
 - **Look & display** — Candidate list style, meanings, underlines and **Rubi**, TEKITO's optional desktop companion.
 - **Dictionary & learning** — User words, imports, live TSV word files, learning history and optional encryption with a recovery code.
-- **System** — Windows' default input method, apps where TEKITO is off, optional AI models, settings sharing (settings code) and display language.
+- **System** — Windows' default input method, apps where TEKITO is off, settings sharing (settings code), display language and More settings (deprecated AI review).
 
 Each page keeps everyday options up front with **More settings** at the end;
 **All settings** lists every option on one page. Settings, the setup program
@@ -252,7 +253,6 @@ Download `TEKITO-1.2.2-full-installer.exe` from
   Japanese dictionary and language data, about 232 MB, from the same release
   and checks it before installing. TEKITO then appears in the Japanese
   keyboard list.
-- **Check with AI** also downloads the Light AI model, about 360 MB.
 - Without Japanese, TEKITO appears in the English keyboard list with Auto
   and Direct. Japanese can be added later from Settings.
 - It needs the Microsoft Edge WebView2 Runtime, which Windows 11 already has.

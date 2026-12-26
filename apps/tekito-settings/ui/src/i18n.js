@@ -218,8 +218,8 @@ const en = {
   },
 
   ai: {
-    title: "Check with AI",
-    description: "Also reads the sentence with AI to choose a more natural conversion.",
+    title: "Check with AI (deprecated)",
+    description: "Deprecated. The built-in conversion engine is now recommended instead.",
     off: "Off",
     names: ["", "Light", "Accurate"],
     memory: ["", "0.4 GB", "1.7 GB"],
@@ -707,8 +707,8 @@ const ja = {
   },
 
   ai: {
-    title: "AI で見直す",
-    description: "文脈を AI でも見直し、より自然な変換を選びます",
+    title: "AI で見直す（非推奨・旧機能）",
+    description: "現在は非推奨です。通常は内蔵の変換エンジンのみでの利用をおすすめします",
     off: "使わない",
     names: ["", "軽量", "高精度"],
     memory: ["", "0.4 GB", "1.7 GB"],

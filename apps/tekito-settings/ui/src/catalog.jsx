@@ -461,7 +461,7 @@ export function catalog(ctx) {
       render: () => <ExcludedApps settings={s} runAction={ctx.runAction} />,
     },
     {
-      id: "aiModel", page: "system", group: "ai", keys: ["aiModel", "aiDevice"], title: t.ai.title,
+      id: "aiModel", page: "system", group: "ai", keys: ["aiModel", "aiDevice"], title: t.ai.title, detail: true,
       show: ctx.japaneseInstalled && (ctx.on.japanese || ctx.on.mixed),
       render: () => <AiModelRow settings={s} setSetting={set} runAction={ctx.runAction} setConfirm={ctx.setConfirm} aiModels={ctx.aiModels} />,
     },

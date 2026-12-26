@@ -1130,13 +1130,6 @@ std::vector<Control> Controls(const Wizard& wizard) {
                             D2D1::RectF(kMargin, japaneseRow, kMargin + 30.0f + TextWidth(wizard, wizard.body.Get(), japanese),
                                         japaneseRow + 24.0f),
                             japanese, true, wizard.japanese});
-        // The AI model, beside it: only with Japanese, which it converts.
-        const std::wstring ai = Tr(L"Check with AI", L"AI で変換を見直す");
-        const float aiLeft = kMargin + 30.0f + TextWidth(wizard, wizard.body.Get(), japanese) + 28.0f;
-        controls.push_back({Action::Ai, Kind::Checkbox,
-                            D2D1::RectF(aiLeft, japaneseRow, aiLeft + 30.0f + TextWidth(wizard, wizard.body.Get(), ai),
-                                        japaneseRow + 24.0f),
-                            ai, wizard.japanese, wizard.japanese && wizard.ai});
         const std::wstring agree = Tr(L"I agree to the license terms", L"使用許諾契約に同意する");
         const float agreeWidth = TextWidth(wizard, wizard.body.Get(), agree);
         const float row = AgreeRow(wizard);
