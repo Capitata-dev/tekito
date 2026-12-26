@@ -200,7 +200,7 @@ export function Segmented({ value, options, onChange, label, placeholder }) {
   return (
     <Dropdown className="choice" aria-label={label} placeholder={placeholder}
       value={current ? text(current) : ""} selectedOptions={current ? [optionKey(current[0])] : []}
-      positioning={{ position: "below", align: "start", fallbackPositions: ["above", "below"] }}
+      positioning={{ matchTargetSize: undefined, position: "below", align: "end", fallbackPositions: ["above", "below"], overflowBoundaryPadding: 8 }}
       listbox={{ className: "choice-list" }}
       button={current && typeof current[1] !== "string" ? { children: current[1] } : undefined}
       onOptionSelect={(event, data) => {
