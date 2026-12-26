@@ -25,6 +25,7 @@
 #include "Modes/Auto/InputStateMachine.h"
 #include "Settings/KeySettings.h"
 #include "Settings/LookPresets.h"
+#include "Settings/SettingsCode.h"
 #include "Settings/SettingsSchema.h"
 #include "Settings/UserSettings.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
@@ -3699,6 +3700,30 @@ void TestEraseKeepsEarlierWritersOut() {
     fs::remove_all(folder, error);
 }
 
+void TestSettingsCodeDecode() {
+    // Base64url of {"japaneseLiveConversion":true,"candidateRows":9,"customToggleKey":"LeftShift","aiModel":2,"secretMode":true}
+    const std::string v2 =
+        "TEKITO-SETTINGS-2.eyJqYXBhbmVzZUxpdmVDb252ZXJzaW9uIjp0cnVlLCJjYW5kaWRhdGVSb3dzIjo5LCJjdXN0b21Ub2dnbGVLZXkiOiJMZWZ0U2hpZnQiLCJhaU1vZGVsIjoyLCJzZWNyZXRNb2RlIjp0cnVlfQ";
+    tekito::userdata::UserSettings settings;
+    const auto res = tekito::userdata::ApplySettingsCode(v2, settings);
+    Require(res.has_value() && res->applied == 3, "v2 settings code applies recognized entries and skips PC-specific ones");
+    Require(settings.japanese.liveConversion, "v2 settings code enables japanese live conversion");
+    Require(settings.candidateRows == 9, "v2 settings code updates candidate rows");
+    Require(res->customToggleKey && *res->customToggleKey == L"LeftShift", "v2 settings code returns customToggleKey");
+    Require(settings.aiModel == 0, "v2 settings code ignores aiModel");
+
+    // Legacy v1 mapping: {"escStepsBack":true} -> both japaneseEscStepsBack and mixEscStepsBack
+    const std::string v1 = "TEKITO-SETTINGS-1.eyJlc2NTdGVwc0JhY2siOnRydWV9";
+    tekito::userdata::UserSettings legacy;
+    const auto r1 = tekito::userdata::ApplySettingsCode(v1, legacy);
+    Require(r1.has_value() && r1->applied == 2, "v1 settings code maps shared option to both japanese and mix");
+    Require(legacy.japanese.escStepsBack && legacy.mix.escStepsBack, "v1 settings code updates both modes");
+
+    tekito::userdata::UserSettings untouched;
+    Require(!tekito::userdata::ApplySettingsCode("not-a-code", untouched).has_value(),
+            "invalid settings code is rejected");
+}
+
 int main() {
     TestKeymap();
     TestRunTogether();
@@ -3762,6 +3787,7 @@ int main() {
     TestUndoneCorrectionIsOnlyOffered();
     TestSqliteUserDictionaryRepository();
     TestSqliteUserSettingsRepository();
+    TestSettingsCodeDecode();
     TestRuntimeModeState();
     std::cout << "All TEKITO core tests passed.\n";
     return 0;

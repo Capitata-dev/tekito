@@ -134,7 +134,7 @@ endif()
 # Setup program. The package-release script appends the package to it.
 
 set(TEKITO_SETUP_LIBS
-    delayimp user32 ole32 oleaut32 shell32 shlwapi advapi32 bcrypt userenv gdi32 d2d1 dwrite dwmapi windowscodecs
+    delayimp user32 ole32 oleaut32 shell32 shlwapi comdlg32 advapi32 bcrypt userenv gdi32 d2d1 dwrite dwmapi windowscodecs
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/lib/x64/WebView2LoaderStatic.lib"
 )
 

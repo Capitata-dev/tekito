@@ -9,6 +9,7 @@
 // color only where something is on or selected.
 #include <windows.h>
 #include <windowsx.h>
+#include <commdlg.h>
 #include <d2d1_3.h>
 #include <dwmapi.h>
 #include <dwrite_3.h>
@@ -102,14 +103,16 @@ private:
 };
 
 enum class Screen {
-    Welcome, License, Options, Installing, Done, Failed,
+    Welcome, License, Options, Recovery, Installing, Done, Failed,
     Uninstall, Uninstalling, Uninstalled, UninstallFailed,
 };
 
 enum class Action {
-    Install, Cancel, Options, ReadLicense, Agree, GetRuntime, CheckRuntime,
+    Install, Cancel, Options, OpenRecovery, ReadLicense, Agree, GetRuntime, CheckRuntime,
     Back, AcceptLicense, Browse, Shortcut, Finish, Retry, Close, Japanese, Ai, KeepEnglish,
     WithoutJapanese,
+    PasteSettingsCode, LoadSettingsCodeFile, ClearSettingsCode,
+    PickRescueDb, PasteRescueCode, LoadRescueCodeFile, ClearRescue, RepairToggle,
     Uninstall, ExportWords, UninstallWithoutExport, OpenExportFolder,
 };
 
@@ -179,7 +182,13 @@ struct Wizard {
     bool keepEnglishTouched{false};
     bool isUpgrade{false};
     bool hasJapaneseInstalled{false};
+    bool repair{false};
     std::wstring installedVersion;
+    std::string settingsCode;
+    std::filesystem::path rescueDb;
+    std::filesystem::path rescueKey;
+    std::string rescueCode;
+    std::wstring recoveryNotice;
     bool agreed{false};
     bool webViewReady{false};
     std::thread installThread;
@@ -563,6 +572,11 @@ struct InstallChoices {
     bool ai{false};
     bool keepEnglish{false};
     bool preserveProfiles{false};
+    bool repair{false};
+    std::string settingsCode;
+    std::filesystem::path rescueDb;
+    std::filesystem::path rescueKey;
+    std::string rescueCode;
 };
 
 std::filesystem::path PowerShellPath() {
@@ -749,6 +763,18 @@ int InstallEmbeddedPackage(const std::filesystem::path& self, const InstallChoic
         return 2;
     }
     std::filesystem::create_directory(packageRoot, cleanupError);
+    std::filesystem::path settingsCodeFile;
+    if (!choices.settingsCode.empty()) {
+        settingsCodeFile = tempRoot / L"settings-code.txt";
+        std::ofstream out(settingsCodeFile, std::ios::binary | std::ios::trunc);
+        out.write(choices.settingsCode.data(), static_cast<std::streamsize>(choices.settingsCode.size()));
+    }
+    std::filesystem::path rescueCodeFile;
+    if (!choices.rescueDb.empty() && !choices.rescueKey.empty() && !choices.rescueCode.empty()) {
+        rescueCodeFile = tempRoot / L"rescue-code.txt";
+        std::ofstream out(rescueCodeFile, std::ios::binary | std::ios::trunc);
+        out.write(choices.rescueCode.data(), static_cast<std::streamsize>(choices.rescueCode.size()));
+    }
     const auto flag = [](bool value) { return std::wstring(value ? L"$true" : L"$false"); };
     const std::wstring install = L"& " + QuotePowerShell((packageRoot / L"install.ps1").wstring()) +
                                  L" -SourceRoot " + QuotePowerShell(packageRoot.wstring()) +
@@ -757,6 +783,12 @@ int InstallEmbeddedPackage(const std::filesystem::path& self, const InstallChoic
                                  L" -Japanese:" + flag(choices.japanese) +
                                  L" -KeepEnglishProfile:" + flag(choices.keepEnglish) +
                                  L" -PreserveProfiles:" + flag(choices.preserveProfiles) +
+                                 (choices.repair ? L" -Repair" : L"") +
+                                 (settingsCodeFile.empty() ? std::wstring{} : L" -SettingsCodeFile " + QuotePowerShell(settingsCodeFile.wstring())) +
+                                 (rescueCodeFile.empty() ? std::wstring{}
+                                                         : L" -RescueDbPath " + QuotePowerShell(choices.rescueDb.wstring()) +
+                                                           L" -RescueKeyPath " + QuotePowerShell(choices.rescueKey.wstring()) +
+                                                           L" -RescueCodeFile " + QuotePowerShell(rescueCodeFile.wstring())) +
                                  (choices.ai ? L" -AiModel light" : L"") +
                                  (progressFile.empty() ? std::wstring{} : L" -ProgressFile " + QuotePowerShell(progressFile.wstring()));
     std::filesystem::path userTemp;
@@ -799,10 +831,13 @@ int InstallEmbeddedPackage(const std::filesystem::path& self, const InstallChoic
     // A failed install keeps its record: the user's steps in the user's
     // temporary folder, the program's in setup's own folder.
     const auto log = (userStep && !userTemp.empty() ? userTemp : tempRoot) / L"TEKITO-install.log";
-    if (code != 0 && code != 30 && std::filesystem::is_regular_file(log, cleanupError)) installLog = log;
-    if (code != 0 && code != 30 && !userStep && std::filesystem::is_regular_file(log, cleanupError)) {
+    const bool partialWarning = (code == 30 || code == 31 || code == 32);
+    if (code != 0 && !partialWarning && std::filesystem::is_regular_file(log, cleanupError)) installLog = log;
+    if (code != 0 && !partialWarning && !userStep && std::filesystem::is_regular_file(log, cleanupError)) {
         std::filesystem::remove_all(packageRoot, cleanupError);
         std::filesystem::remove(zipPath, cleanupError);
+        if (!settingsCodeFile.empty()) std::filesystem::remove(settingsCodeFile, cleanupError);
+        if (!rescueCodeFile.empty()) std::filesystem::remove(rescueCodeFile, cleanupError);
         // Kept to be read, and deleted at the next restart.
         MoveFileExW(log.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
         MoveFileExW(tempRoot.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
@@ -1035,7 +1070,8 @@ void StartInstall(Wizard& wizard) {
     const auto self = wizard.self;
     const InstallChoices choices{wizard.installRoot, wizard.startMenuShortcut, wizard.japanese,
                                  wizard.japanese && wizard.ai, wizard.japanese && wizard.keepEnglish,
-                                 wizard.isUpgrade && !wizard.keepEnglishTouched};
+                                 wizard.isUpgrade && !wizard.keepEnglishTouched, wizard.repair,
+                                 wizard.settingsCode, wizard.rescueDb, wizard.rescueKey, wizard.rescueCode};
     try {
         wizard.installThread = std::thread([&wizard, window, self, choices] {
             wizard.installExitCode.store(
@@ -1073,6 +1109,7 @@ constexpr D2D1_RECT_F kLicenseCard{kMargin, 100.0f, kWidth - kMargin, 384.0f};
 constexpr D2D1_RECT_F kOptionsCard{kMargin, 92.0f, kWidth - kMargin, 252.0f};
 // With Japanese, the options card has a third row.
 constexpr D2D1_RECT_F kOptionsCardJapanese{kMargin, 92.0f, kWidth - kMargin, 318.0f};
+constexpr D2D1_RECT_F kRecoveryCard{kMargin, 88.0f, kWidth - kMargin, 374.0f};
 // Welcome: the Japanese choice, and the license agreement under it.
 float JapaneseRow(const Wizard& wizard) { return wizard.webViewReady ? 238.0f : 334.0f; }
 float AgreeRow(const Wizard& wizard) { return wizard.webViewReady ? 336.0f : 366.0f; }
@@ -1118,7 +1155,7 @@ std::vector<Control> Controls(const Wizard& wizard) {
         controls.push_back({Action::Back, Kind::Secondary, FooterButton(1), Tr(L"Back", L"戻る")});
         controls.push_back({Action::AcceptLicense, Kind::Primary, FooterButton(0), Tr(L"I agree", L"同意する")});
         break;
-    case Screen::Options:
+    case Screen::Options: {
         controls.push_back({Action::Shortcut, Kind::Toggle, D2D1::RectF(kOptionsCard.right - 66.0f, kOptionsCard.top + 104.0f,
                                                                        kOptionsCard.right - 18.0f, kOptionsCard.top + 132.0f),
                             Tr(L"Start menu shortcut", L"スタートメニューのショートカット"), true, wizard.startMenuShortcut});
@@ -1129,8 +1166,48 @@ std::vector<Control> Controls(const Wizard& wizard) {
                                 Tr(L"Keep TEKITO for English keyboards", L"英語のキーボード一覧にも追加する"), true,
                                 wizard.keepEnglish});
         }
+        const bool hasRecoverySetup = !wizard.settingsCode.empty() || !wizard.rescueDb.empty() ||
+                                      !wizard.rescueCode.empty() || wizard.repair;
+        const std::wstring recLabel = hasRecoverySetup
+                                          ? Tr(L"Recovery & migration (set)", L"復旧・引き継ぎ（設定済み）")
+                                          : Tr(L"Recovery & migration", L"復旧・引き継ぎ");
+        const float recW = std::max(140.0f, TextWidth(wizard, wizard.button.Get(), recLabel) + 28.0f);
+        controls.push_back({Action::OpenRecovery, Kind::Secondary,
+                            D2D1::RectF(kMargin, kFooterTop, kMargin + recW, kFooterTop + kButtonHeight), recLabel});
         controls.push_back({Action::Back, Kind::Primary, FooterButton(0), Tr(L"Done", L"完了")});
         break;
+    }
+    case Screen::Recovery: {
+        const float left = kRecoveryCard.left + 18.0f;
+        const float y1 = kRecoveryCard.top + 58.0f;
+        controls.push_back({Action::PasteSettingsCode, Kind::Secondary, D2D1::RectF(left, y1, left + 114.0f, y1 + 28.0f),
+                            Tr(L"Paste code", L"貼り付け")});
+        controls.push_back({Action::LoadSettingsCodeFile, Kind::Secondary,
+                            D2D1::RectF(left + 122.0f, y1, left + 236.0f, y1 + 28.0f), Tr(L"From file", L"ファイルから")});
+        if (!wizard.settingsCode.empty()) {
+            controls.push_back({Action::ClearSettingsCode, Kind::Quiet,
+                                D2D1::RectF(left + 244.0f, y1, left + 314.0f, y1 + 28.0f), Tr(L"Clear", L"クリア")});
+        }
+        const float y2 = kRecoveryCard.top + 174.0f;
+        controls.push_back({Action::PickRescueDb, Kind::Secondary, D2D1::RectF(left, y2, left + 122.0f, y2 + 28.0f),
+                            Tr(L"Choose user.db", L"user.db を選択")});
+        controls.push_back({Action::PasteRescueCode, Kind::Secondary,
+                            D2D1::RectF(left + 130.0f, y2, left + 266.0f, y2 + 28.0f),
+                            Tr(L"Paste recovery", L"コードを貼り付け")});
+        controls.push_back({Action::LoadRescueCodeFile, Kind::Secondary,
+                            D2D1::RectF(left + 274.0f, y2, left + 394.0f, y2 + 28.0f),
+                            Tr(L"Code file", L"コードファイル")});
+        if (!wizard.rescueDb.empty() || !wizard.rescueCode.empty()) {
+            controls.push_back({Action::ClearRescue, Kind::Quiet,
+                                D2D1::RectF(left + 402.0f, y2, left + 474.0f, y2 + 28.0f), Tr(L"Clear", L"クリア")});
+        }
+        controls.push_back({Action::RepairToggle, Kind::Toggle,
+                            D2D1::RectF(kRecoveryCard.right - 66.0f, kRecoveryCard.top + 238.0f,
+                                        kRecoveryCard.right - 18.0f, kRecoveryCard.top + 266.0f),
+                            Tr(L"Verify and repair all files", L"全ファイルを再検証して修復"), true, wizard.repair});
+        controls.push_back({Action::Options, Kind::Primary, FooterButton(0), Tr(L"Done", L"完了")});
+        break;
+    }
     case Screen::Installing:
         break;
     case Screen::Done:
@@ -1613,6 +1690,76 @@ void Paint(Wizard& wizard) {
         }
         break;
     }
+    case Screen::Recovery: {
+        DrawText(wizard, Tr(L"Recovery & migration", L"復旧・引き継ぎ"), wizard.heading.Get(),
+                 D2D1::RectF(kMargin, 34.0f, kWidth - kMargin, 64.0f), p.ink);
+        DrawText(wizard,
+                 Tr(L"Transfer settings from another PC, restore an encrypted backup, or verify files.",
+                    L"別 PC からの設定引き継ぎ・暗号化データの復旧・ファイルの修復を行えます。"),
+                 wizard.caption.Get(), D2D1::RectF(kMargin, 64.0f, kWidth - kMargin, 84.0f), p.ink2);
+        DrawCard(wizard, kRecoveryCard);
+        const float left = kRecoveryCard.left + 18.0f;
+        const float right = kRecoveryCard.right - 18.0f;
+        auto divider = Brush(wizard, p.hairline);
+
+        // Row 1: Settings code migration.
+        DrawText(wizard, Tr(L"Settings code from another PC", L"別の PC から設定を引き継ぐ（設定のコード）"),
+                 wizard.body.Get(), D2D1::RectF(left, kRecoveryCard.top + 12.0f, right, kRecoveryCard.top + 32.0f), p.ink);
+        DrawText(wizard,
+                 wizard.settingsCode.empty()
+                     ? Tr(L"Applies your copied settings code as soon as installation finishes.",
+                          L"コピーした「設定のコード」をインストール完了時に自動で適用します。")
+                     : Tr(L"Settings code ready to apply after installation.",
+                          L"✓ 設定のコードを読み込み済み（完了時に自動適用されます）"),
+                 wizard.caption.Get(), D2D1::RectF(left, kRecoveryCard.top + 34.0f, right, kRecoveryCard.top + 54.0f),
+                 wizard.settingsCode.empty() ? p.ink2 : wizard.accent);
+
+        t->DrawLine(D2D1::Point2F(left, kRecoveryCard.top + 98.0f), D2D1::Point2F(right, kRecoveryCard.top + 98.0f),
+                    divider.Get(), 1.0f);
+
+        // Row 2: Encrypted backup rescue.
+        DrawText(wizard, Tr(L"Restore encrypted backup (recovery code)", L"暗号化データの復旧（復旧コード）"),
+                 wizard.body.Get(), D2D1::RectF(left, kRecoveryCard.top + 108.0f, right, kRecoveryCard.top + 128.0f), p.ink);
+        std::wstring rescueStatus;
+        if (wizard.rescueDb.empty() && wizard.rescueCode.empty()) {
+            rescueStatus = Tr(L"Choose your backed-up user.db (with user.key beside it) and your 24-character recovery code.",
+                              L"退避した user.db（同じ場所の user.key）と 24 文字の復旧コードを指定して復元します。");
+        } else {
+            const std::wstring dbPart =
+                wizard.rescueDb.empty()
+                    ? Tr(L"user.db: not selected", L"user.db：未選択")
+                    : (wizard.rescueKey.empty()
+                           ? (L"user.db: " + wizard.rescueDb.filename().wstring() +
+                              Tr(L" (user.key missing)", L"（同じ場所に user.key が見つかりません）"))
+                           : (L"✓ " + wizard.rescueDb.filename().wstring() + L" + user.key"));
+            const std::wstring codePart =
+                wizard.rescueCode.empty() ? Tr(L"Recovery code: not set", L"復旧コード：未設定")
+                                          : Tr(L"✓ Recovery code loaded", L"✓ 復旧コード読み込み済み");
+            rescueStatus = dbPart + L"  /  " + codePart;
+        }
+        const bool rescueReady = !wizard.rescueDb.empty() && !wizard.rescueKey.empty() && !wizard.rescueCode.empty();
+        DrawText(wizard, rescueStatus, wizard.caption.Get(),
+                 D2D1::RectF(left, kRecoveryCard.top + 130.0f, right, kRecoveryCard.top + 168.0f),
+                 rescueReady ? wizard.accent : p.ink2);
+
+        t->DrawLine(D2D1::Point2F(left, kRecoveryCard.top + 214.0f), D2D1::Point2F(right, kRecoveryCard.top + 214.0f),
+                    divider.Get(), 1.0f);
+
+        // Row 3: Full verification & repair.
+        DrawText(wizard, Tr(L"Verify and repair all files", L"すべてのファイルを再検証して修復する"), wizard.body.Get(),
+                 D2D1::RectF(left, kRecoveryCard.top + 226.0f, kRecoveryCard.right - 90.0f, kRecoveryCard.top + 246.0f), p.ink);
+        DrawText(wizard,
+                 Tr(L"Checks every dictionary checksum and repairs registration and permissions.",
+                    L"全データパックの整合性を確認し、IME 登録とアクセス権限を修復します。"),
+                 wizard.caption.Get(),
+                 D2D1::RectF(left, kRecoveryCard.top + 248.0f, kRecoveryCard.right - 90.0f, kRecoveryCard.top + 282.0f), p.ink2);
+
+        if (!wizard.recoveryNotice.empty()) {
+            DrawText(wizard, wizard.recoveryNotice, wizard.caption.Get(),
+                     D2D1::RectF(kMargin, 377.0f, kWidth - kMargin, 396.0f), p.problem);
+        }
+        break;
+    }
     case Screen::Uninstall: {
         DrawText(wizard, Tr(L"Uninstall TEKITO", L"TEKITO をアンインストール"), wizard.heading.Get(),
                  D2D1::RectF(kMargin, 34.0f, kWidth - kMargin, 64.0f), p.ink);
@@ -1740,6 +1887,21 @@ void Paint(Wizard& wizard) {
                      Tr(L"The AI model couldn't be downloaded. You can add it later in Settings > System.",
                         L"AI モデルはダウンロードできませんでした。あとから設定の「システム」で追加できます。"),
                      wizard.captionCentered.Get(), D2D1::RectF(90.0f, 344.0f, kWidth - 90.0f, 382.0f), p.problem);
+        } else if (wizard.installExitCode.load() == 31) {
+            DrawText(wizard,
+                     Tr(L"The settings code couldn't be applied. You can paste it later in Settings > System.",
+                        L"設定のコードを適用できませんでした。あとから設定の「システム」でお試しください。"),
+                     wizard.captionCentered.Get(), D2D1::RectF(90.0f, 344.0f, kWidth - 90.0f, 382.0f), p.problem);
+        } else if (wizard.installExitCode.load() == 32) {
+            DrawText(wizard,
+                     Tr(L"The encrypted backup couldn't be unlocked. Check your recovery code and user.key.",
+                        L"復旧コードでバックアップを復号できませんでした。コードと user.key を確認してください。"),
+                     wizard.captionCentered.Get(), D2D1::RectF(90.0f, 344.0f, kWidth - 90.0f, 382.0f), p.problem);
+        } else if (!wizard.settingsCode.empty() || (!wizard.rescueDb.empty() && !wizard.rescueKey.empty() && !wizard.rescueCode.empty())) {
+            DrawText(wizard,
+                     Tr(L"Your transferred settings / backup were applied.",
+                        L"引き継ぎ設定・バックアップの復元も完了しました。"),
+                     wizard.captionCentered.Get(), D2D1::RectF(90.0f, 344.0f, kWidth - 90.0f, 382.0f), wizard.accent);
         }
         break;
     }
@@ -1788,6 +1950,83 @@ void Go(Wizard& wizard, Screen screen) {
     InvalidateRect(wizard.window, nullptr, FALSE);
 }
 
+std::string ReadClipboardUtf8(HWND owner) {
+    if (!OpenClipboard(owner)) return {};
+    std::string result;
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* text = static_cast<const wchar_t*>(GlobalLock(data))) {
+            const int len = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+            if (len > 1) {
+                result.resize(static_cast<std::size_t>(len - 1));
+                WideCharToMultiByte(CP_UTF8, 0, text, -1, result.data(), len - 1, nullptr, nullptr);
+            }
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    return result;
+}
+
+std::filesystem::path PickOpenFile(HWND owner, const wchar_t* title, const wchar_t* filter) {
+    wchar_t buffer[MAX_PATH * 4]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = buffer;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(buffer));
+    ofn.lpstrTitle = title;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&ofn) ? std::filesystem::path(buffer) : std::filesystem::path{};
+}
+
+std::string ExtractSettingsCodeText(const std::string& raw) {
+    for (const char* prefix : {"TEKITO-SETTINGS-2.", "TEKITO-SETTINGS-1."}) {
+        const std::size_t pos = raw.find(prefix);
+        if (pos == std::string::npos) continue;
+        std::size_t end = pos + std::strlen(prefix);
+        while (end < raw.size()) {
+            const unsigned char c = static_cast<unsigned char>(raw[end]);
+            if (std::isalnum(c) || c == '-' || c == '_' || c == '+' || c == '/' || c == '=') ++end;
+            else break;
+        }
+        if (end > pos + std::strlen(prefix) + 2) return raw.substr(pos, end - pos);
+    }
+    return {};
+}
+
+// Extracts a 24-symbol Crockford base32 recovery code (with or without dashes),
+// tolerating header/footer text from TEKITO's saved recovery-code .txt file.
+std::string ExtractRecoveryCodeText(const std::string& raw) {
+    auto isCrockford = [](char c) -> bool {
+        const unsigned char u = static_cast<unsigned char>(c);
+        const char up = static_cast<char>(std::toupper(u));
+        if (up >= '0' && up <= '9') return true;
+        if (up >= 'A' && up <= 'Z' && up != 'I' && up != 'L' && up != 'O' && up != 'U') return true;
+        return false;
+    };
+    // Scan line by line first so header words do not collide with the code line.
+    std::size_t start = 0;
+    while (start <= raw.size()) {
+        const std::size_t nl = raw.find('\n', start);
+        const std::string line = raw.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
+        std::string clean;
+        bool validLine = true;
+        for (const char c : line) {
+            if (c == '-' || c == ' ' || c == '\t' || c == '\r') continue;
+            if (isCrockford(c)) clean.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+            else {
+                validLine = false;
+                break;
+            }
+        }
+        if (validLine && clean.size() == 24) return clean;
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+    return {};
+}
+
 void Activate(Wizard& wizard, Action action) {
     switch (action) {
     case Action::Install:
@@ -1797,7 +2036,14 @@ void Activate(Wizard& wizard, Action action) {
     case Action::Close:
         DestroyWindow(wizard.window);
         return;
-    case Action::Options: Go(wizard, Screen::Options); return;
+    case Action::Options:
+        wizard.recoveryNotice.clear();
+        Go(wizard, Screen::Options);
+        return;
+    case Action::OpenRecovery:
+        wizard.recoveryNotice.clear();
+        Go(wizard, Screen::Recovery);
+        return;
     case Action::ReadLicense: Go(wizard, Screen::License); return;
     case Action::Agree: wizard.agreed = !wizard.agreed; break;
     case Action::GetRuntime: OpenWebView2DownloadPage(); break;
@@ -1813,6 +2059,97 @@ void Activate(Wizard& wizard, Action action) {
     case Action::KeepEnglish:
         wizard.keepEnglish = !wizard.keepEnglish;
         wizard.keepEnglishTouched = true;
+        break;
+    case Action::PasteSettingsCode: {
+        const std::string found = ExtractSettingsCodeText(ReadClipboardUtf8(wizard.window));
+        if (found.empty()) {
+            wizard.recoveryNotice = Tr(L"Clipboard does not contain a TEKITO settings code.",
+                                       L"クリップボードに TEKITO の設定コードが見つかりませんでした。");
+        } else {
+            wizard.settingsCode = found;
+            wizard.recoveryNotice.clear();
+        }
+        break;
+    }
+    case Action::LoadSettingsCodeFile: {
+        const auto file = PickOpenFile(wizard.window, Tr(L"Choose a settings code file", L"設定コードのファイルを選択"),
+                                       L"Text files (*.txt)\0*.txt\0All files (*.*)\0*.*\0");
+        if (!file.empty()) {
+            std::ifstream in(file, std::ios::binary);
+            std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const std::string found = ExtractSettingsCodeText(raw);
+            if (found.empty()) {
+                wizard.recoveryNotice = Tr(L"No TEKITO settings code was found in that file.",
+                                           L"選んだファイルに設定コードが見つかりませんでした。");
+            } else {
+                wizard.settingsCode = found;
+                wizard.recoveryNotice.clear();
+            }
+        }
+        break;
+    }
+    case Action::ClearSettingsCode:
+        wizard.settingsCode.clear();
+        wizard.recoveryNotice.clear();
+        break;
+    case Action::PickRescueDb: {
+        const auto db = PickOpenFile(wizard.window, Tr(L"Choose your backed-up user.db", L"退避した user.db を選択"),
+                                     L"TEKITO database (*.db)\0*.db\0All files (*.*)\0*.*\0");
+        if (!db.empty()) {
+            wizard.rescueDb = db;
+            wizard.rescueKey.clear();
+            std::error_code ec;
+            auto sibling = db;
+            sibling.replace_extension(L".key");
+            if (std::filesystem::is_regular_file(sibling, ec)) {
+                wizard.rescueKey = sibling;
+            } else if (std::filesystem::is_regular_file(db.parent_path() / L"user.key", ec)) {
+                wizard.rescueKey = db.parent_path() / L"user.key";
+            } else {
+                const auto pickedKey = PickOpenFile(wizard.window, Tr(L"Choose user.key", L"対応する user.key を選択"),
+                                                    L"Key file (*.key)\0*.key\0All files (*.*)\0*.*\0");
+                if (!pickedKey.empty()) wizard.rescueKey = pickedKey;
+            }
+            wizard.recoveryNotice.clear();
+        }
+        break;
+    }
+    case Action::PasteRescueCode: {
+        const std::string found = ExtractRecoveryCodeText(ReadClipboardUtf8(wizard.window));
+        if (found.empty()) {
+            wizard.recoveryNotice = Tr(L"Clipboard does not contain a 24-character recovery code.",
+                                       L"クリップボードに 24 文字の復旧コードが見つかりませんでした。");
+        } else {
+            wizard.rescueCode = found;
+            wizard.recoveryNotice.clear();
+        }
+        break;
+    }
+    case Action::LoadRescueCodeFile: {
+        const auto file = PickOpenFile(wizard.window, Tr(L"Choose your recovery code file", L"復旧コードのファイルを選択"),
+                                       L"Text files (*.txt)\0*.txt\0All files (*.*)\0*.*\0");
+        if (!file.empty()) {
+            std::ifstream in(file, std::ios::binary);
+            std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const std::string found = ExtractRecoveryCodeText(raw);
+            if (found.empty()) {
+                wizard.recoveryNotice = Tr(L"No 24-character recovery code was found in that file.",
+                                           L"選んだファイルに 24 文字の復旧コードが見つかりませんでした。");
+            } else {
+                wizard.rescueCode = found;
+                wizard.recoveryNotice.clear();
+            }
+        }
+        break;
+    }
+    case Action::ClearRescue:
+        wizard.rescueDb.clear();
+        wizard.rescueKey.clear();
+        wizard.rescueCode.clear();
+        wizard.recoveryNotice.clear();
+        break;
+    case Action::RepairToggle:
+        wizard.repair = !wizard.repair;
         break;
     case Action::Finish:
         wizard.completed = true;
@@ -1984,7 +2321,8 @@ LRESULT CALLBACK WizardProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         }
         if (wParam == VK_ESCAPE) {
-            if (wizard->screen == Screen::License || wizard->screen == Screen::Options) Go(*wizard, Screen::Welcome);
+            if (wizard->screen == Screen::Recovery) Go(*wizard, Screen::Options);
+            else if (wizard->screen == Screen::License || wizard->screen == Screen::Options) Go(*wizard, Screen::Welcome);
             else if (wizard->screen != Screen::Installing && wizard->screen != Screen::Uninstalling) DestroyWindow(window);
             return 0;
         }
@@ -2011,7 +2349,7 @@ LRESULT CALLBACK WizardProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         }
         break;
-    case kWizardInstallComplete:
+    case kWizardInstallComplete: {
         if (wizard->installThread.joinable()) wizard->installThread.join();
         KillTimer(window, kAnimationTimer);
         if (wizard->screen == Screen::Uninstalling) {
@@ -2022,10 +2360,11 @@ LRESULT CALLBACK WizardProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             Go(*wizard, code == 0 || code == 3 ? Screen::Uninstalled : Screen::UninstallFailed);
             return 0;
         }
-        // 30: TEKITO is installed, the AI model is not (Done says so).
-        Go(*wizard, wizard->installExitCode.load() == 0 || wizard->installExitCode.load() == 30 ? Screen::Done
-                                                                                                : Screen::Failed);
+        // 30/31/32: TEKITO is installed, optional AI / settings code / rescue had a warning.
+        const int ec = wizard->installExitCode.load();
+        Go(*wizard, (ec == 0 || ec == 30 || ec == 31 || ec == 32) ? Screen::Done : Screen::Failed);
         return 0;
+    }
     case WM_CLOSE:
         if (wizard->screen == Screen::Installing || wizard->screen == Screen::Uninstalling) return 0;  // let it finish
         DestroyWindow(window);
@@ -2319,6 +2658,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const std::wstring_view screen = argv[1];
         g_preview.screen = screen == L"license" ? Screen::License
                          : screen == L"options" ? Screen::Options
+                         : screen == L"recovery" ? Screen::Recovery
                          : screen == L"installing" ? Screen::Installing
                          : screen == L"done" ? Screen::Done
                          : screen == L"failed" ? Screen::Failed

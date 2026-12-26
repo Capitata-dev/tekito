@@ -4,6 +4,7 @@
 tekito_module(tekito_settings
     SOURCES
         SettingsSchema.cpp
+        SettingsCode.cpp
         LookPresets.cpp
     DEPENDS tekito_engine
 )

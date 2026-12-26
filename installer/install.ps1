@@ -30,6 +30,11 @@ param(
     [string]$JapaneseDataPath,
     [bool]$KeepEnglishProfile = $false,
     [bool]$PreserveProfiles = $false,
+    [switch]$Repair,
+    [string]$SettingsCodeFile = "",
+    [string]$RescueDbPath = "",
+    [string]$RescueKeyPath = "",
+    [string]$RescueCodeFile = "",
     [ValidateSet("", "light", "strong")]
     [string]$AiModel = "",
     [switch]$SkipDataPacks,
@@ -278,9 +283,37 @@ if ($doProgram) {
     }
 }
 
+# Saves a pre-update snapshot of user.db (and user.key if encrypted) in
+# %LOCALAPPDATA%\TEKITO\backups\, keeping the 3 most recent snapshots.
+function Backup-UserData([string]$DataRoot) {
+    $userRoot = Split-Path $DataRoot -Parent
+    $dbPath = Join-Path $userRoot "user.db"
+    if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) { return }
+    try {
+        $backupDir = Join-Path $userRoot "backups"
+        New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+        $stamp = [DateTime]::Now.ToString("yyyyMMdd-HHmmss")
+        Copy-Item -LiteralPath $dbPath (Join-Path $backupDir "user-$stamp.db") -Force
+        $keyPath = Join-Path $userRoot "user.key"
+        if (Test-Path -LiteralPath $keyPath -PathType Leaf) {
+            Copy-Item -LiteralPath $keyPath (Join-Path $backupDir "user-$stamp.key") -Force
+        }
+        $oldDbs = @(Get-ChildItem -LiteralPath $backupDir -Filter "user-*.db" -File |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip 3)
+        foreach ($old in $oldDbs) {
+            Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+            $oldKey = [IO.Path]::ChangeExtension($old.FullName, ".key")
+            Remove-Item -LiteralPath $oldKey -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        Write-Warning "Could not snapshot user.db before update: $($_.Exception.Message)"
+    }
+}
+
 # Returns $true when the installed Japanese Data Packs already match this
-# package's japanese_data SHA-256 and every expected pack is present on disk.
-function Test-JapaneseDataCurrent($Manifest, [string]$InstallRoot, [string]$DataRoot) {
+# package's japanese_data SHA-256 and every expected pack is present on disk
+# (with full checksum verification when -Repair is set).
+function Test-JapaneseDataCurrent($Manifest, [string]$InstallRoot, [string]$DataRoot, [bool]$VerifyChecksums) {
     if (-not $Manifest -or -not ($Manifest.PSObject.Properties.Name -contains "japanese_data")) { return $false }
     $info = $Manifest.japanese_data
     $metaPath = Join-Path $InstallRoot "japanese-data.json"
@@ -290,11 +323,23 @@ function Test-JapaneseDataCurrent($Manifest, [string]$InstallRoot, [string]$Data
         if ([string]::IsNullOrWhiteSpace([string]$installed.sha256)) { return $false }
         if (([string]$installed.sha256).ToUpperInvariant() -ne ([string]$info.sha256).ToUpperInvariant()) { return $false }
         foreach ($packId in @($info.packs)) {
-            $packManifestPath = Join-Path (Join-Path $DataRoot ([string]$packId)) "manifest.json"
+            $packDir = Join-Path $DataRoot ([string]$packId)
+            $packManifestPath = Join-Path $packDir "manifest.json"
             if (-not (Test-Path -LiteralPath $packManifestPath -PathType Leaf)) { return $false }
             $pm = Get-Content -LiteralPath $packManifestPath -Raw | ConvertFrom-Json
-            $dataFile = Join-Path (Join-Path $DataRoot ([string]$packId)) ([string]$pm.file)
+            $dataFile = Join-Path $packDir ([string]$pm.file)
             if (-not (Test-Path -LiteralPath $dataFile -PathType Leaf)) { return $false }
+            if ($VerifyChecksums) {
+                $expected = ([string]$pm.sha256.file).ToUpperInvariant()
+                $actual = (Get-FileHash -LiteralPath $dataFile -Algorithm SHA256).Hash.ToUpperInvariant()
+                if ($actual -ne $expected) { return $false }
+                if ($pm.PSObject.Properties.Name -contains "index_file") {
+                    $idxFile = Join-Path $packDir ([string]$pm.index_file)
+                    if (-not (Test-Path -LiteralPath $idxFile -PathType Leaf)) { return $false }
+                    $actualIdx = (Get-FileHash -LiteralPath $idxFile -Algorithm SHA256).Hash.ToUpperInvariant()
+                    if ($actualIdx -ne ([string]$pm.sha256.index).ToUpperInvariant()) { return $false }
+                }
+            }
         }
         return $true
     } catch {
@@ -308,7 +353,7 @@ function Test-JapaneseDataCurrent($Manifest, [string]$InstallRoot, [string]$Data
 $japaneseData = $null
 if ($JapaneseDataPath) { $Japanese = $true }
 if ($doData -and $Japanese -and -not $SkipDataPacks) {
-    if (-not $JapaneseDataPath -and (Test-JapaneseDataCurrent $packageManifest $installRoot $dataRoot)) {
+    if (-not $JapaneseDataPath -and (Test-JapaneseDataCurrent $packageManifest $installRoot $dataRoot ([bool]$Repair))) {
         Write-Host "Japanese Data Packs already match this release; skipping download."
     } else {
         Set-SetupProgress "download" 0
@@ -317,13 +362,17 @@ if ($doData -and $Japanese -and -not $SkipDataPacks) {
 }
 
 $stagingRoot = $null
+$backupRoot = $null
 $registeredNewDll = $false
 $aiFailed = $false
+$settingsCodeFailed = $false
+$rescueFailed = $false
 try {
     # The user's part, first: the Data Packs in the user's own folder. If one
     # cannot be replaced, the installed program is left as it was.
     if ($doData) {
         Get-Process -Name TEKITO, TekitoAI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Backup-UserData $dataRoot
         if (-not $SkipDataPacks) {
             Set-SetupProgress "packs" 0
             & (Join-Path $SourceRoot "scripts\install-data-packs.ps1") `
@@ -364,6 +413,15 @@ try {
         }
 
         Get-Process -Name TEKITO, TekitoAI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        # Save a rollback copy of the existing working installation before
+        # replacing it so a mid-update failure restores the previous version.
+        if ($hadExistingInstall -and (Test-Path -LiteralPath $installRoot)) {
+            $backupRoot = Join-Path $stagingParent ("TEKITO.rollback-" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+            foreach ($entry in @(Get-ChildItem -LiteralPath $installRoot -Force | Where-Object { $_.Name -notlike "*.old-*" })) {
+                Copy-Item -LiteralPath $entry.FullName -Destination $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
         # The previous version here is only replaced: registering the new DLL
         # points the input method at it (the old one is never loaded to undo it).
         Remove-InstalledFiles $installRoot
@@ -426,6 +484,28 @@ try {
             $shortcut.Save()
         } else {
             Remove-Item -LiteralPath $shortcutPath -Force -ErrorAction SilentlyContinue
+        }
+
+        # Optional encrypted database recovery (--restore-rescue) and settings
+        # code migration (--apply-settings-code) run as the desktop user once
+        # TEKITO.exe is installed.
+        if ($RescueDbPath -and $RescueKeyPath -and $RescueCodeFile) {
+            Write-Host "Restoring encrypted user data from recovery code"
+            $rescueProc = Start-Process -FilePath $installedApp `
+                -ArgumentList @("--restore-rescue", $RescueDbPath, $RescueKeyPath, $RescueCodeFile) -Wait -PassThru
+            if ($rescueProc.ExitCode -ne 0) {
+                Write-Host "Encrypted user data could not be restored ($($rescueProc.ExitCode))."
+                $rescueFailed = $true
+            }
+        }
+        if ($SettingsCodeFile) {
+            Write-Host "Applying settings code"
+            $codeProc = Start-Process -FilePath $installedApp `
+                -ArgumentList @("--apply-settings-code", $SettingsCodeFile) -Wait -PassThru
+            if ($codeProc.ExitCode -ne 0) {
+                Write-Host "The settings code could not be applied ($($codeProc.ExitCode))."
+                $settingsCodeFailed = $true
+            }
         }
 
         # The AI model chosen: TEKITO.exe downloads it, with what runs it, and
@@ -499,13 +579,31 @@ catch {
     # TEKITO at all.
     if ($doProgram -and -not $hadExistingInstall -and -not $registeredNewDll -and (Test-Path -LiteralPath $installRoot)) {
         Remove-InstalledFiles $installRoot
+    } elseif ($doProgram -and $hadExistingInstall -and -not $registeredNewDll -and $backupRoot -and (Test-Path -LiteralPath $backupRoot)) {
+        Write-Host "Rolling back to the previous TEKITO installation..."
+        try {
+            Remove-InstalledFiles $installRoot
+            New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
+            if (-not $SkipRegistration) { Protect-InstallFolder $installRoot }
+            Copy-Item -Path (Join-Path $backupRoot "*") -Destination $installRoot -Recurse -Force
+            Grant-AppContainerRead $installRoot
+            if (-not $SkipRegistration -and (Test-Path -LiteralPath $installedDll -PathType Leaf)) {
+                [void](Invoke-Regsvr32 @('/s', $installedDll))
+            }
+            Write-Host "Rollback complete."
+        } catch {
+            Write-Host "Rollback could not complete: $($_.Exception.Message)"
+        }
     }
     throw
 }
 finally {
     if ($stagingRoot -and (Test-Path -LiteralPath $stagingRoot)) { Remove-InstalledFiles $stagingRoot }
+    if ($backupRoot -and (Test-Path -LiteralPath $backupRoot)) { Remove-InstalledFiles $backupRoot }
     if ($japaneseData) { Remove-InstalledFiles (Split-Path $japaneseData -Parent) }
     try { Stop-Transcript | Out-Null } catch { }
 }
+if ($rescueFailed) { exit 32 }
+if ($settingsCodeFailed) { exit 31 }
 if ($aiFailed) { exit 30 }
 exit 0
