@@ -358,11 +358,18 @@ KeyOutcome ApplyKey(JapaneseComposer& composer, const KeyCommand& command) {
         break;
     case Action::ChooseRow:
         if (composer.IsTyping()) {
-            // A click on a prediction commits it.
-            composer.ChoosePrediction(command.index);
-            outcome.committed = composer.Commit();
-        } else {
+            // A click on a prediction commits it (ignore stale out-of-bounds indices).
+            if (command.index < composer.Predictions().size()) {
+                composer.ChoosePrediction(command.index);
+                outcome.committed = composer.Commit();
+            }
+        } else if (const auto* candidates = composer.FocusedCandidates();
+                   candidates && command.index < candidates->size()) {
+            const bool commitNow = composer.CommitsOnCandidateClick();
             composer.SelectCandidate(command.index);
+            if (commitNow && composer.IsComposing()) {
+                outcome.committed = composer.Commit();
+            }
         }
         break;
     case Action::NextPrediction:

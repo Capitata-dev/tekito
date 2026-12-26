@@ -410,6 +410,9 @@ public:
     // Whether typing a key commits the conversion first (Microsoft IME);
     // live conversion types on instead, and Mix holds the chunk until Enter.
     [[nodiscard]] virtual bool CommitsBeforeTyping() const noexcept { return IsConverted() && !Live(); }
+    // Clicking a conversion candidate commits right away when there is only
+    // one phrase (no other phrases or settled Mix chunks left to edit).
+    [[nodiscard]] virtual bool CommitsOnCandidateClick() const noexcept { return phrases_.size() == 1; }
 
     // Types a key at the caret.
     virtual void Insert(wchar_t key);

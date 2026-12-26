@@ -4480,6 +4480,247 @@ void TestReconstructLearnerAndDictOverhaul(const RomajiTable& table, const MiniP
     }
 }
 
+void TestChaoticUserJourneys(const RomajiTable& table, const MiniPack& pack) {
+    using tekito::SpecialConversions;
+    using tekito::japanese::ApplyKey;
+    using tekito::japanese::CandidateList;
+    using tekito::japanese::CandidateListFor;
+    using tekito::japanese::KeyCommand;
+    using tekito::japanese::JapaneseComposer;
+    using tekito::japanese::JapaneseConverter;
+    using tekito::mix::MixComposer;
+
+    JapaneseConverter converter(pack.dictionary, pack.matrix);
+    SpecialConversions special;
+    special.Parse("name\tja\tkanji-digits\t〇\nname\tja\tkanji-digits\t一\nname\tja\tkanji-digits\t二\n"
+                  "name\tja\tkanji-digits\t三\nname\tja\tkanji-digits\t四\nname\tja\tkanji-digits\t五\n"
+                  "name\tja\tkanji-digits\t六\nname\tja\tkanji-digits\t七\nname\tja\tkanji-digits\t八\n"
+                  "name\tja\tkanji-digits\t九\nname\tja\tkanji-units\t十\nname\tja\tkanji-units\t百\n"
+                  "name\tja\tkanji-units\t千\n");
+
+    // 1. Click selection: single-phrase auto-commits, multi-phrase stays open,
+    //    out-of-bounds clicks are safely ignored.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetSpecialConversions(&special);
+        Type(composer, L"kikai");
+        composer.Convert();
+        Require(composer.IsConverted() && composer.CommitsOnCandidateClick(), "single phrase commits on click");
+        const auto* cands = composer.FocusedCandidates();
+        Require(cands && cands->size() >= 2, "kikai has multiple candidates");
+        const std::wstring secondText = (*cands)[1].text;
+
+        // Out-of-bounds stale click must be ignored without crashing or committing.
+        KeyCommand badClick;
+        badClick.action = KeyCommand::Action::ChooseRow;
+        badClick.index = 99999;
+        auto badOut = ApplyKey(composer, badClick);
+        Require(!badOut.committed && composer.IsComposing(), "out-of-bounds click is ignored");
+
+        KeyCommand click;
+        click.action = KeyCommand::Action::ChooseRow;
+        click.index = 1;
+        auto out = ApplyKey(composer, click);
+        Require(out.committed && *out.committed == secondText && !composer.IsComposing(),
+                "clicking a single-phrase conversion candidate selects and commits immediately");
+
+        // Multi-phrase conversion: clicking selects phrase 0 without prematurely committing phrase 1.
+        Type(composer, L"kikaiga");
+        composer.Convert();
+        if (composer.Segments().size() == 1) {
+            composer.ResizeFocus(-1);
+        }
+        if (composer.Segments().size() >= 2 && !composer.CommitsOnCandidateClick()) {
+            const auto* multiCands = composer.FocusedCandidates();
+            if (multiCands && multiCands->size() >= 2) {
+                KeyCommand mclick;
+                mclick.action = KeyCommand::Action::ChooseRow;
+                mclick.index = 1;
+                auto mout = ApplyKey(composer, mclick);
+                Require(!mout.committed && composer.IsComposing(),
+                        "clicking a multi-phrase conversion candidate selects without committing the rest");
+            }
+        }
+    }
+
+    // 2. Hostile / weird inputs: huge inputs, broken math, invalid dates, weird numbers, emoji/surrogates.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetSpecialConversions(&special);
+        composer.SetPredictionEnabled(true);
+
+        const std::wstring hostileInputs[] = {
+            std::wstring(150, L'a'),
+            std::wstring(150, L'n'),
+            L"123456789012345678901234567890",
+            L"1/0=",
+            L"((((((1=",
+            L"99999999999999999999999999999=",
+            L"+-*/=",
+            L"maru9999999999999",
+            L"maru00",
+            L"kakko00",
+            L"maru1",
+            L"kuromaru20",
+            L"kakko20",
+            L"sorehaOS",
+            L"Windows11no",
+            L"aBcDeFgHiJkLmN",
+            L"...",
+            L"???",
+        };
+        for (const auto& raw : hostileInputs) {
+            composer.Clear();
+            for (const wchar_t c : raw) composer.Insert(c);
+            composer.Convert();
+            (void)composer.Preedit();
+            (void)composer.Segments();
+            (void)CandidateListFor(composer, 9);
+            const auto committed = composer.Commit();
+            Require(!composer.IsComposing(), "hostile input commits cleanly and leaves composer idle");
+            (void)committed;
+        }
+
+        // Surrogate-pair emojis and CJK Extension B in preceding text / SpacedEnglish must not crash.
+        const std::wstring emojiAndRare = L"\U0001F600\U0001F680\U0002000B\uFA11";
+        composer.SetPrecedingText(emojiAndRare);
+        Type(composer, L"kikai");
+        composer.Convert();
+        (void)composer.Commit();
+        RequireText(JapaneseComposer::SpacedEnglish(emojiAndRare, L"OS"), L" OS",
+                    "CJK compatibility ideograph after emoji spaces before OS");
+        RequireText(JapaneseComposer::SpacedEnglish(L"\U0001F600", L"OS"), L"OS",
+                    "emoji alone does not falsely trigger Japanese spacing");
+    }
+
+    // 3. Deterministic chaotic-user fuzzer across 4 modes (Japanese/Mix x Live OFF/ON).
+    //    Verifies core state invariants after EVERY single random action.
+    {
+        struct SimpleFreq final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return (word == L"os" || word == L"the" || word == L"github" || word == L"windows") ? 4.0 : 0.0;
+            }
+        } freq;
+        const tekito::japanese::ChunkJudge judge(table, converter, nullptr, freq, nullptr);
+
+        auto verifyInvariants = [](const JapaneseComposer& comp, bool isMix, const char* modeLabel) {
+            const std::wstring preedit = comp.Preedit();
+            const auto segs = comp.Segments();
+            std::wstring joined;
+            for (const auto& seg : segs) joined += seg.text;
+            if (!isMix) {
+                Require(joined == preedit, modeLabel);
+            } else {
+                Require(!comp.IsComposing() || !joined.empty() || !preedit.empty(), modeLabel);
+            }
+            Require(comp.CaretOffset() <= joined.size(), "caret offset stays within displayed segments");
+            const auto list = CandidateListFor(comp, 9);
+            if (list.kind != CandidateList::Kind::None) {
+                Require(list.pageStart <= list.rows.size(), "candidate list pageStart in bounds");
+                Require(list.pageStart + list.count <= list.rows.size(), "candidate list page range in bounds");
+                if (list.selected) Require(*list.selected < list.rows.size(), "candidate list selection in bounds");
+            }
+            (void)comp.ReportReading();
+            (void)comp.TypedKeys();
+            (void)comp.FocusedReading();
+        };
+
+        const wchar_t alphabet[] = L"aiueokstnhmyrwgzdbpAOSTW01239.,?!-/()";
+        constexpr std::size_t kAlphabetLen = (sizeof(alphabet) / sizeof(wchar_t)) - 1;
+        std::uint64_t rng = 0x202612270101ULL;
+        auto nextRand = [&]() -> std::uint64_t {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            return rng;
+        };
+
+        const char* labels[4] = {
+            "chaotic Japanese (Live OFF) segments match Preedit",
+            "chaotic Japanese (Live ON) segments match Preedit",
+            "chaotic Mix (Live OFF) segments stay consistent",
+            "chaotic Mix (Live ON) segments stay consistent",
+        };
+        for (int mode = 0; mode < 4; ++mode) {
+            const bool isMix = (mode >= 2);
+            const bool isLive = (mode % 2 == 1);
+            MixComposer mixComp(&table);
+            JapaneseComposer jaComp(&table);
+            JapaneseComposer& comp = isMix ? static_cast<JapaneseComposer&>(mixComp) : jaComp;
+            comp.SetConverter(&converter);
+            comp.SetSpecialConversions(&special);
+            comp.SetPredictionEnabled(true);
+            comp.SetLiveConversion(isLive);
+            if (isMix) {
+                mixComp.SetChunkJudge(&judge);
+                mixComp.SetMixLiveConversion(isLive);
+            }
+
+            std::wstring doc;
+            for (int step = 0; step < 2500; ++step) {
+                const auto r = nextRand() % 100;
+                KeyCommand cmd;
+                if (r < 46) {
+                    cmd.action = KeyCommand::Action::Insert;
+                    cmd.character = alphabet[nextRand() % kAlphabetLen];
+                } else if (r < 56) {
+                    cmd.action = KeyCommand::Action::NextCandidate;
+                } else if (r < 61) {
+                    cmd.action = KeyCommand::Action::PreviousCandidate;
+                } else if (r < 66) {
+                    cmd.action = KeyCommand::Action::Backspace;
+                } else if (r < 70) {
+                    cmd.action = KeyCommand::Action::Delete;
+                } else if (r < 74) {
+                    cmd.action = KeyCommand::Action::MoveCaret;
+                    cmd.delta = (nextRand() % 2) ? 1 : -1;
+                } else if (r < 78) {
+                    cmd.action = KeyCommand::Action::MoveFocus;
+                    cmd.delta = (nextRand() % 2) ? 1 : -1;
+                } else if (r < 81) {
+                    cmd.action = KeyCommand::Action::Resize;
+                    cmd.delta = (nextRand() % 2) ? 1 : -1;
+                } else if (r < 84) {
+                    cmd.action = KeyCommand::Action::NextPrediction;
+                } else if (r < 88) {
+                    cmd.action = KeyCommand::Action::ChooseRow;
+                    cmd.index = static_cast<std::size_t>(nextRand() % 12);  // includes out-of-bounds
+                } else if (r < 91) {
+                    cmd.action = KeyCommand::Action::Transliterate;
+                    cmd.form = static_cast<tekito::japanese::KanaForm>(nextRand() % 5);
+                } else if (r < 94) {
+                    cmd.action = KeyCommand::Action::Commit;
+                } else if (r < 96) {
+                    cmd.action = KeyCommand::Action::CommitToFocus;
+                } else if (r < 98) {
+                    cmd.action = KeyCommand::Action::Cancel;
+                } else if (r < 99) {
+                    cmd.action = KeyCommand::Action::UndoCommit;
+                } else {
+                    cmd.action = KeyCommand::Action::ClearPrediction;
+                }
+
+                // Guard against unbounded composition growth in random mash.
+                if (comp.Preedit().size() > 80) {
+                    cmd.action = KeyCommand::Action::Commit;
+                }
+
+                const auto outcome = ApplyKey(comp, cmd);
+                if (outcome.committed && !outcome.committed->empty()) {
+                    doc += JapaneseComposer::SpacedEnglish(doc, *outcome.committed);
+                    if (doc.size() > 200) doc.erase(0, doc.size() - 200);
+                    comp.SetPrecedingText(doc);
+                }
+                verifyInvariants(comp, isMix, labels[mode]);
+            }
+            (void)comp.Commit();
+            Require(!comp.IsComposing(), "fuzzer final Commit leaves composer idle");
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -4531,6 +4772,7 @@ int main(int argc, char** argv) {
     TestMeanings();
     TestCandidateScrollAndOrdering(*table, *pack);
     TestReconstructLearnerAndDictOverhaul(*table, *pack);
+    TestChaoticUserJourneys(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

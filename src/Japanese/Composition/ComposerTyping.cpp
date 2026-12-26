@@ -327,7 +327,10 @@ std::size_t JapaneseComposer::CaretOffset() const {
         if (IsLivePreview()) end -= std::min(end, ClosersShown());
         return end;
     }
-    if (!segments.empty() && segments.front().settled) settled = segments.front().text.size();
+    for (const auto& segment : segments) {
+        if (!segment.settled) break;
+        settled += segment.text.size();
+    }
     if (const auto address = AddressShown()) return settled + address->size();
     if (const auto live = LiveChunkShown()) {
         if (ConversionWaits()) return settled + DisplayTyping().size();
