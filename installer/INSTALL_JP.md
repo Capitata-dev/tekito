@@ -2,19 +2,18 @@
 
 ## インストーラーでインストールする
 
-`TEKITO-1.2.2-full-installer.exe` を実行し、使用許諾に同意するとインストールが始まります。
+`TEKITO-1.3.0-full-installer.exe` を実行し、使用許諾に同意するとインストールが始まります。
 
-- **日本語入力を追加する** を選ぶと、日本語の辞書と言語データ（約 232 MB）が GitHub のリリースからダウンロードされ、チェックサムを確認したうえでインストールされます。TEKITO は日本語のキーボード一覧に追加されます。
+- **日本語入力を追加する** を選ぶと、日本語の辞書と言語データ（約 183 MB）が GitHub のリリースからダウンロードされ、チェックサムを確認したうえでインストールされます。TEKITO は日本語のキーボード一覧に追加されます。
 - 日本語を選ばない場合は英語のキーボード一覧に追加されます。日本語はあとから設定画面で追加できます。
-- **AI で変換を見直す** を選ぶと、軽量 AI モデル（約 360 MB）もあわせてダウンロードされます。
 - Microsoft Edge WebView2 Runtime が必要です（Windows 11 には標準で含まれています）。見つからない場合はインストーラー上に案内が表示されます。
 - インストール後は、使用中のアプリを再起動するか、一度サインアウトしてサインインし直してください。
 - `Win+Space` で TEKITO を切り替えられます。入力モードは、日本語キーボードでは半角/全角、US キーボードでは Alt+\`（設定画面で任意のキーに変更可能）で切り替えられます。
-- 設定画面はスタートメニューの「TEKITO Settings」から開けます。AI モデルは、設定画面の「システム」からも後からダウンロードできます。
+- 設定画面はスタートメニューの「TEKITO Settings」から開けます。
 
 ## ZIP から手動でインストールする
 
-`TEKITO-1.2.2-full.zip` を展開し、展開先のフォルダーで管理者として PowerShell を開いて次のコマンドを実行してください。
+`TEKITO-1.3.0-full.zip` を展開し、展開先のフォルダーで管理者として PowerShell を開いて次のコマンドを実行してください。
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
@@ -22,11 +21,11 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 .\install.ps1
 ```
 
-日本語も追加する場合は `-Japanese $true` を指定してください。オフラインで導入する場合は、同じリリースの `TEKITO-1.2.2-japanese-data.zip` を事前にダウンロードし、`-JapaneseDataPath` にそのパスを指定してください（チェックサムも自動で照合されます）。
+日本語も追加する場合は `-Japanese $true` を指定してください。オフラインで導入する場合は、同じリリースの `TEKITO-1.3.0-japanese-data.zip` を事前にダウンロードし、`-JapaneseDataPath` にそのパスを指定してください（チェックサムも自動で照合されます）。
 
 ```powershell
 .\install.ps1 -Japanese $true
-.\install.ps1 -JapaneseDataPath C:\Downloads\TEKITO-1.2.2-japanese-data.zip
+.\install.ps1 -JapaneseDataPath C:\Downloads\TEKITO-1.3.0-japanese-data.zip
 ```
 
 英語のキーボード一覧にも TEKITO を残したい場合は、`-KeepEnglishProfile $true` を指定してください。
