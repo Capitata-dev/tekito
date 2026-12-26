@@ -51,17 +51,10 @@ std::wstring DecodeText(std::string_view bytes) {
     return Decode(bytes, 932, 0);
 }
 
-// A reading in hiragana (katakana becomes hiragana); nothing if it is not kana.
+// A reading in hiragana, katakana (to hiragana), or ASCII/symbol shorthand
+// (MS-IME / Google IME shortcuts like "@mail", "0120").
 std::optional<std::wstring> Reading(std::wstring_view text) {
-    std::wstring reading;
-    for (wchar_t c : text) {
-        if (c >= 0x30A1 && c <= 0x30F6) c = static_cast<wchar_t>(c - 0x60);
-        const bool kana = (c >= 0x3041 && c <= 0x3096) || c == 0x30FC || c == 0x309D || c == 0x309E;
-        if (!kana) return std::nullopt;
-        reading.push_back(c);
-    }
-    if (reading.empty()) return std::nullopt;
-    return reading;
+    return japanese::NormalizeUserReading(text);
 }
 
 bool Contains(std::wstring_view text, std::wstring_view part) { return text.find(part) != std::wstring_view::npos; }

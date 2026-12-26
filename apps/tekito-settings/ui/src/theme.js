@@ -1,9 +1,10 @@
 // Fluent 2's theme in the Windows accent color: a brand ramp of 16 shades
 // around it (Fluent's BrandVariants, 10 to 160, the accent at 80), light or
-// dark as Windows is, in the TEKITO typeface.
+// dark as Windows is, using the Windows system UI font stack with explicit
+// CJK fallbacks so multi-language text stays crisp and aligned.
 import { createDarkTheme, createLightTheme } from "@fluentui/react-components";
 
-const font = '"M PLUS 1", "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", system-ui, sans-serif';
+const font = '"Segoe UI Variable Text", "Segoe UI", "BIZ UDPGothic", "Yu Gothic UI", "Microsoft YaHei UI", "Malgun Gothic", system-ui, sans-serif';
 
 const parse = (hex) => {
   const value = hex.replace("#", "");

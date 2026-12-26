@@ -58,6 +58,7 @@ add_executable(TEKITO WIN32
     apps/tekito-settings/Companion.cpp
     apps/tekito-settings/CompanionBubble.cpp
     apps/tekito-settings/CompanionLookup.cpp
+    apps/tekito-settings/QuickRegister.cpp
     assets/tekito_app.rc
 )
 target_include_directories(TEKITO PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src third_party/webview2/include)
@@ -133,13 +134,13 @@ endif()
 # Setup program. The package-release script appends the package to it.
 
 set(TEKITO_SETUP_LIBS
-    delayimp user32 ole32 oleaut32 shell32 shlwapi advapi32 bcrypt userenv gdi32 d2d1 dwrite dwmapi windowscodecs
+    delayimp user32 ole32 oleaut32 shell32 shlwapi comdlg32 advapi32 bcrypt userenv gdi32 d2d1 dwrite dwmapi windowscodecs
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/lib/x64/WebView2LoaderStatic.lib"
 )
 
 add_executable(TekitoSetupStub WIN32 installer/TekitoSetup.cpp installer/TekitoSetup.rc)
 target_include_directories(TekitoSetupStub PRIVATE third_party/webview2/include)
-target_compile_definitions(TekitoSetupStub PRIVATE ${TEKITO_WINDOWS_DEFINES})
+target_compile_definitions(TekitoSetupStub PRIVATE ${TEKITO_WINDOWS_DEFINES} TEKITO_VERSION_STRING=L"${PROJECT_VERSION}")
 target_compile_options(TekitoSetupStub PRIVATE /utf-8)
 target_link_libraries(TekitoSetupStub PRIVATE ${TEKITO_SETUP_LIBS})
 # DLLs beside setup (Downloads) are never loaded: System32 only, and the
@@ -233,7 +234,7 @@ if(TEKITO_BUILD_TESTS)
     add_executable(tekito_setup_preview WIN32 installer/TekitoSetup.cpp installer/TekitoSetup.rc)
     target_include_directories(tekito_setup_preview PRIVATE third_party/webview2/include)
     target_compile_definitions(tekito_setup_preview PRIVATE
-        ${TEKITO_WINDOWS_DEFINES} TEKITO_SETUP_PREVIEW)
+        ${TEKITO_WINDOWS_DEFINES} TEKITO_SETUP_PREVIEW TEKITO_VERSION_STRING=L"${PROJECT_VERSION}")
     target_compile_options(tekito_setup_preview PRIVATE /utf-8)
     target_link_libraries(tekito_setup_preview PRIVATE ${TEKITO_SETUP_LIBS})
     # DLLs beside setup (Downloads) are never loaded: System32 only, and the

@@ -53,10 +53,21 @@ enum class Key : std::uint16_t {
     // What some keyboards send to turn Japanese on and off.
     ImeOn,
     ImeOff,
-    // An Alt pressed and let go with nothing else.
+    // Modifier keys pressed and let go with nothing else.
     LeftAlt,
     RightAlt,
+    Shift,
+    LeftShift,
+    RightShift,
+    LeftCtrl,
+    RightCtrl,
 };
+
+[[nodiscard]] constexpr bool IsModifierTapKey(Key key) noexcept {
+    return key == Key::LeftAlt || key == Key::RightAlt || key == Key::Shift ||
+           key == Key::LeftShift || key == Key::RightShift || key == Key::LeftCtrl ||
+           key == Key::RightCtrl;
+}
 
 enum Modifier : std::uint8_t {
     kShift = 1,

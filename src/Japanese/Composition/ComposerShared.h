@@ -520,7 +520,8 @@ constexpr std::size_t kRecentCharacters = 200;
 
 inline bool IsJapaneseLetter(wchar_t c) {
     return (c >= L'\x3041' && c <= L'\x30FA') || c == L'\x30FC' || (c >= L'\x3400' && c <= L'\x4DBF') ||
-           (c >= L'\x4E00' && c <= L'\x9FFF') || c == L'\x3005';
+           (c >= L'\x4E00' && c <= L'\x9FFF') || (c >= L'\xF900' && c <= L'\xFAFF') ||
+           c == L'\x3005' || c == L'\x3006' || c == L'\x3007';
 }
 
 inline bool IsAsciiWordChar(wchar_t c) {

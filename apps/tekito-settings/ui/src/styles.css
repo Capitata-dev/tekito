@@ -37,12 +37,15 @@ ul { margin: 0; padding: 0; list-style: none; }
 /* Layout: Fluent's navigation on the left, the page on the right. */
 .app {
   height: 100vh; display: grid; grid-template-columns: auto minmax(0, 1fr); background: var(--window); color: var(--ink);
-  font-size: var(--fontSizeBase300); line-height: var(--lineHeightBase300);
+  font-size: var(--fontSizeBase300); line-height: var(--lineHeightBase300); font-variant-numeric: tabular-nums;
+  user-select: none; -webkit-user-select: none;
 }
+input, textarea, .license-text { user-select: text; -webkit-user-select: text; }
 .app > .sidebar { height: 100vh; }
 .brand {
-  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 10px; border: 0; border-radius: var(--borderRadiusMedium);
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-radius: var(--borderRadiusMedium);
   background: none; color: var(--ink-2); font: inherit; font-size: var(--fontSizeBase200); text-align: left; cursor: pointer;
+  overflow: hidden; white-space: nowrap;
 }
 .brand:hover { background: var(--colorSubtleBackgroundHover); }
 .brand:focus-visible { outline: 2px solid var(--colorStrokeFocus2); }
@@ -55,22 +58,23 @@ ul { margin: 0; padding: 0; list-style: none; }
 .section-heading { font-size: var(--fontSizeBase200); font-weight: var(--fontWeightSemibold); color: var(--ink-2); margin: 14px 0 2px; }
 .state-card { padding: 20px; display: grid; gap: 10px; justify-items: start; }
 
-/* Cards and rows, as Windows' settings lay them out. */
-.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow2); }
+/* Cards and rows, as Windows 11 Settings lays them out: hairline border + surface layering, no muddy drop shadow. */
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .row-block + .row-block, .card > * + .row-block, .row-wrap + .row-wrap { border-top: 1px solid var(--line); }
 .row {
-  width: 100%; display: flex; align-items: center; gap: 14px; min-height: 54px; padding: 10px 16px;
+  width: 100%; display: flex; align-items: center; gap: 14px; min-height: 50px; padding: 9px 16px;
   border: 0; background: none; text-align: left; color: inherit; font: inherit;
+  transition: background-color 90ms ease;
 }
 button.row { cursor: pointer; }
 .row.is-link:hover { background: var(--card-hover); }
 .row.is-link:focus-visible, .mode-card:focus-visible, .look:focus-visible, .heading-link:focus-visible {
   outline: 2px solid var(--colorStrokeFocus2); outline-offset: -2px; border-radius: var(--radius);
 }
-.row-icon { width: 20px; display: flex; justify-content: center; flex: none; color: var(--ink); }
+.row-icon { width: 20px; display: flex; justify-content: center; flex: none; color: var(--ink-2); }
 .row-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.row-title { font-size: var(--fontSizeBase300); }
-.row-text small { color: var(--ink-2); font-size: var(--fontSizeBase200); line-height: var(--lineHeightBase200); }
+.row-title { font-size: var(--fontSizeBase300); line-height: 1.4; }
+.row-text small { color: var(--ink-2); font-size: var(--fontSizeBase200); line-height: 1.45; }
 .row-control { flex: none; display: flex; align-items: center; gap: 8px; }
 .row-value { flex: none; display: flex; align-items: baseline; gap: 8px; font-size: var(--fontSizeBase300); }
 .row-value small { color: var(--ink-2); }
@@ -88,6 +92,7 @@ button.row { cursor: pointer; }
 .row-glyph { font-size: 16px; line-height: 20px; font-weight: 400; }
 /* Doubled classes: Fluent's own styles come after this sheet. */
 .choice.choice { min-width: 160px; }
+/* Keep Fluent 2 Switch completely untouched — only align its right margin with other row controls. */
 .toggle.toggle { margin: 0 -8px 0 0; }
 .is-danger { background: var(--colorStatusDangerBackground3) !important; border-color: transparent !important; }
 
@@ -113,7 +118,8 @@ kbd {
 .mode-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .mode-card {
   display: grid; gap: 6px; padding: 12px 14px; text-align: left; border-radius: var(--radius); border: 1px solid var(--line);
-  background: var(--card); cursor: pointer; box-shadow: var(--shadow2); color: inherit; font: inherit;
+  background: var(--card); cursor: pointer; color: inherit; font: inherit;
+  transition: background-color 90ms ease, border-color 90ms ease;
 }
 .mode-card:hover { background: var(--card-hover); }
 .mode-card.is-current { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -145,7 +151,7 @@ kbd {
 .look {
   display: flex; align-items: center; gap: 16px; padding: 10px 16px 10px 10px; border-radius: var(--radius); border: 1px solid var(--line);
   background: var(--card); text-align: left; font: inherit; font-weight: var(--fontWeightSemibold); color: inherit; cursor: pointer;
-  box-shadow: var(--shadow2);
+  transition: background-color 90ms ease, border-color 90ms ease;
 }
 .look:hover { background: var(--card-hover); }
 .look[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -171,6 +177,7 @@ kbd {
 .key-form { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px 16px; }
 .key-form label { color: var(--ink-2); font-size: var(--fontSizeBase300); }
 .key-form > div, .key-form .choice { justify-self: start; }
+.key-form > .dialog-actions { justify-self: stretch; }
 .key-capture { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .key-round { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .key-warning, .key-form .dialog-actions { grid-column: 1 / -1; }
@@ -232,14 +239,7 @@ kbd {
 
 /* Home: one box, its tags, and what they find. */
 .home-search { width: 100%; }
-.tag-chips { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-start; }
-.tag-chip {
-  display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px;
-  background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fontSizeBase100); cursor: pointer;
-}
-.tag-chip:hover { background: var(--card); color: var(--ink); }
-.tag-chip.is-on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--card)); color: var(--accent-text); }
-.tag-chip:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: 1px; }
+.tag-chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
 .home-tagged { text-align: left; }
 .home-results { display: grid; padding: 4px; }
 .result-empty, .answer-status { padding: 12px 16px; color: var(--ink-2); font-size: var(--fontSizeBase200); display: flex; align-items: center; gap: 10px; }
@@ -254,16 +254,19 @@ kbd {
 .order-note { display: block; color: var(--ink-2); font-size: var(--fontSizeBase200); }
 .order li.order-missing { background: transparent; border-style: dashed; padding: 6px 8px; }
 .order-missing .mode-icon { opacity: 0.45; }
-.choice-list.choice-list { width: max-content; min-width: 160px; max-width: 480px; overflow-x: hidden; }
+.choice-list.choice-list { width: max-content; min-width: 160px; max-width: 480px; max-height: 280px; overflow-y: auto; overflow-x: hidden; }
 
-/* Home: quiet top search bar + restrained mode/quick overview. */
+/* Home: quiet status strip + search + native Fluent 2 list sections (no dashboard card grid). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .home { display: grid; gap: 14px; }
-.home-top { display: grid; gap: 10px; }
-.home-search-row { display: flex; align-items: center; gap: 12px; }
-.home-search.home-search { flex: 1; min-width: 0; }
-.home-section { display: grid; gap: 6px; }
-.home-links { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
+.home-hero { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 2px 2px 0; }
+.home-hero-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.home-hero-status { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: var(--fontSizeBase300); }
+.home-hero-mode { color: var(--ink); font-weight: var(--fontWeightSemibold); }
+.home-hero-changed { font-size: var(--fontSizeBase200); }
+.home-hero-sep { opacity: 0.55; }
+.home-top { display: grid; gap: 8px; }
+.home-section { display: grid; gap: 4px; }
 
 /* Unified Typing & Conversion mode tabs and section header actions. */
 .typing-bar {
@@ -283,21 +286,19 @@ kbd {
 .app > .sidebar { grid-column: 1; grid-row: 1; }
 .app > .content { grid-column: 2; grid-row: 1; }
 
-/* Folded to icons: the TEKITO icon and each page's, centered. */
-/* A click on a page's icon is the item's: the drawing itself takes none
-   (Fluent's list does not select from a click on an SVG inside the item). */
-.sidebar .fui-NavItem svg { pointer-events: none; }
-.sidebar.is-rail .brand { justify-content: center; padding: 6px 0; }
-.sidebar.is-rail .fui-NavItem { justify-content: center; padding-left: 0; padding-right: 0; }
-/* Fluent sets the drawer's width in its own style: the folded width wins here. */
-.sidebar.is-rail { --fui-Drawer--size: 64px !important; width: 64px !important; }
-/* Folded, the current page is shown by its icon's color, not Fluent's bar
-   (which would sit on the icon). */
-.sidebar.is-rail .fui-NavItem::after { display: none !important; }
+/* Fixed icon anchor column across collapsed rail & expanded drawer (0px shift!).
+   Math: 8px container padding + 12px item padding + 20px icon + 12px + 8px = 60px rail. */
+.sidebar .fui-NavItem svg { pointer-events: none; flex: none; }
+.sidebar .fui-NavDrawerHeader.fui-NavDrawerHeader,
+.sidebar .fui-NavDrawerBody.fui-NavDrawerBody,
+.sidebar .fui-NavDrawerFooter.fui-NavDrawerFooter { padding-left: 8px; padding-right: 8px; }
+.sidebar .fui-NavItem.fui-NavItem {
+  justify-content: flex-start; padding-left: 12px; padding-right: 12px; gap: 12px;
+  overflow: hidden; white-space: nowrap;
+}
+/* Fluent sets the drawer's width in its own style: 60px matches 8 + 12 + 20 + 12 + 8 exactly. */
+.sidebar.is-rail { --fui-Drawer--size: 60px !important; width: 60px !important; }
 .sidebar.is-rail .fui-NavItem[aria-current="page"] .symbol { color: var(--accent-text); }
-/* The TEKITO corner lined up with the pages below it: the same side padding
-   as the list's body, and its icon where theirs are. */
-.sidebar .fui-NavDrawerHeader.fui-NavDrawerHeader { padding-left: 10px; padding-right: 4px; }
 
 /* Narrow windows: a control that no longer fits beside its name goes under
    it, on the right; a slider takes the width there is. */

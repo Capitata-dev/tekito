@@ -25,6 +25,7 @@
 #include "Modes/Auto/InputStateMachine.h"
 #include "Settings/KeySettings.h"
 #include "Settings/LookPresets.h"
+#include "Settings/SettingsCode.h"
 #include "Settings/SettingsSchema.h"
 #include "Settings/UserSettings.h"
 #include "UserData/SqliteUserDictionaryRepository.h"
@@ -439,7 +440,8 @@ void TestShiftSpaceAndRestore() {
 // changes, and the earlier switch settings carried over as changes.
 void TestKeymap() {
     using namespace tekito::keys;
-    for (const auto* text : {L"Ctrl+Shift+Space", L"Alt+`", L"Henkan", L"Shift+F7", L"Esc", L"Ctrl+\\", L"LeftAlt"}) {
+    for (const auto* text : {L"Ctrl+Shift+Space", L"Alt+`", L"Henkan", L"Shift+F7", L"Esc", L"Ctrl+\\", L"LeftAlt",
+                             L"Shift", L"LeftShift", L"RightShift", L"LeftCtrl", L"RightCtrl"}) {
         const auto chord = ParseChord(text);
         Require(chord && ChordText(*chord) == text, "a chord reads back as written");
     }
@@ -551,6 +553,29 @@ void TestKeymap() {
     const auto* left = withAlts.Find(KeyState::Any, {Key::LeftAlt, 0});
     Require(left && left->operation == Operation::ToAuto && !withAlts.Find(KeyState::Any, {Key::RightAlt, 0}),
             "an Alt set to a mode switches to it; one set to none has no row");
+
+    // Custom switch key (toggleKey = 4), including standalone Shift tap.
+    Require(tekito::keys::IsModifierTapKey(Key::Shift) && tekito::keys::IsModifierTapKey(Key::LeftShift) &&
+                tekito::keys::IsModifierTapKey(Key::RightShift) && tekito::keys::IsModifierTapKey(Key::LeftCtrl) &&
+                tekito::keys::IsModifierTapKey(Key::RightCtrl) && !tekito::keys::IsModifierTapKey(Key::Space),
+            "standalone modifier tap keys are classified cleanly");
+    KeyChoices customShift;
+    customShift.toggleKey = 4;
+    customShift.customToggleKey = L"Shift";
+    customShift.switchModes = 1 | 4;
+    const auto withShift = WithChanges(PresetKeymap(0, Layout::Us), ChangesForChoices(customShift));
+    const auto* shiftRow = withShift.Find(KeyState::Any, {Key::Shift, 0});
+    Require(shiftRow && shiftRow->operation == Operation::NextMode && shiftRow->argument == L"japanese,auto" &&
+                !withShift.Find(KeyState::Any, {Key{'`'}, kAlt}),
+            "custom Shift switch key replaces Alt+` and cycles the chosen round");
+    KeyChoices customChord;
+    customChord.toggleKey = 4;
+    customChord.customToggleKey = L"alt+space";
+    const auto withAltSpace = WithChanges(jis, ChangesForChoices(customChord));
+    const auto* altSpaceRow = withAltSpace.Find(KeyState::Any, {Key::Space, kAlt});
+    Require(altSpaceRow && altSpaceRow->operation == Operation::NextMode &&
+                !withAltSpace.Find(KeyState::Any, {Key::HankakuZenkaku, 0}),
+            "custom shortcut switch key normalizes case and replaces Hankaku/Zenkaku");
 
     // The settings' keymap: the preset, the simple rows' choices, then the
     // user's own changes.
@@ -3155,7 +3180,8 @@ void TestSqliteUserSettingsRepository() {
     source.english.socialExpressionRange = 4;
     source.socialPersonalization = 2;
     source.candidateWindowStyle = 1;
-    source.toggleKey = 3;
+    source.toggleKey = 4;
+    source.customToggleKey = L"Shift";
     source.uiLanguage = 2;
     source.keyboardType = 1;
     source.lastJapaneseProfileMode = tekito::InputMode::Convert;
@@ -3255,7 +3281,8 @@ void TestSqliteUserSettingsRepository() {
                 !loaded.candidateWindowEnabled && !loaded.english.phoneticSuggestions &&
                 loaded.english.socialExpressionRange == 4 && loaded.socialPersonalization == 2,
             "settings repository restores Input and Learning settings");
-    Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 3 &&
+    Require(loaded.candidateWindowStyle == 1 && loaded.toggleKey == 4 &&
+                loaded.customToggleKey == L"Shift" &&
                 loaded.uiLanguage == 2,
             "settings repository restores the candidate style and toggle key");
     Require(loaded.keyboardType == 1 &&
@@ -3673,6 +3700,30 @@ void TestEraseKeepsEarlierWritersOut() {
     fs::remove_all(folder, error);
 }
 
+void TestSettingsCodeDecode() {
+    // Base64url of {"japaneseLiveConversion":true,"candidateRows":9,"customToggleKey":"LeftShift","aiModel":2,"secretMode":true}
+    const std::string v2 =
+        "TEKITO-SETTINGS-2.eyJqYXBhbmVzZUxpdmVDb252ZXJzaW9uIjp0cnVlLCJjYW5kaWRhdGVSb3dzIjo5LCJjdXN0b21Ub2dnbGVLZXkiOiJMZWZ0U2hpZnQiLCJhaU1vZGVsIjoyLCJzZWNyZXRNb2RlIjp0cnVlfQ";
+    tekito::userdata::UserSettings settings;
+    const auto res = tekito::userdata::ApplySettingsCode(v2, settings);
+    Require(res.has_value() && res->applied == 3, "v2 settings code applies recognized entries and skips PC-specific ones");
+    Require(settings.japanese.liveConversion, "v2 settings code enables japanese live conversion");
+    Require(settings.candidateRows == 9, "v2 settings code updates candidate rows");
+    Require(res->customToggleKey && *res->customToggleKey == L"LeftShift", "v2 settings code returns customToggleKey");
+    Require(settings.aiModel == 0, "v2 settings code ignores aiModel");
+
+    // Legacy v1 mapping: {"escStepsBack":true} -> both japaneseEscStepsBack and mixEscStepsBack
+    const std::string v1 = "TEKITO-SETTINGS-1.eyJlc2NTdGVwc0JhY2siOnRydWV9";
+    tekito::userdata::UserSettings legacy;
+    const auto r1 = tekito::userdata::ApplySettingsCode(v1, legacy);
+    Require(r1.has_value() && r1->applied == 2, "v1 settings code maps shared option to both japanese and mix");
+    Require(legacy.japanese.escStepsBack && legacy.mix.escStepsBack, "v1 settings code updates both modes");
+
+    tekito::userdata::UserSettings untouched;
+    Require(!tekito::userdata::ApplySettingsCode("not-a-code", untouched).has_value(),
+            "invalid settings code is rejected");
+}
+
 int main() {
     TestKeymap();
     TestRunTogether();
@@ -3736,6 +3787,7 @@ int main() {
     TestUndoneCorrectionIsOnlyOffered();
     TestSqliteUserDictionaryRepository();
     TestSqliteUserSettingsRepository();
+    TestSettingsCodeDecode();
     TestRuntimeModeState();
     std::cout << "All TEKITO core tests passed.\n";
     return 0;

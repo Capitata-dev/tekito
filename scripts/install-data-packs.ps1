@@ -102,13 +102,13 @@ try {
     }
 
     New-Item -ItemType Directory -Path $DestinationRoot -Force | Out-Null
+    # Sweep any stale *.old-* copies left by earlier upgrades across all packs.
+    Get-ChildItem -LiteralPath $DestinationRoot -Filter "*.old-*" -File -Recurse -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     foreach ($pack in $packDirectories) {
         $stagingPack = Join-Path $stagingRoot $pack.Name
         $destinationPack = Join-Path $DestinationRoot $pack.Name
         New-Item -ItemType Directory -Path $destinationPack -Force | Out-Null
-        # Copies moved aside by an earlier install, once nothing uses them.
-        Get-ChildItem -LiteralPath $destinationPack -Filter "*.old-*" -File -Recurse -ErrorAction SilentlyContinue |
-            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
         foreach ($file in @(Get-ChildItem -LiteralPath $stagingPack -File -Recurse)) {
             $target = Join-Path $destinationPack $file.FullName.Substring($stagingPack.Length + 1)
             New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force | Out-Null

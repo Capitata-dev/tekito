@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,6 +25,11 @@ namespace tekito::japanese {
 // read in place.
 class SentenceReranker final {
 public:
+    SentenceReranker();
+    ~SentenceReranker();
+    SentenceReranker(const SentenceReranker&) = delete;
+    SentenceReranker& operator=(const SentenceReranker&) = delete;
+
     bool Open(const std::filesystem::path& packDirectory);
     // Up to how many characters the sentence model counts for less, in
     // proportion (the pack's own setting; 0: never less).
@@ -32,6 +38,33 @@ public:
     // Whether the text before (Choose's context) counts toward the ramp (on
     // by default): a word typed after it is read with it (経費を + せいさん: 精算).
     void SetRampWithContext(bool on) noexcept { rampWithContext_ = on; }
+    // Context-Aware Decoding (CAD): when non-empty context is present, adds
+    // `beta * ((logP(S|C) - logP(S0|C)) - (logP(S|empty) - logP(S0|empty)))`
+    // (clamped to [-cap, +cap] when cap > 0) to counter unigram frequency bias
+    // against context-matching homophones. Zero when context is empty.
+    void SetContextContrast(float beta, float cap = 0.0f) noexcept {
+        cadBeta_ = beta;
+        cadCap_ = cap;
+    }
+    [[nodiscard]] float ContextContrast() const noexcept { return cadBeta_; }
+    // Optional reversed twin reranker: scores rev(S) on the top forward
+    // candidates for longer sentences and adds `weight * (bwd[i] - bwd[0])`.
+    void SetBackwardReranker(const SentenceReranker* backward, float weight = 0.18f) noexcept {
+        backward_ = backward;
+        backwardWeight_ = weight;
+    }
+    [[nodiscard]] bool HasBackwardReranker() const noexcept { return backward_ && backward_->IsOpen(); }
+    // Optional cross-architecture companion reranker (e.g. RG-LRU SSM paired
+    // with a Transformer): blends `(1 - weight) * primary + weight * companion`
+    // on the top candidates, optionally gated when top-2 primary margin < gateMargin.
+    void SetCompanionReranker(const SentenceReranker* companion, float weight = 0.45f, float gateMargin = 0.0f) noexcept {
+        companion_ = companion;
+        companionWeight_ = weight;
+        companionGateMargin_ = gateMargin;
+    }
+    [[nodiscard]] bool HasCompanionReranker() const noexcept { return companion_ && companion_->IsOpen(); }
+    [[nodiscard]] std::vector<double> EvaluateReversed(std::span<const std::wstring> sentences,
+                                                       std::wstring_view context = {}) const;
     [[nodiscard]] bool IsOpen() const noexcept { return vocab_ != 0; }
     // Pack format version (1 = LSTM, 2 = self-normalized Transformer).
     [[nodiscard]] std::uint32_t FormatVersion() const noexcept { return version_; }
@@ -85,31 +118,60 @@ private:
     };
     struct State {
         std::vector<float> h, c;
-        // Transformer per-node KV cache ([layers * kvDim] each) and token position.
+        // Attention layers' KV cache ([attnLayers * kvDim] each) and token position.
         std::vector<float> k, v;
+        // SSM layers' recurrent state and causal conv history.
+        std::vector<float> ssmH, ssmConv;
         std::size_t pos{0};
     };
     struct Scratch {
         std::vector<float> x, g, projected, logits;
         std::vector<std::int8_t> qx, qh, qp;
         std::vector<std::int32_t> fromInput, fromHidden, dots;
-        // Transformer working buffers.
+        // Transformer / SSM working buffers (reused across trie depth levels).
         std::vector<float> norm, qkv, attnOut, ffn, scores;
+        std::vector<float> batchXs, batchScales, batchQ, batchAttn, batchFfn;
+        std::vector<float> batchBx, batchBy, batchConv, batchAi, batchSsmY, tmpSsmH;
+        std::vector<std::int8_t> batchQEmbed, batchQFfn, batchQSsm;
         std::vector<const float*> histK, histV;
     };
     struct TransformerLayer {
+        std::uint32_t kind{0};      // 0 = Attention (full or sliding window), 1 = RG-LRU SSM
+        std::uint32_t window{0};    // For kind == 0: 0 = full causal, >0 = sliding window width
+        std::uint32_t attnSlot{0};  // Compact slot in KV cache among attention layers
+        std::uint32_t ssmDim{0};    // For kind == 1: SSM channel width
+        std::uint32_t convK{0};     // For kind == 1: causal depthwise conv kernel size
+        std::uint32_t ffnDim{0};    // Per-layer SwiGLU FFN width
+        std::size_t ssmHOff{0};     // Offset into State::ssmH
+        std::size_t ssmConvOff{0};  // Offset into State::ssmConv
         const float* attnNorm{nullptr};
+        // kind == 0 (Attention)
         const std::int8_t* wqkv{nullptr};
         const float* wqkvScale{nullptr};
         const std::int8_t* wo{nullptr};
         const float* woScale{nullptr};
+        // kind == 1 (RG-LRU SSM)
+        const std::int8_t* win{nullptr};
+        const float* winScale{nullptr};
+        const float* convW{nullptr};
+        const float* convB{nullptr};
+        const std::int8_t* wai{nullptr};
+        const float* waiScale{nullptr};
+        const float* waiBias{nullptr};
+        const float* decayRate{nullptr};
+        const std::int8_t* wout{nullptr};
+        const float* woutScale{nullptr};
+        // Shared SwiGLU FFN
         const float* ffnNorm{nullptr};
         const std::int8_t* wgu{nullptr};
         const float* wguScale{nullptr};
         const std::int8_t* wdown{nullptr};
         const float* wdownScale{nullptr};
+        // Precomputed AVX-VNNI weight row sums (128 * sum_i w_i), empty on non-VNNI CPUs.
+        std::vector<std::int32_t> wqkvBias, woBias, winBias, waiRowBias, woutBias, wguBias, wdownBias;
     };
 
+    [[nodiscard]] bool OpenFile(const std::filesystem::path& binPath, const std::filesystem::path& piecesPath);
     [[nodiscard]] bool OpenV1(const std::uint8_t* data, std::size_t size, std::size_t at, std::uint32_t& vocabOut,
                               std::uint32_t& embedOut, std::uint32_t& hiddenOut);
     [[nodiscard]] bool OpenV2(const std::uint8_t* data, std::size_t size, std::size_t at, std::uint32_t& vocabOut,
@@ -118,20 +180,23 @@ private:
     [[nodiscard]] State StartTransformer(std::wstring_view context, std::vector<float>& ctxK, std::vector<float>& ctxV,
                                          std::size_t& ctxLen, Scratch& scratch) const;
     [[nodiscard]] State Step(const State& state, std::uint32_t piece, Scratch& scratch) const;
-    [[nodiscard]] State StepTransformer(std::uint32_t piece, std::size_t pos, const float* ctxK, const float* ctxV,
-                                        std::size_t ctxLen, const std::vector<const float*>& histK,
-                                        const std::vector<const float*>& histV, Scratch& scratch) const;
-    // Batched Transformer forward pass sharing weight loads across `pieces.size()`
-    // tokens. When `causalChain` is true, item b attends over ctx + histK[0] +
-    // items 0..b (for context prefill or unbranched prefix chains); otherwise
-    // item b attends over ctx + histK[b] + item b (for independent trie siblings).
+    // Batched Transformer / Hybrid-SSM forward pass sharing weight loads across
+    // `pieces.size()` tokens. When `causalChain` is true, item b follows item
+    // b - 1 starting from `parentStates[0]` (context prefill or unbranched
+    // prefix chain); otherwise item b branches from `parentStates[b]`.
     [[nodiscard]] std::vector<State> StepTransformerBatch(std::span<const std::uint32_t> pieces,
                                                           std::span<const std::size_t> positions, const float* ctxK,
                                                           const float* ctxV, std::size_t ctxLen,
                                                           const std::vector<std::vector<const float*>>& histK,
                                                           const std::vector<std::vector<const float*>>& histV,
-                                                          bool causalChain, Scratch& scratch) const;
+                                                          std::span<const State* const> parentStates,
+                                                          bool causalChain, Scratch& scratch,
+                                                          bool keepIntermediateSsm = true,
+                                                          std::span<const std::uint8_t> keepSsm = {}) const;
     [[nodiscard]] double ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept;
+    [[nodiscard]] bool IsBytePiece(std::uint32_t piece) const noexcept {
+        return piece < isBytePiece_.size() && isBytePiece_[piece] != 0;
+    }
     // ln p of every piece after `state`'s, as logits less their log-sum.
     void NextLogits(const State& state, Scratch& scratch, std::vector<float>& logits, float& logSum) const;
     // Log probabilities of `sentences` after `context`; when `relative` is
@@ -139,20 +204,34 @@ private:
     // returned scores shift by the same constant, so differences are exact).
     [[nodiscard]] std::vector<double> Evaluate(std::span<const std::wstring> sentences, std::wstring_view context,
                                                Memory* memory, bool relative) const;
+    [[nodiscard]] std::vector<double> EvaluatePieceLists(std::span<const std::vector<std::uint32_t>> pieceLists,
+                                                         std::wstring_view context, Memory* memory,
+                                                         bool relative) const;
 
     MappedFile file_;
     std::uint32_t version_{1}, arch_{0};
     bool selfNormalized_{false};
     std::uint32_t vocab_{0}, embed_{0}, hidden_{0};
     std::uint32_t layers_{0}, heads_{0}, kvHeads_{0}, headDim_{0}, kvDim_{0}, ffnDim_{0};
+    std::uint32_t attnLayers_{0}, ssmLayers_{0};
+    std::size_t ssmStateSize_{0}, ssmConvSize_{0};
     std::uint32_t contextPieces_{24}, maxSeq_{128};
     float ropeTheta_{10000.0f};
     float scale_{0}, weight_{0}, rampChars_{0}, margin_{0}, unknownScore_{0};
+    float cadBeta_{0.0f}, cadCap_{0.0f};
+    std::unique_ptr<SentenceReranker> ownedBackward_;
+    const SentenceReranker* backward_{nullptr};
+    float backwardWeight_{0.0f};
+    std::unique_ptr<SentenceReranker> ownedCompanion_;
+    const SentenceReranker* companion_{nullptr};
+    float companionWeight_{0.0f};
+    float companionGateMargin_{0.0f};
     bool rampWithContext_{true};
     std::vector<float> prior_;
     const std::int8_t* embedding_{nullptr};
     const float* embeddingScale_{nullptr};
     const float* outBias_{nullptr};
+    std::vector<std::int32_t> embeddingBias_;
     const std::int8_t* inputWeights_{nullptr};
     const float* inputScale_{nullptr};
     const std::int8_t* hiddenWeights_{nullptr};
@@ -167,6 +246,7 @@ private:
     std::unordered_map<std::wstring, Piece, PieceHash, PieceEqual> pieces_;
     std::size_t longestPiece_{0};
     std::uint32_t bytePiece_[256]{};
+    std::vector<std::uint8_t> isBytePiece_;
     std::uint32_t separator_{3}, end_{2};
 };
 

@@ -21,6 +21,8 @@ namespace {
 constexpr std::size_t kLongestKanjiNumber = 20;  // up to 京
 constexpr int kLargestRoman = 3999;
 constexpr int kLargestCircled = 50;
+constexpr int kLargestBlackCircled = 20;
+constexpr int kLargestParenthesized = 20;
 
 std::vector<std::string_view> SplitTabs(std::string_view line) {
     std::vector<std::string_view> fields;
@@ -108,6 +110,52 @@ std::wstring Circled(int value) {
     if (value <= 20) return std::wstring(1, static_cast<wchar_t>(0x2460 + value - 1));
     if (value <= 35) return std::wstring(1, static_cast<wchar_t>(0x3251 + value - 21));
     return std::wstring(1, static_cast<wchar_t>(0x32B1 + value - 36));
+}
+
+std::wstring BlackCircled(int value) {
+    if (value == 0) return L"\x24FF";
+    if (value <= 10) return std::wstring(1, static_cast<wchar_t>(0x2776 + value - 1));
+    return std::wstring(1, static_cast<wchar_t>(0x24EB + value - 11));
+}
+
+std::wstring Parenthesized(int value) {
+    return std::wstring(1, static_cast<wchar_t>(0x2474 + value - 1));
+}
+
+// Parses a small non-negative integer (0..99) written in digits or kana
+// ("0".."99", "０".."９９", "ぜろ", "れい", "いち".."きゅうじゅうきゅう").
+std::optional<int> ParseSmallNumber(std::wstring_view text) {
+    if (text.empty()) return std::nullopt;
+    if (const auto digits = AsciiDigits(text)) {
+        if (digits->size() > 2 || (digits->size() > 1 && digits->front() == L'0')) return std::nullopt;
+        return std::stoi(*digits);
+    }
+    if (text == L"ぜろ" || text == L"れい" || text == L"まる") return 0;
+    const auto unitOf = [](std::wstring_view s) -> int {
+        if (s == L"いち") return 1;
+        if (s == L"に") return 2;
+        if (s == L"さん") return 3;
+        if (s == L"よん" || s == L"し") return 4;
+        if (s == L"ご") return 5;
+        if (s == L"ろく") return 6;
+        if (s == L"なな" || s == L"しち") return 7;
+        if (s == L"はち") return 8;
+        if (s == L"きゅう" || s == L"く") return 9;
+        return -1;
+    };
+    if (const int u = unitOf(text); u >= 1) return u;
+    const auto tenPos = text.find(L"じゅう");
+    if (tenPos == std::wstring_view::npos) return std::nullopt;
+    int tens = 1;
+    if (tenPos > 0) {
+        tens = unitOf(text.substr(0, tenPos));
+        if (tens < 2) return std::nullopt;
+    }
+    const auto rest = text.substr(tenPos + 3);
+    if (rest.empty()) return tens * 10;
+    const int ones = unitOf(rest);
+    if (ones < 1) return std::nullopt;
+    return tens * 10 + ones;
 }
 
 // Arithmetic over + - * / and parentheses, by recursive descent. Spaces
@@ -538,6 +586,38 @@ std::vector<std::wstring> SpecialConversions::Numbers(std::wstring_view text) co
         const int value = std::stoi(*digits);
         if (value >= 1 && value <= kLargestRoman) AddUnique(out, Roman(value));
         if (value <= kLargestCircled) AddUnique(out, Circled(value));
+        if (value <= kLargestBlackCircled) AddUnique(out, BlackCircled(value));
+        if (value >= 1 && value <= kLargestParenthesized) AddUnique(out, Parenthesized(value));
+    }
+    return out;
+}
+
+std::vector<std::wstring> SpecialConversions::DecoratedNumbers(std::wstring_view reading) {
+    std::vector<std::wstring> out;
+    if (reading.starts_with(L"くろまる")) {
+        const auto value = ParseSmallNumber(reading.substr(4));
+        if (!value || *value < 0 || *value > kLargestBlackCircled) return {};
+        AddUnique(out, BlackCircled(*value));
+        AddUnique(out, Circled(*value));
+        AddUnique(out, L"黒丸" + std::to_wstring(*value));
+        return out;
+    }
+    if (reading.starts_with(L"まる")) {
+        const auto value = ParseSmallNumber(reading.substr(2));
+        if (!value || *value < 0 || *value > kLargestCircled) return {};
+        AddUnique(out, Circled(*value));
+        if (*value <= kLargestBlackCircled) AddUnique(out, BlackCircled(*value));
+        AddUnique(out, L"丸" + std::to_wstring(*value));
+        return out;
+    }
+    if (reading.starts_with(L"かっこ")) {
+        const auto value = ParseSmallNumber(reading.substr(3));
+        if (!value || *value < 0 || *value > 99) return {};
+        const std::wstring digits = std::to_wstring(*value);
+        if (*value >= 1 && *value <= kLargestParenthesized) AddUnique(out, Parenthesized(*value));
+        AddUnique(out, L"(" + digits + L")");
+        AddUnique(out, L"（" + digits + L"）");
+        return out;
     }
     return out;
 }

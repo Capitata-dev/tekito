@@ -6,6 +6,7 @@
 #include "Modes/Mix/MixComposer.h"
 #include "Japanese/Dictionary/JapaneseDictionary.h"
 #include "Japanese/Learning/JapaneseLearning.h"
+#include "Japanese/Learning/ReconstructLearner.h"
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
 #include "Japanese/Slips/KeyConverter.h"
 #include "Japanese/Conversion/LanguageModel.h"
@@ -1674,6 +1675,11 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         const auto words = judge.JudgeSentence({L"take", L"home", L"take"});
         Require(std::all_of(words.begin(), words.end(), [](const auto& j) { return j.english; }),
                 "three chunks that are all English words, each romaji too, are an English sentence");
+        // An isolated non-particle chunk sandwiched inside a grammatical English
+        // sentence stays English rather than flipping to stray Japanese.
+        const auto sandwiched = judge.JudgeSentence({L"i", L"take", L"kikai", L"home", L"to", L"push"});
+        Require(std::all_of(sandwiched.begin(), sandwiched.end(), [](const auto& j) { return j.english; }),
+                "isolated non-particle chunk inside an all-English grammatical sentence stays English");
     }
     const auto pieces = judge.Split(L"pushsimasita");
     Require(pieces && pieces->size() == 2 && (*pieces)[0].english && (*pieces)[0].text == L"push" && !(*pieces)[1].english,
@@ -1952,6 +1958,21 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     RequireText(JapaneseComposer::SpacedEnglish(L"GitHub", L"\u306B"), L" \u306B", "and against the text before");
     RequireText(JapaneseComposer::SpacedEnglish(L"", L"3\u6642\u3001iPhone15\u3092"), L"3\u6642\u3001iPhone15 \u3092",
                 "not by digits alone or punctuation");
+    RequireText(JapaneseComposer::SpacedEnglish(L"iPhone15", L"\u3092"), L" \u3092",
+                "alphanumeric English ending in digits still spaces before Japanese across commits");
+    RequireText(JapaneseComposer::SpacedEnglish(L"Windows11", L"\u6A19\u6E96\u306E"), L" \u6A19\u6E96\u306E",
+                "Windows11 before Japanese across commits");
+    RequireText(JapaneseComposer::SpacedEnglish(L"\u305D\u308C\u306F", L"OS"), L" OS",
+                "Japanese before English across commits");
+    RequireText(JapaneseComposer::SpacedEnglish(L"2026", L"\u5E74"), L"\u5E74",
+                "pure digits before Japanese stay unspaced across commits");
+    RequireText(JapaneseComposer::SpacedEnglish(L"\uFA11", L"OS"), L" OS",
+                "CJK compatibility ideograph before English spaces");
+    Require(JapaneseComposer::NeedsSpaceBeforeEnglish(L"\u305D\u308C\u306F") &&
+                !JapaneseComposer::NeedsSpaceBeforeEnglish(L"\u305D\u308C\u306F ") &&
+                !JapaneseComposer::NeedsSpaceBeforeEnglish(L"\u300C") &&
+                !JapaneseComposer::NeedsSpaceBeforeEnglish(L""),
+            "NeedsSpaceBeforeEnglish detects trailing Japanese letter");
     RequireText(JapaneseComposer::SpacedEnglish(L"", L"I want to go"), L"I want to go", "English stays");
     {
         // A chunk that reads both ways, Japanese in a Japanese sentence
@@ -2638,10 +2659,17 @@ void TestMeanings() {
                 "an English word in Japanese");
     RequireText(in(L"会った", L"あった", MeaningLanguage::English), L"会う:meet: come together",
                 "a Japanese word in English, from its dictionary form");
-    RequireText(in(L"私", L"わたし", MeaningLanguage::English), L"私:自分自身のことを指す一人称。",
-                "with no English meaning, the Japanese one");
+    RequireText(in(L"私", L"わたし", MeaningLanguage::English), L"-",
+                "English UI does not fall back to Japanese glosses when no English meaning exists");
     RequireText(in(L"Meeting", L"", MeaningLanguage::English), first(L"Meeting", L""),
                 "an English word in English is as before");
+    // Single kana and single Latin letters suppress noisy popups; single kanji stays.
+    Require(!meanings.Lookup(L"あ", L"あ") && !meanings.Lookup(L"ア", L"あ") &&
+                !meanings.Lookup(L"a", L"", MeaningLanguage::Japanese) &&
+                !meanings.Lookup(L"x", L"", MeaningLanguage::Word),
+            "single kana and single Latin letters return no meaning");
+    Require(meanings.Lookup(L"私", L"わたし", MeaningLanguage::Japanese).has_value(),
+            "single kanji still shows its meaning for homophone disambiguation");
 
     // Another form of an English word: that word's meaning, with the form.
     const auto form = [&](std::wstring_view text, MeaningLanguage language) {
@@ -2723,8 +2751,35 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
             "a number with commas and in kanji");
     Require(Contains(numbers, L"\x216F\x216D\x216D\x2169\x2169\x2169\x2160\x2164"), "a number in Roman numerals");
     Require(Contains(special.Numbers(L"１２"), L"十二") && Contains(special.Numbers(L"12"), L"\x216B") &&
-                Contains(special.Numbers(L"12"), L"\x246B"),
-            "twelve in kanji, as one Roman numeral and circled");
+                Contains(special.Numbers(L"12"), L"\x246B") && Contains(special.Numbers(L"12"), L"\x24EC") &&
+                Contains(special.Numbers(L"12"), L"\x247F"),
+            "twelve in kanji, as one Roman numeral, circled, black-circled and parenthesized");
+    Require(Contains(special.Numbers(L"0"), L"\x24EA") && Contains(special.Numbers(L"0"), L"\x24FF") &&
+                Contains(special.Numbers(L"1"), L"\x2776") && Contains(special.Numbers(L"1"), L"\x2474"),
+            "zero and one include black-circled and parenthesized forms");
+    {
+        const auto m0 = SpecialConversions::DecoratedNumbers(L"まる0");
+        Require(m0.size() >= 3 && m0[0] == L"\x24EA" && m0[1] == L"\x24FF" && m0[2] == L"丸0", "まる0 -> ⓪, ⓿, 丸0");
+        const auto m1 = SpecialConversions::DecoratedNumbers(L"まる1");
+        Require(m1.size() >= 3 && m1[0] == L"\x2460" && m1[1] == L"\x2776" && m1[2] == L"丸1", "まる1 -> ①, ❶, 丸1");
+        const auto mi = SpecialConversions::DecoratedNumbers(L"まるいち");
+        Require(!mi.empty() && mi[0] == L"\x2460", "まるいち -> ①");
+        const auto m50 = SpecialConversions::DecoratedNumbers(L"まる50");
+        Require(!m50.empty() && m50[0] == L"\x32BF", "まる50 -> ㊿");
+        const auto bm1 = SpecialConversions::DecoratedNumbers(L"くろまる1");
+        Require(bm1.size() >= 3 && bm1[0] == L"\x2776" && bm1[1] == L"\x2460" && bm1[2] == L"黒丸1",
+                "くろまる1 -> ❶, ①, 黒丸1");
+        const auto k1 = SpecialConversions::DecoratedNumbers(L"かっこ1");
+        Require(k1.size() >= 3 && k1[0] == L"\x2474" && k1[1] == L"(1)" && k1[2] == L"（1）", "かっこ1 -> ⑴, (1), （1）");
+        const auto k21 = SpecialConversions::DecoratedNumbers(L"かっこ21");
+        Require(k21.size() >= 2 && k21[0] == L"(21)" && k21[1] == L"（21）", "かっこ21 -> (21), （21）");
+        Require(SpecialConversions::DecoratedNumbers(L"まるいちにち").empty() &&
+                    SpecialConversions::DecoratedNumbers(L"かっこいい").empty() &&
+                    SpecialConversions::DecoratedNumbers(L"ろーま1").empty() &&
+                    SpecialConversions::DecoratedNumbers(L"まる51").empty() &&
+                    SpecialConversions::DecoratedNumbers(L"くろまる21").empty(),
+                "decorated numbers do not match ordinary words, Roman prefix, or out-of-range values");
+    }
     Require(Contains(special.Numbers(L"10000"), L"一万") && Contains(special.Numbers(L"120000000"), L"一億二千万"),
             "large numbers in kanji");
     {
@@ -2833,6 +2888,27 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
     Require(forms && std::any_of(forms->begin(), forms->end(), [](const auto& c) { return c.text == L"千二百三十四"; }),
             "a number's candidates have it in kanji");
     composer.Clear();
+
+    // Unit symbols (cm, 50cm) come right after their katakana forms.
+    {
+        JapaneseComposer unitOnly(&table);
+        unitOnly.SetSpecialConversions(&special);
+        Type(unitOnly, L"sentime-toru");
+        unitOnly.Convert();
+        const auto* unitList = unitOnly.FocusedCandidates();
+        Require(unitList && std::any_of(unitList->begin(), unitList->end(), [](const auto& c) { return c.text == L"cm"; }),
+                "せんちめーとる offers cm");
+        unitOnly.Clear();
+
+        unitOnly.SetHalfWidthDigits(true);
+        Type(unitOnly, L"50sentime-toru");
+        unitOnly.Convert();
+        const auto* numUnitList = unitOnly.FocusedCandidates();
+        Require(numUnitList &&
+                    std::any_of(numUnitList->begin(), numUnitList->end(), [](const auto& c) { return c.text == L"50cm"; }),
+                "50せんちめーとる offers 50cm");
+        unitOnly.Clear();
+    }
 
     Type(composer, L"yajirusi");
     composer.Convert();
@@ -3248,6 +3324,9 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         }
         Require(v2Rows == 5, "every v2 expected row is read");
 
+        Require(v2.ContextContrast() > 0.0f && reranker.ContextContrast() == 0.0f,
+                "v2 enables Context-Aware Decoding by default while v1 keeps it off");
+        v2.SetContextContrast(0.0f);
         tekito::japanese::SentenceReranker::Memory v2Mem;
         const std::wstring batch1[] = {L"今日は晴れです。", L"今日は雨です。"};
         const std::wstring batch2[] = {L"今日は晴れです。", L"abc 12"};
@@ -3258,10 +3337,210 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
                 "v2 Choice with memory matches stateless Choice");
         Require(std::abs((rel1[1].first - rel1[0].first) - (full1[1] - full1[0])) < 1e-5,
                 "v2 relative delta matches full scores");
+
+        // Context-Aware Decoding (CAD): adds beta * ctxRamp * relative PMI when
+        // context has >= 4 code points, and leaves empty-context scores untouched.
+        {
+            const std::wstring longCtx = L"明日の天気予報を確認している。";
+            const auto ctxFull = v2.LogProbabilities(batch1, longCtx, nullptr);
+            const auto noCtxFull = v2.LogProbabilities(batch1, L"", nullptr);
+            v2.SetContextContrast(1.5f);
+            std::vector<std::pair<double, double>> cadScored;
+            (void)v2.Choose(batch1, 2, 0.0, longCtx, &cadScored, nullptr);
+            const double expectedPmi = (ctxFull[1] - ctxFull[0]) - (noCtxFull[1] - noCtxFull[0]);
+            const double expectedDelta = (ctxFull[1] - ctxFull[0]) + 1.5 * expectedPmi;
+            Require(std::abs((cadScored[1].first - cadScored[0].first) - expectedDelta) < 1e-4,
+                    "CAD adjusts relative score by beta * relative context PMI");
+            std::vector<std::pair<double, double>> noCtxCad;
+            (void)v2.Choose(batch1, 2, 0.0, L"", &noCtxCad, nullptr);
+            Require(std::abs((noCtxCad[1].first - noCtxCad[0].first) - (noCtxFull[1] - noCtxFull[0])) < 1e-4,
+                    "CAD leaves empty-context scoring unchanged");
+            v2.SetContextContrast(0.0f);
+        }
+
+        // Backward twin reranker: EvaluateReversed scores reversed pieces and
+        // length-gated blending applies only to sentences with >= 9 code points.
+        {
+            const std::wstring shortPair[] = {L"今日は晴れ。", L"今日は雨。"};
+            const std::wstring longPair[] = {L"今日はとても良い晴れです。", L"今日はとても強い雨です。"};
+            const auto bwdLong = v2.EvaluateReversed(longPair, L"");
+            Require(bwdLong.size() == 2 && std::isfinite(bwdLong[0]) && std::isfinite(bwdLong[1]),
+                    "EvaluateReversed returns finite scores");
+            std::vector<std::pair<double, double>> baseShort, withBwdShort, baseLong, withBwdLong;
+            (void)v2.Choose(shortPair, 2, 0.0, L"", &baseShort, nullptr);
+            (void)v2.Choose(longPair, 2, 0.0, L"", &baseLong, nullptr);
+            v2.SetBackwardReranker(&v2, 0.25f);
+            (void)v2.Choose(shortPair, 2, 0.0, L"", &withBwdShort, nullptr);
+            (void)v2.Choose(longPair, 2, 0.0, L"", &withBwdLong, nullptr);
+            v2.SetBackwardReranker(nullptr, 0.0f);
+            Require(std::abs((withBwdShort[1].first - withBwdShort[0].first) -
+                             (baseShort[1].first - baseShort[0].first)) < 1e-5,
+                    "backward twin skips short sentences (< 9 chars)");
+            const double expectedLongDelta =
+                (baseLong[1].first - baseLong[0].first) + 0.25 * (bwdLong[1] - bwdLong[0]);
+            Require(std::abs((withBwdLong[1].first - withBwdLong[0].first) - expectedLongDelta) < 1e-4,
+                    "backward twin blends reversed score delta for longer sentences");
+        }
         const auto full2Mem = v2.LogProbabilities(batch2, L"今日は天気です。", &v2Mem);
         const auto full2Fresh = v2.LogProbabilities(batch2, L"今日は天気です。", nullptr);
         Require(std::abs(full2Mem[0] - full2Fresh[0]) < 1e-5 && std::abs(full2Mem[1] - full2Fresh[1]) < 1e-5,
                 "v2 Memory reuse matches stateless LogProbabilities");
+        {
+            const std::wstring oovBatch[] = {L"今日は糎", L"今日は粍"};
+            const auto oovScores = v2.LogProbabilities(oovBatch, L"", nullptr);
+            for (std::size_t i = 0; i < 2; ++i) {
+                Require(std::isfinite(oovScores[i]) && oovScores[i] <= 0.0,
+                        "v2 OOV byte-fallback log-probability is finite and non-positive");
+                tekito::japanese::SentenceReranker::Reader oovReader(v2, L"");
+                Require(std::abs(oovReader.LogProbability(oovBatch[i], true) - oovScores[i]) < 1e-5,
+                        "v2 Reader matches LogProbabilities on OOV byte-fallback characters");
+            }
+        }
+
+        // TKRR v2 arch=2 (Hybrid RG-LRU SSM + Sliding Window Attention):
+        // build a tiny 2-layer hybrid pack in temp dir and verify Open(),
+        // stateless/Memory/Reader agreement, and CAD contrast.
+        {
+            const auto hybDir = std::filesystem::temp_directory_path() / L"tekito-test-hybrid-reranker";
+            std::filesystem::create_directories(hybDir);
+            std::filesystem::copy_file(v2Root / L"pieces.tsv", hybDir / L"pieces.tsv",
+                                       std::filesystem::copy_options::overwrite_existing);
+            std::size_t vocab = 0;
+            {
+                std::ifstream pf(hybDir / L"pieces.tsv", std::ios::binary);
+                for (std::string line; std::getline(pf, line);) {
+                    if (!line.empty()) ++vocab;
+                }
+            }
+            const std::uint32_t embed = 32, layers = 2, heads = 2, kvHeads = 1, ffnDim = 32;
+            const std::uint32_t ssmDim = 32, convK = 4, swaWin = 2, top = 4;
+            std::vector<std::uint8_t> blob{'T', 'K', 'R', 'R'};
+            const auto appendRaw = [&](const void* ptr, std::size_t bytes) {
+                const auto* p = static_cast<const std::uint8_t*>(ptr);
+                blob.insert(blob.end(), p, p + bytes);
+            };
+            const auto appendAligned = [&](const void* ptr, std::size_t bytes) {
+                while (blob.size() % 64 != 0) blob.push_back(0);
+                appendRaw(ptr, bytes);
+            };
+            const std::uint32_t hdr[12] = {2, 2, 1, static_cast<std::uint32_t>(vocab), embed, layers, heads, kvHeads,
+                                           ffnDim, 16, 64, top};
+            const float settings[6] = {10000.0f, 1.0f, 1.0f, 0.0f, 0.0f, -15.0f};
+            const float prior[4] = {0.0f, -0.1f, -0.2f, -0.3f};
+            const std::uint32_t spec0[5] = {1, 0, ssmDim, convK, ffnDim};
+            const std::uint32_t spec1[5] = {0, swaWin, 0, 0, ffnDim};
+            appendRaw(hdr, sizeof hdr);
+            appendRaw(settings, sizeof settings);
+            appendRaw(prior, sizeof prior);
+            appendRaw(spec0, sizeof spec0);
+            appendRaw(spec1, sizeof spec1);
+
+            const auto makeI8 = [](std::size_t count, int seed) {
+                std::vector<std::int8_t> v(count);
+                for (std::size_t i = 0; i < count; ++i) {
+                    v[i] = static_cast<std::int8_t>(((i * 31 + seed * 17) % 121) - 60);
+                }
+                return v;
+            };
+            const auto makeF32 = [](std::size_t count, float val) { return std::vector<float>(count, val); };
+            const auto embQ = makeI8(vocab * embed, 1);
+            const auto embS = makeF32(vocab, 0.01f);
+            const auto outB = makeF32(vocab, -5.0f);
+            appendAligned(embQ.data(), embQ.size());
+            appendAligned(embS.data(), embS.size() * sizeof(float));
+            appendAligned(outB.data(), outB.size() * sizeof(float));
+
+            // Layer 0: RG-LRU SSM
+            const auto norm1 = makeF32(embed, 1.0f);
+            const auto winQ = makeI8(2 * ssmDim * embed, 2);
+            const auto winS = makeF32(2 * ssmDim, 0.01f);
+            const auto convW = makeF32(convK * ssmDim, 0.25f);
+            const auto convB = makeF32(ssmDim, 0.01f);
+            const auto waiQ = makeI8(2 * ssmDim * ssmDim, 3);
+            const auto waiS = makeF32(2 * ssmDim, 0.01f);
+            const auto waiB = makeF32(2 * ssmDim, 0.0f);
+            const auto decay = makeF32(ssmDim, 0.05f);
+            const auto woutQ = makeI8(embed * ssmDim, 4);
+            const auto woutS = makeF32(embed, 0.01f);
+            const auto wguQ = makeI8(2 * ffnDim * embed, 5);
+            const auto wguS = makeF32(2 * ffnDim, 0.01f);
+            const auto wdownQ = makeI8(embed * ffnDim, 6);
+            const auto wdownS = makeF32(embed, 0.01f);
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+            appendAligned(winQ.data(), winQ.size());
+            appendAligned(winS.data(), winS.size() * sizeof(float));
+            appendAligned(convW.data(), convW.size() * sizeof(float));
+            appendAligned(convB.data(), convB.size() * sizeof(float));
+            appendAligned(waiQ.data(), waiQ.size());
+            appendAligned(waiS.data(), waiS.size() * sizeof(float));
+            appendAligned(waiB.data(), waiB.size() * sizeof(float));
+            appendAligned(decay.data(), decay.size() * sizeof(float));
+            appendAligned(woutQ.data(), woutQ.size());
+            appendAligned(woutS.data(), woutS.size() * sizeof(float));
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+            appendAligned(wguQ.data(), wguQ.size());
+            appendAligned(wguS.data(), wguS.size() * sizeof(float));
+            appendAligned(wdownQ.data(), wdownQ.size());
+            appendAligned(wdownS.data(), wdownS.size() * sizeof(float));
+
+            // Layer 1: Sliding Window Attention (window=2)
+            const std::size_t kvDim = kvHeads * (embed / heads);
+            const std::size_t qkvRows = embed + 2 * kvDim;
+            const auto wqkvQ = makeI8(qkvRows * embed, 7);
+            const auto wqkvS = makeF32(qkvRows, 0.01f);
+            const auto woQ = makeI8(embed * embed, 8);
+            const auto woS = makeF32(embed, 0.01f);
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+            appendAligned(wqkvQ.data(), wqkvQ.size());
+            appendAligned(wqkvS.data(), wqkvS.size() * sizeof(float));
+            appendAligned(woQ.data(), woQ.size());
+            appendAligned(woS.data(), woS.size() * sizeof(float));
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+            appendAligned(wguQ.data(), wguQ.size());
+            appendAligned(wguS.data(), wguS.size() * sizeof(float));
+            appendAligned(wdownQ.data(), wdownQ.size());
+            appendAligned(wdownS.data(), wdownS.size() * sizeof(float));
+            appendAligned(norm1.data(), norm1.size() * sizeof(float));
+
+            {
+                std::ofstream out(hybDir / L"reranker.bin", std::ios::binary);
+                out.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
+            }
+            {
+                tekito::japanese::SentenceReranker hyb;
+                Require(hyb.Open(hybDir) && hyb.FormatVersion() == 2, "hybrid SSM+SWA v2 pack opens");
+                const std::wstring ctx = L"今日はとても良い天気です。";
+                const std::wstring pair[] = {L"今日は晴れです。", L"今日は雨です。", L"明日は雪です。"};
+                tekito::japanese::SentenceReranker::Memory mem;
+                const auto fresh = hyb.LogProbabilities(pair, ctx, nullptr);
+                const auto cached = hyb.LogProbabilities(pair, ctx, &mem);
+                const auto cached2 = hyb.LogProbabilities(pair, ctx, &mem);
+                for (std::size_t i = 0; i < 3; ++i) {
+                    Require(std::isfinite(fresh[i]), "hybrid SSM+SWA log-prob is finite");
+                    Require(std::abs(cached[i] - fresh[i]) < 1e-5 && std::abs(cached2[i] - fresh[i]) < 1e-5,
+                            "hybrid SSM+SWA Memory reuse matches stateless LogProbabilities");
+                    tekito::japanese::SentenceReranker::Reader reader(hyb, ctx);
+                    Require(std::abs(reader.LogProbability(pair[i], true) - fresh[i]) < 1e-5,
+                            "hybrid SSM+SWA Reader matches LogProbabilities");
+                }
+                // Companion reranker self-blend preserves identical scores and Choose() result.
+                std::vector<std::pair<double, double>> baseScored, blendScored;
+                const std::size_t basePick = hyb.Choose(pair, 3, 0.0, ctx, &baseScored, nullptr);
+                hyb.SetCompanionReranker(&hyb, 0.5f, 0.0f);
+                Require(hyb.HasCompanionReranker(), "companion reranker attaches cleanly");
+                const std::size_t blendPick = hyb.Choose(pair, 3, 0.0, ctx, &blendScored, nullptr);
+                Require(blendPick == basePick && blendScored.size() == baseScored.size(),
+                        "self-blended companion reranker preserves Choose() result");
+                for (std::size_t i = 0; i < baseScored.size(); ++i) {
+                    Require(std::abs(blendScored[i].first - baseScored[i].first) < 1e-4,
+                            "self-blended companion reranker preserves relative log-prob scale");
+                }
+                hyb.SetCompanionReranker(nullptr, 0.0f, 0.0f);
+                Require(!hyb.HasCompanionReranker(), "companion reranker detaches cleanly");
+            }
+            std::error_code ignored;
+            std::filesystem::remove_all(hybDir, ignored);
+        }
 
         // Verify batched int8 GEMM matches single-vector DotRows bit-for-bit
         // across all tail paths (4, 2, 1 vectors and odd row counts).
@@ -3269,7 +3548,8 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
             constexpr std::size_t n = 64;
             std::vector<std::int8_t> mat(rowCount * n);
             for (std::size_t i = 0; i < mat.size(); ++i) mat[i] = static_cast<std::int8_t>((i * 37) % 255 - 127);
-            for (const std::size_t batch : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}, std::size_t{7}}) {
+            for (const std::size_t batch : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4},
+                                            std::size_t{7}, std::size_t{8}, std::size_t{9}, std::size_t{15}}) {
                 std::vector<std::int8_t> vecs(batch * n);
                 for (std::size_t i = 0; i < vecs.size(); ++i) vecs[i] = static_cast<std::int8_t>((i * 53 + 11) % 255 - 127);
                 std::vector<std::int32_t> batched(batch * rowCount, 0), single(rowCount, 0);
@@ -3277,9 +3557,29 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
                 for (std::size_t b = 0; b < batch; ++b) {
                     tekito::DotRows(mat.data(), rowCount, n, vecs.data() + b * n, single.data());
                     for (std::size_t r = 0; r < rowCount; ++r) {
-                        Require(batched[b * rowCount + r] == single[r], "DotRowsBatch matches DotRows bit-for-bit");
+                        std::int32_t ref = 0;
+                        for (std::size_t c = 0; c < n; ++c) {
+                            ref += static_cast<std::int32_t>(mat[r * n + c]) * vecs[b * n + c];
+                        }
+                        Require(single[r] == ref, "DotRows matches scalar reference bit-for-bit");
+                        Require(batched[b * rowCount + r] == ref, "DotRowsBatch matches scalar reference bit-for-bit");
                     }
                 }
+            }
+        }
+
+        // Verify pointer-based Quantize (AVX2 + scalar tail) matches reference rounding.
+        for (const std::size_t len : {std::size_t{1}, std::size_t{15}, std::size_t{16}, std::size_t{31}, std::size_t{64}, std::size_t{100}}) {
+            std::vector<float> vals(len);
+            for (std::size_t i = 0; i < len; ++i) {
+                vals[i] = std::sin(static_cast<float>(i) * 0.73f - 1.2f) * 3.5f;
+            }
+            std::vector<std::int8_t> q(len, 0);
+            const float scale = tekito::Quantize(vals.data(), vals.size(), q.data());
+            Require(scale > 0.0f, "Quantize returns positive scale for non-zero input");
+            for (std::size_t i = 0; i < len; ++i) {
+                const float recon = static_cast<float>(q[i]) * scale;
+                Require(std::abs(recon - vals[i]) <= scale * 0.55f + 1e-5f, "Quantize reconstruction within half step");
             }
         }
     }
@@ -4043,6 +4343,384 @@ void TestCandidateScrollAndOrdering(const RomajiTable& table, const MiniPack& pa
     }
 }
 
+void TestReconstructLearnerAndDictOverhaul(const RomajiTable& table, const MiniPack& pack) {
+    using namespace tekito::japanese;
+    // 1. ReconstructLearner: discard "さいこう" -> commit "再度"+BS -> commit "校正"+BS -> "再校"
+    {
+        tekito::japanese::ReconstructLearner learner;
+        learner.OnCancelComposition(L"さいこう", 1000);
+        Require(!learner.OnCommit(L"さいど", L"再度", 2000).has_value(), "first piece waits");
+        learner.OnBackspace(2200);
+        Require(!learner.OnCommit(L"こうせい", L"校正", 3000).has_value(), "second piece waits before trim");
+        learner.OnBackspace(3200);
+        // Continuing with a particle ("をする") emits the assembled word cleanly.
+        const auto learned = learner.OnCommit(L"をする", L"をする", 4000);
+        Require(learned.has_value(), "reconstructed word emitted before unrelated continuation");
+        RequireText(learned->reading, L"さいこう", "learned reading matches discarded target");
+        RequireText(learned->surface, L"再校", "learned surface is trimmed reconstruction");
+    }
+    // 2. ReconstructLearner: split commit ("さい" -> "再" + "こう" -> "校") + boundary
+    {
+        tekito::japanese::ReconstructLearner learner;
+        learner.OnCancelComposition(L"さいこう", 1000);
+        Require(!learner.OnCommit(L"さい", L"再", 2000).has_value(), "first split piece waits");
+        Require(!learner.OnCommit(L"こう", L"校", 3000).has_value(), "second split piece waits for boundary");
+        const auto learned = learner.OnBoundary(3500);
+        Require(learned.has_value() && learned->reading == L"さいこう" && learned->surface == L"再校",
+                "split commit learns reconstructed word on boundary");
+    }
+    // 3. ReconstructLearner: commit wrong candidate ("最高"), backspace all, then reconstruct ("再校")
+    {
+        tekito::japanese::ReconstructLearner learner;
+        Require(!learner.OnCommit(L"さいこう", L"最高", 1000).has_value(), "normal commit does not emit");
+        learner.OnBackspace(1200);
+        learner.OnBackspace(1400);
+        (void)learner.OnCommit(L"さいど", L"再度", 2000);
+        learner.OnBackspace(2200);
+        (void)learner.OnCommit(L"こうせい", L"校正", 3000);
+        learner.OnBackspace(3200);
+        const auto learned = learner.OnBoundary(3600);
+        Require(learned.has_value() && learned->reading == L"さいこう" && learned->surface == L"再校",
+                "post-commit full backspace triggers reconstruction learning");
+    }
+    // 4. ReconstructLearner: rendaku match ("ほんばこ" <- "ほん" + "はこ")
+    {
+        tekito::japanese::ReconstructLearner learner;
+        learner.OnCancelComposition(L"ほんばこ", 1000);
+        (void)learner.OnCommit(L"ほん", L"本", 1500);
+        (void)learner.OnCommit(L"はこ", L"箱", 2000);
+        const auto learned = learner.OnBoundary(2500);
+        Require(learned.has_value() && learned->reading == L"ほんばこ" && learned->surface == L"本箱",
+                "rendaku reading overlap is accepted");
+    }
+    // 5. ReconstructLearner: rejects unrelated retype, timeout, and identical rewrite
+    {
+        tekito::japanese::ReconstructLearner learner;
+        learner.OnCancelComposition(L"きょうは", 1000);
+        (void)learner.OnCommit(L"あした", L"明日", 1500);
+        learner.OnBackspace(1600);
+        (void)learner.OnCommit(L"てんき", L"天気", 2000);
+        learner.OnBackspace(2100);
+        Require(!learner.OnBoundary(2500).has_value(), "unrelated retype is rejected");
+
+        learner.OnCancelComposition(L"さいこう", 1000);
+        (void)learner.OnCommit(L"さい", L"再", 40000);
+        (void)learner.OnCommit(L"こう", L"校", 41000);
+        Require(!learner.OnBoundary(42000).has_value(), "timed-out reconstruction is rejected");
+
+        (void)learner.OnCommit(L"さいこう", L"最高", 1000);
+        learner.OnBackspace(1100);
+        learner.OnBackspace(1200);
+        (void)learner.OnCommit(L"さい", L"最", 1500);
+        (void)learner.OnCommit(L"こう", L"高", 1800);
+        Require(!learner.OnBoundary(2000).has_value(), "retyping identical discarded surface is ignored");
+    }
+    // 6. Flexible readings & UserWordAction::Auto contextual dictionary entries
+    {
+        using tekito::japanese::NormalizeUserReading;
+        Require(NormalizeUserReading(L"テキトウ") == std::optional<std::wstring>(L"てきとう"),
+                "katakana reading normalizes to hiragana");
+        Require(NormalizeUserReading(L"＠めあど") == std::optional<std::wstring>(L"@めあど"),
+                "full-width symbol shorthand normalizes to half-width");
+        Require(NormalizeUserReading(L"0120") == std::optional<std::wstring>(L"0120"),
+                "numeric shorthand reading is accepted");
+        Require(!NormalizeUserReading(L"a b").has_value() && !NormalizeUserReading(L"abc").has_value() &&
+                    !NormalizeUserReading(L"東京").has_value(),
+                "spaces, Latin letters, and kanji are rejected as Japanese readings");
+
+        const auto parts = UserPartsOfSpeech::Parse("noun\t1\t1\t4000\n");
+        JapaneseUserDictionary dict;
+        dict.Set({{L"@めあど", L"user@example.com", UserWordKind::Noun, UserWordAction::First},
+                  {L"さいこう", L"再校", UserWordKind::Noun, UserWordAction::Auto}},
+                 parts);
+        const auto* mail = dict.Exact(L"＠めあど");
+        Require(mail && mail->size() == 1 && mail->front().surface == L"user@example.com",
+                "full-width symbol lookup matches normalized shorthand entry");
+        const auto* ctx = dict.Contextual(L"さいこう");
+        Require(ctx && ctx->size() == 1 && ctx->front().surface == L"再校" && ctx->front().contextual,
+                "auto-learned word stored as contextual entry");
+        Require(dict.Exact(L"さいこう") == nullptr, "contextual auto word does not force Exact/First");
+        bool prefixHit = false;
+        dict.ForEachPrefixOf(L"さいこうをする", [&](std::size_t len, const JapaneseUserDictionary::Entry& e) {
+            if (len == 4 && e.surface == L"再校" && e.contextual) prefixHit = true;
+        });
+        Require(prefixHit, "contextual auto word enters lattice via ForEachPrefixOf");
+    }
+    // 7. Punctuation fixes: 0.0.0 + .0 -> .0 at #1, and leading 。 skipped on focus
+    {
+        JapaneseConverter converter(pack.dictionary, pack.matrix);
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetHalfWidthDigits(true);
+        composer.SetPrecedingText(L"0.0.0");
+        Type(composer, L".0");
+        RequireText(composer.Preedit(), L".0", "leading period before digit after 0.0.0 becomes decimal dot");
+        composer.Convert();
+        RequireText(composer.Preedit(), L".0", "0.0.0 followed by .0 converts with .0 first");
+
+        composer.Clear();
+        composer.SetHalfWidthDigits(false);
+        composer.SetPrecedingText(L"0.0.0");
+        Type(composer, L".0");
+        RequireText(composer.Preedit(), L"．０", "full-width digit mode uses full-width decimal point");
+        composer.SetHalfWidthDigits(true);
+
+        composer.Clear();
+        composer.SetPrecedingText(L"2026");
+        Type(composer, L".");
+        RequireText(composer.Preedit(), L"。", "lone period after year stays Japanese period");
+
+        composer.Clear();
+        composer.SetPrecedingText(L"こんにちは");
+        Type(composer, L".kikai");
+        composer.Convert();
+        const auto segs = composer.Segments();
+        Require(segs.size() >= 2 && !segs[0].focused && segs[1].focused,
+                "initial conversion focus skips leading punctuation phrase");
+    }
+}
+
+void TestChaoticUserJourneys(const RomajiTable& table, const MiniPack& pack) {
+    using tekito::SpecialConversions;
+    using tekito::japanese::ApplyKey;
+    using tekito::japanese::CandidateList;
+    using tekito::japanese::CandidateListFor;
+    using tekito::japanese::KeyCommand;
+    using tekito::japanese::JapaneseComposer;
+    using tekito::japanese::JapaneseConverter;
+    using tekito::mix::MixComposer;
+
+    JapaneseConverter converter(pack.dictionary, pack.matrix);
+    SpecialConversions special;
+    special.Parse("name\tja\tkanji-digits\t〇\nname\tja\tkanji-digits\t一\nname\tja\tkanji-digits\t二\n"
+                  "name\tja\tkanji-digits\t三\nname\tja\tkanji-digits\t四\nname\tja\tkanji-digits\t五\n"
+                  "name\tja\tkanji-digits\t六\nname\tja\tkanji-digits\t七\nname\tja\tkanji-digits\t八\n"
+                  "name\tja\tkanji-digits\t九\nname\tja\tkanji-units\t十\nname\tja\tkanji-units\t百\n"
+                  "name\tja\tkanji-units\t千\n");
+
+    // 1. Click selection: single-phrase auto-commits, multi-phrase stays open,
+    //    out-of-bounds clicks are safely ignored.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetSpecialConversions(&special);
+        Type(composer, L"kikai");
+        composer.Convert();
+        Require(composer.IsConverted() && composer.CommitsOnCandidateClick(), "single phrase commits on click");
+        const auto* cands = composer.FocusedCandidates();
+        Require(cands && cands->size() >= 2, "kikai has multiple candidates");
+        const std::wstring secondText = (*cands)[1].text;
+
+        // Out-of-bounds stale click must be ignored without crashing or committing.
+        KeyCommand badClick;
+        badClick.action = KeyCommand::Action::ChooseRow;
+        badClick.index = 99999;
+        auto badOut = ApplyKey(composer, badClick);
+        Require(!badOut.committed && composer.IsComposing(), "out-of-bounds click is ignored");
+
+        KeyCommand click;
+        click.action = KeyCommand::Action::ChooseRow;
+        click.index = 1;
+        auto out = ApplyKey(composer, click);
+        Require(out.committed && *out.committed == secondText && !composer.IsComposing(),
+                "clicking a single-phrase conversion candidate selects and commits immediately");
+
+        // Multi-phrase conversion: clicking selects phrase 0 without prematurely committing phrase 1.
+        Type(composer, L"kikaiga");
+        composer.Convert();
+        if (composer.Segments().size() == 1) {
+            composer.ResizeFocus(-1);
+        }
+        if (composer.Segments().size() >= 2 && !composer.CommitsOnCandidateClick()) {
+            const auto* multiCands = composer.FocusedCandidates();
+            if (multiCands && multiCands->size() >= 2) {
+                KeyCommand mclick;
+                mclick.action = KeyCommand::Action::ChooseRow;
+                mclick.index = 1;
+                auto mout = ApplyKey(composer, mclick);
+                Require(!mout.committed && composer.IsComposing(),
+                        "clicking a multi-phrase conversion candidate selects without committing the rest");
+            }
+        }
+    }
+
+    // 2. Hostile / weird inputs: huge inputs, broken math, invalid dates, weird numbers, emoji/surrogates.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetSpecialConversions(&special);
+        composer.SetPredictionEnabled(true);
+
+        const std::wstring hostileInputs[] = {
+            std::wstring(150, L'a'),
+            std::wstring(150, L'n'),
+            L"123456789012345678901234567890",
+            L"1/0=",
+            L"((((((1=",
+            L"99999999999999999999999999999=",
+            L"+-*/=",
+            L"maru9999999999999",
+            L"maru00",
+            L"kakko00",
+            L"maru1",
+            L"kuromaru20",
+            L"kakko20",
+            L"sorehaOS",
+            L"Windows11no",
+            L"aBcDeFgHiJkLmN",
+            L"...",
+            L"???",
+        };
+        for (const auto& raw : hostileInputs) {
+            composer.Clear();
+            for (const wchar_t c : raw) composer.Insert(c);
+            composer.Convert();
+            (void)composer.Preedit();
+            (void)composer.Segments();
+            (void)CandidateListFor(composer, 9);
+            const auto committed = composer.Commit();
+            Require(!composer.IsComposing(), "hostile input commits cleanly and leaves composer idle");
+            (void)committed;
+        }
+
+        // Surrogate-pair emojis and CJK Extension B in preceding text / SpacedEnglish must not crash.
+        const std::wstring emojiAndRare = L"\U0001F600\U0001F680\U0002000B\uFA11";
+        composer.SetPrecedingText(emojiAndRare);
+        Type(composer, L"kikai");
+        composer.Convert();
+        (void)composer.Commit();
+        RequireText(JapaneseComposer::SpacedEnglish(emojiAndRare, L"OS"), L" OS",
+                    "CJK compatibility ideograph after emoji spaces before OS");
+        RequireText(JapaneseComposer::SpacedEnglish(L"\U0001F600", L"OS"), L"OS",
+                    "emoji alone does not falsely trigger Japanese spacing");
+    }
+
+    // 3. Deterministic chaotic-user fuzzer across 4 modes (Japanese/Mix x Live OFF/ON).
+    //    Verifies core state invariants after EVERY single random action.
+    {
+        struct SimpleFreq final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return (word == L"os" || word == L"the" || word == L"github" || word == L"windows") ? 4.0 : 0.0;
+            }
+        } freq;
+        const tekito::japanese::ChunkJudge judge(table, converter, nullptr, freq, nullptr);
+
+        auto verifyInvariants = [](const JapaneseComposer& comp, bool isMix, const char* modeLabel) {
+            const std::wstring preedit = comp.Preedit();
+            const auto segs = comp.Segments();
+            std::wstring joined;
+            for (const auto& seg : segs) joined += seg.text;
+            if (!isMix) {
+                Require(joined == preedit, modeLabel);
+            } else {
+                Require(!comp.IsComposing() || !joined.empty() || !preedit.empty(), modeLabel);
+            }
+            Require(comp.CaretOffset() <= joined.size(), "caret offset stays within displayed segments");
+            const auto list = CandidateListFor(comp, 9);
+            if (list.kind != CandidateList::Kind::None) {
+                Require(list.pageStart <= list.rows.size(), "candidate list pageStart in bounds");
+                Require(list.pageStart + list.count <= list.rows.size(), "candidate list page range in bounds");
+                if (list.selected) Require(*list.selected < list.rows.size(), "candidate list selection in bounds");
+            }
+            (void)comp.ReportReading();
+            (void)comp.TypedKeys();
+            (void)comp.FocusedReading();
+        };
+
+        const wchar_t alphabet[] = L"aiueokstnhmyrwgzdbpAOSTW01239.,?!-/()";
+        constexpr std::size_t kAlphabetLen = (sizeof(alphabet) / sizeof(wchar_t)) - 1;
+        std::uint64_t rng = 0x202612270101ULL;
+        auto nextRand = [&]() -> std::uint64_t {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            return rng;
+        };
+
+        const char* labels[4] = {
+            "chaotic Japanese (Live OFF) segments match Preedit",
+            "chaotic Japanese (Live ON) segments match Preedit",
+            "chaotic Mix (Live OFF) segments stay consistent",
+            "chaotic Mix (Live ON) segments stay consistent",
+        };
+        for (int mode = 0; mode < 4; ++mode) {
+            const bool isMix = (mode >= 2);
+            const bool isLive = (mode % 2 == 1);
+            MixComposer mixComp(&table);
+            JapaneseComposer jaComp(&table);
+            JapaneseComposer& comp = isMix ? static_cast<JapaneseComposer&>(mixComp) : jaComp;
+            comp.SetConverter(&converter);
+            comp.SetSpecialConversions(&special);
+            comp.SetPredictionEnabled(true);
+            comp.SetLiveConversion(isLive);
+            if (isMix) {
+                mixComp.SetChunkJudge(&judge);
+                mixComp.SetMixLiveConversion(isLive);
+            }
+
+            std::wstring doc;
+            for (int step = 0; step < 2500; ++step) {
+                const auto r = nextRand() % 100;
+                KeyCommand cmd;
+                if (r < 46) {
+                    cmd.action = KeyCommand::Action::Insert;
+                    cmd.character = alphabet[nextRand() % kAlphabetLen];
+                } else if (r < 56) {
+                    cmd.action = KeyCommand::Action::NextCandidate;
+                } else if (r < 61) {
+                    cmd.action = KeyCommand::Action::PreviousCandidate;
+                } else if (r < 66) {
+                    cmd.action = KeyCommand::Action::Backspace;
+                } else if (r < 70) {
+                    cmd.action = KeyCommand::Action::Delete;
+                } else if (r < 74) {
+                    cmd.action = KeyCommand::Action::MoveCaret;
+                    cmd.delta = (nextRand() % 2) ? 1 : -1;
+                } else if (r < 78) {
+                    cmd.action = KeyCommand::Action::MoveFocus;
+                    cmd.delta = (nextRand() % 2) ? 1 : -1;
+                } else if (r < 81) {
+                    cmd.action = KeyCommand::Action::Resize;
+                    cmd.delta = (nextRand() % 2) ? 1 : -1;
+                } else if (r < 84) {
+                    cmd.action = KeyCommand::Action::NextPrediction;
+                } else if (r < 88) {
+                    cmd.action = KeyCommand::Action::ChooseRow;
+                    cmd.index = static_cast<std::size_t>(nextRand() % 12);  // includes out-of-bounds
+                } else if (r < 91) {
+                    cmd.action = KeyCommand::Action::Transliterate;
+                    cmd.form = static_cast<tekito::japanese::KanaForm>(nextRand() % 5);
+                } else if (r < 94) {
+                    cmd.action = KeyCommand::Action::Commit;
+                } else if (r < 96) {
+                    cmd.action = KeyCommand::Action::CommitToFocus;
+                } else if (r < 98) {
+                    cmd.action = KeyCommand::Action::Cancel;
+                } else if (r < 99) {
+                    cmd.action = KeyCommand::Action::UndoCommit;
+                } else {
+                    cmd.action = KeyCommand::Action::ClearPrediction;
+                }
+
+                // Guard against unbounded composition growth in random mash.
+                if (comp.Preedit().size() > 80) {
+                    cmd.action = KeyCommand::Action::Commit;
+                }
+
+                const auto outcome = ApplyKey(comp, cmd);
+                if (outcome.committed && !outcome.committed->empty()) {
+                    doc += JapaneseComposer::SpacedEnglish(doc, *outcome.committed);
+                    if (doc.size() > 200) doc.erase(0, doc.size() - 200);
+                    comp.SetPrecedingText(doc);
+                }
+                verifyInvariants(comp, isMix, labels[mode]);
+            }
+            (void)comp.Commit();
+            Require(!comp.IsComposing(), "fuzzer final Commit leaves composer idle");
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -4093,6 +4771,8 @@ int main(int argc, char** argv) {
     TestKanjiSets();
     TestMeanings();
     TestCandidateScrollAndOrdering(*table, *pack);
+    TestReconstructLearnerAndDictOverhaul(*table, *pack);
+    TestChaoticUserJourneys(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

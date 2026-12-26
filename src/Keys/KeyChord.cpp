@@ -45,6 +45,11 @@ constexpr std::pair<Key, std::wstring_view> kNames[] = {
     {Key::ImeOff, L"ImeOff"},
     {Key::LeftAlt, L"LeftAlt"},
     {Key::RightAlt, L"RightAlt"},
+    {Key::Shift, L"Shift"},
+    {Key::LeftShift, L"LeftShift"},
+    {Key::RightShift, L"RightShift"},
+    {Key::LeftCtrl, L"LeftCtrl"},
+    {Key::RightCtrl, L"RightCtrl"},
 };
 
 constexpr std::pair<Modifier, std::wstring_view> kModifiers[] = {

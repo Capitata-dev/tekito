@@ -327,7 +327,10 @@ std::size_t JapaneseComposer::CaretOffset() const {
         if (IsLivePreview()) end -= std::min(end, ClosersShown());
         return end;
     }
-    if (!segments.empty() && segments.front().settled) settled = segments.front().text.size();
+    for (const auto& segment : segments) {
+        if (!segment.settled) break;
+        settled += segment.text.size();
+    }
     if (const auto address = AddressShown()) return settled + address->size();
     if (const auto live = LiveChunkShown()) {
         if (ConversionWaits()) return settled + DisplayTyping().size();
@@ -596,14 +599,16 @@ std::wstring JapaneseComposer::ApplyTypingStyle(std::wstring text) const {
                        punctuation_ == PunctuationStyle::CommaKuten;
     const bool period = punctuation_ == PunctuationStyle::CommaPeriod ||
                         punctuation_ == PunctuationStyle::ToutenPeriod;
+    const bool precedingDigit = !precedingText_.empty() && IsDigit(precedingText_.back());
     // With one digit full-width: whether the number at `i` has one digit
     // only (marks between digits join them: 1.5 has two).
     const auto oneDigit = [&](std::size_t i) {
         const auto joins = [&](std::size_t at) {
-            return at > 0 && at + 1 < text.size() && IsDigit(text[at - 1]) && IsDigit(text[at + 1]) &&
+            const bool beforeDigit = at > 0 ? IsDigit(text[at - 1]) : precedingDigit;
+            return at + 1 < text.size() && beforeDigit && IsDigit(text[at + 1]) &&
                    std::wstring_view(L"。．.、，,").find(text[at]) != std::wstring_view::npos;
         };
-        const bool before = i > 0 && (IsDigit(text[i - 1]) || joins(i - 1));
+        const bool before = i > 0 ? (IsDigit(text[i - 1]) || joins(i - 1)) : precedingDigit;
         const bool after = i + 1 < text.size() && (IsDigit(text[i + 1]) || joins(i + 1));
         return !before && !after;
     };
@@ -616,8 +621,10 @@ std::wstring JapaneseComposer::ApplyTypingStyle(std::wstring text) const {
         const bool half = digit ? halfDigit : letter ? halfWidthLetters_ : halfWidthSymbols_;
         if (wide && half) ch = static_cast<wchar_t>(ch - 0xFEE0);
         if (singleDigitFull_ && ch >= L'0' && ch <= L'9' && oneDigit(i)) ch = static_cast<wchar_t>(ch + 0xFEE0);
-        // Between digits: a decimal point or a thousands comma.
-        const bool betweenDigits = i > 0 && i + 1 < text.size() && IsDigit(text[i - 1]) && IsDigit(text[i + 1]);
+        // Between digits (including a digit right before the caret, e.g.
+        // "0.0.0" followed by ".0"): a decimal point or a thousands comma.
+        const bool digitBefore = i > 0 ? IsDigit(text[i - 1]) : precedingDigit;
+        const bool betweenDigits = digitBefore && i + 1 < text.size() && IsDigit(text[i + 1]);
         if (betweenDigits && (ch == L'。' || ch == L'．')) {
             ch = halfWidthDigits_ ? L'.' : L'．';
         } else if (betweenDigits && (ch == L'、' || ch == L'，')) {

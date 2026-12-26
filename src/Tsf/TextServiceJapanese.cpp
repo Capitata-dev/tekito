@@ -214,6 +214,7 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
         Trace(line);
     }
     const std::wstring readingBefore = Composer().ReportReading();
+    if (readingBefore.size() > peakJapaneseReading_.size()) peakJapaneseReading_ = readingBefore;
     const auto outcome = japanese::ApplyKey(Composer(), command);
     if (outcome.hidden) HideJapaneseWord(outcome.hidden->first, outcome.hidden->second);
     if (!outcome.outside.empty()) return InsertAtSelection(context, editCookie, outcome.outside);
@@ -222,11 +223,27 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
         candidateWindow_.Hide();
         // Shift+Enter: the rest stays to convert, in a composition of its own.
         const bool rest = Composer().IsComposing();
-        if (!rest) NoteConversion(readingBefore, *outcome.committed);
+        if (!rest) {
+            NoteConversion(readingBefore, *outcome.committed);
+            if (userSettings_.learningEnabled && !(runtimeMode_ && runtimeMode_->Secret()) && !privateField_) {
+                if (const auto learned = reconstructLearner_.OnCommit(readingBefore, *outcome.committed, GetTickCount64())) {
+                    LearnJapaneseUserWord(learned->reading, learned->surface);
+                }
+            }
+            peakJapaneseReading_.clear();
+        }
         const HRESULT hr = WriteJapaneseCommit(context, editCookie, *outcome.committed);
         if (FAILED(hr) || !rest) return hr;
         const HRESULT started = EnsureComposition(context, editCookie);
         if (FAILED(started)) return started;
+    } else if (Composer().IsComposing()) {
+        const std::wstring readingNow = Composer().ReportReading();
+        if (readingNow.size() > peakJapaneseReading_.size()) peakJapaneseReading_ = readingNow;
+    } else if (!peakJapaneseReading_.empty()) {
+        if (userSettings_.learningEnabled && !(runtimeMode_ && runtimeMode_->Secret()) && !privateField_) {
+            reconstructLearner_.OnCancelComposition(peakJapaneseReading_, GetTickCount64());
+        }
+        peakJapaneseReading_.clear();
     }
     return ShowJapanesePreedit(context, editCookie);
 }
@@ -608,6 +625,12 @@ HRESULT TextService::CommitJapanese(ITfContext* context, TfEditCookie editCookie
     if (!Composer().IsComposing()) return EndComposition(editCookie);
     std::wstring reading = Composer().ReportReading();
     std::wstring text = Composer().Commit();
+    peakJapaneseReading_.clear();
+    if (userSettings_.learningEnabled && !(runtimeMode_ && runtimeMode_->Secret()) && !privateField_) {
+        if (const auto learned = reconstructLearner_.OnCommit(reading, text, GetTickCount64())) {
+            LearnJapaneseUserWord(learned->reading, learned->surface);
+        }
+    }
     NoteConversion(std::move(reading), text);
     return WriteJapaneseCommit(context, editCookie, text);
 }

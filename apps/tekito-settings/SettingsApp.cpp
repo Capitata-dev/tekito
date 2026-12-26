@@ -94,6 +94,10 @@ void SettingsApp::FailWebView(std::wstring_view reason) {
 
 void SettingsApp::ResetWebView() {
     if (webview_) {
+        ComPtr<ICoreWebView2_11> webview11;
+        if (SUCCEEDED(webview_.As(&webview11)) && contextMenuToken_.value != 0) {
+            webview11->remove_ContextMenuRequested(contextMenuToken_);
+        }
         webview_->remove_WebMessageReceived(webMessageToken_);
         webview_->remove_NavigationCompleted(navigationToken_);
     }
@@ -101,6 +105,7 @@ void SettingsApp::ResetWebView() {
     webview_.Reset();
     webview3_.Reset();
     controller_.Reset();
+    contextMenuToken_ = {};
     webMessageToken_ = {};
     navigationToken_ = {};
 }
@@ -168,6 +173,80 @@ void SettingsApp::InitializeWebView() {
                                 FailWebView(Text(L"WebView2 returned no settings view.", L"WebView2 から設定画面が返されませんでした。"));
                                 return S_OK;
                             }
+                            // Lock down browser chrome so Settings behaves like a native Windows app.
+                            ComPtr<ICoreWebView2Settings> wvSettings;
+                            if (SUCCEEDED(webview_->get_Settings(&wvSettings)) && wvSettings) {
+                                wchar_t devEnv[8]{};
+                                const bool allowDevTools = GetEnvironmentVariableW(L"TEKITO_SETTINGS_DEVTOOLS", devEnv, 8) > 0 && devEnv[0] == L'1';
+                                wvSettings->put_AreDevToolsEnabled(allowDevTools ? TRUE : FALSE);
+                                wvSettings->put_IsStatusBarEnabled(FALSE);
+                                wvSettings->put_IsZoomControlEnabled(FALSE);
+                                ComPtr<ICoreWebView2Settings3> wvSettings3;
+                                if (SUCCEEDED(wvSettings.As(&wvSettings3))) {
+                                    wvSettings3->put_AreBrowserAcceleratorKeysEnabled(allowDevTools ? TRUE : FALSE);
+                                }
+                                ComPtr<ICoreWebView2Settings5> wvSettings5;
+                                if (SUCCEEDED(wvSettings.As(&wvSettings5))) {
+                                    wvSettings5->put_IsPinchZoomEnabled(FALSE);
+                                }
+                                ComPtr<ICoreWebView2Settings6> wvSettings6;
+                                if (SUCCEEDED(wvSettings.As(&wvSettings6))) {
+                                    wvSettings6->put_IsSwipeNavigationEnabled(FALSE);
+                                }
+                            }
+                            ComPtr<ICoreWebView2_11> webview11;
+                            if (SUCCEEDED(webview_.As(&webview11))) {
+                                webview11->add_ContextMenuRequested(
+                                    Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+                                        [](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                                            if (!args) return S_OK;
+                                            ComPtr<ICoreWebView2ContextMenuTarget> target;
+                                            BOOL isEditable = FALSE;
+                                            BOOL hasSelection = FALSE;
+                                            if (SUCCEEDED(args->get_ContextMenuTarget(&target)) && target) {
+                                                target->get_IsEditable(&isEditable);
+                                                target->get_HasSelection(&hasSelection);
+                                            }
+                                            if (!isEditable && !hasSelection) {
+                                                args->put_Handled(TRUE);
+                                                return S_OK;
+                                            }
+                                            // Inside text boxes / selected text, keep only standard editing commands.
+                                            ComPtr<ICoreWebView2ContextMenuItemCollection> items;
+                                            if (FAILED(args->get_MenuItems(&items)) || !items) {
+                                                args->put_Handled(TRUE);
+                                                return S_OK;
+                                            }
+                                            UINT32 count = 0;
+                                            items->get_Count(&count);
+                                            auto isAllowed = [](const wchar_t* name) {
+                                                if (!name) return false;
+                                                return wcscmp(name, L"undo") == 0 || wcscmp(name, L"redo") == 0 ||
+                                                       wcscmp(name, L"cut") == 0 || wcscmp(name, L"copy") == 0 ||
+                                                       wcscmp(name, L"paste") == 0 || wcscmp(name, L"pasteAndMatchStyle") == 0 ||
+                                                       wcscmp(name, L"delete") == 0 || wcscmp(name, L"selectAll") == 0;
+                                            };
+                                            for (UINT32 i = count; i-- > 0;) {
+                                                ComPtr<ICoreWebView2ContextMenuItem> item;
+                                                if (FAILED(items->GetValueAtIndex(i, &item)) || !item) continue;
+                                                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND kind{};
+                                                item->get_Kind(&kind);
+                                                if (kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR) {
+                                                    items->RemoveValueAtIndex(i);
+                                                    continue;
+                                                }
+                                                LPWSTR name = nullptr;
+                                                item->get_Name(&name);
+                                                const bool keep = isAllowed(name);
+                                                CoTaskMemFree(name);
+                                                if (!keep) items->RemoveValueAtIndex(i);
+                                            }
+                                            items->get_Count(&count);
+                                            if (count == 0) args->put_Handled(TRUE);
+                                            return S_OK;
+                                        }).Get(),
+                                    &contextMenuToken_);
+                            }
                             const auto uiFolder = (ExecutableDirectory() / L"settings-ui").wstring();
                             if (FAILED(webview_.As(&webview3_)) ||
                                 FAILED(webview3_->SetVirtualHostNameToFolderMapping(
@@ -231,7 +310,7 @@ void SettingsApp::ApplyTheme() {
     ComPtr<ICoreWebView2Controller2> controller2;
     if (controller_ && SUCCEEDED(controller_.As(&controller2))) {
         const COREWEBVIEW2_COLOR background =
-            dark ? COREWEBVIEW2_COLOR{255, 10, 16, 20} : COREWEBVIEW2_COLOR{255, 238, 243, 246};
+            dark ? COREWEBVIEW2_COLOR{255, 31, 31, 31} : COREWEBVIEW2_COLOR{255, 245, 245, 245};
         controller2->put_DefaultBackgroundColor(background);
     }
 }

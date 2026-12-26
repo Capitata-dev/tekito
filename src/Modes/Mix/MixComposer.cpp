@@ -155,7 +155,7 @@ std::vector<PreeditSegment> MixComposer::Segments() const {
     }
     // English converted with Space shows the space it will be followed by,
     // so what is typed next is seen as a word of its own.
-    if (chunkJudge_ && ChoseEnglish()) {
+    if (chunkJudge_ && ChoseEnglish() && !segments.empty()) {
         const auto& last = segments.back().text;
         if (!last.empty() && last.back() < 0x3000 && last.back() != L' ') segments.push_back({L" ", false, false});
     }
@@ -214,8 +214,10 @@ std::vector<PreeditSegment> MixComposer::HeldSegments() const {
     for (const auto& chunk : settled_) {
         if (!chunk.marksOnly) englishLast = chunk.isEnglish;
     }
-    auto& last = segments.back().text;
-    if (englishLast && Typing() && !japaneseNext && !last.empty() && last.back() < 0x3000) last.push_back(L' ');
+    if (!segments.empty()) {
+        auto& last = segments.back().text;
+        if (englishLast && Typing() && !japaneseNext && !last.empty() && last.back() < 0x3000) last.push_back(L' ');
+    }
     return segments;
 }
 
@@ -280,7 +282,8 @@ std::optional<std::wstring> MixComposer::CommitAsEnglish() {
         englishText_.push_back(L' ');
         if (learning_ && IsConverted()) {
             const auto& phrase = phrases_[focus_];
-            if (phrase.selected < phrase.candidates.size()) {
+            if (!phrase.form && phrase.selected < phrase.candidates.size() &&
+                phrase.candidates[phrase.selected].kind != PhraseCandidate::Kind::Special) {
                 learning_->RecordChoice(conversionReading_, phrase.candidates[phrase.selected].text,
                                         phrase.candidates.front().text);
             }

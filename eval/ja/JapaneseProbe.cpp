@@ -330,6 +330,9 @@ int main(int argc, char** argv) {
                     if (press.chord.key == Key::Enter) document += L'\n';
                     if (press.chord.key == Key::Backspace && !document.empty()) document.pop_back();
                 } else {
+                    if (!composer.IsComposing() && command->action == tekito::japanese::KeyCommand::Action::Insert) {
+                        composer.SetPrecedingText(document);
+                    }
                     const auto outcome = tekito::japanese::ApplyKey(composer, *command);
                     if (outcome.uncommitted && document.ends_with(*outcome.uncommitted)) {
                         document.erase(document.size() - outcome.uncommitted->size());

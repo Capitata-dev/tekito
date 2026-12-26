@@ -3,6 +3,7 @@
 
 #include "apps/tekito-settings/SettingsApp.h"
 
+#include "Keys/KeyChord.h"
 #include "Settings/LookPresets.h"
 #include "UserData/LiveWords.h"
 
@@ -27,6 +28,15 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
             // The user's key changes as a settings code carries them: only
             // the lines that read, as changes to the preset.
             settings_.keyChanges = KeyChangesRead(message.String(L"value"));
+        } else if (key == L"customToggleKey") {
+            const auto raw = message.String(L"value");
+            if (raw.empty()) {
+                settings_.customToggleKey.clear();
+            } else if (const auto parsed = tekito::keys::ParseChord(raw)) {
+                settings_.customToggleKey = tekito::keys::ChordText(*parsed);
+            } else {
+                known = false;
+            }
         } else if (!setting) {
             known = false;
         } else if (key == L"aiModel" && integerValue > 0 &&

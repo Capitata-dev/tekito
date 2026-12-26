@@ -112,6 +112,9 @@ public:
     [[nodiscard]] bool CommitsBeforeTyping() const noexcept override {
         return IsConverted() && !Live() && !chunkJudge_;
     }
+    [[nodiscard]] bool CommitsOnCandidateClick() const noexcept override {
+        return settled_.empty() && phrases_.size() == 1;
+    }
     void Insert(wchar_t key) override;
     void Backspace() override;
     void ForgetContext() noexcept override;

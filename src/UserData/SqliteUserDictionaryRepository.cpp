@@ -380,14 +380,17 @@ bool SqliteUserDictionaryRepository::LoadSettings(UserSettings& settings) const 
     }
     if (success) {
         statement = nullptr;
-        constexpr const char* textQuery = "SELECT value FROM text_settings WHERE key = 'key_changes';";
+        constexpr const char* textQuery = "SELECT key, value FROM text_settings WHERE key IN ('key_changes', 'custom_toggle_key');";
         if (sqlite3_prepare_v2(database_, textQuery, -1, &statement, nullptr) != SQLITE_OK) return false;
-        stepResult = sqlite3_step(statement);
-        if (stepResult == SQLITE_ROW) {
-            if (const auto* text = static_cast<const wchar_t*>(sqlite3_column_text16(statement, 0))) {
+        while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+            const auto* keyText = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+            const auto* text = static_cast<const wchar_t*>(sqlite3_column_text16(statement, 1));
+            if (!keyText || !text) continue;
+            if (std::strcmp(keyText, "key_changes") == 0) {
                 loaded.keyChanges = text;
+            } else if (std::strcmp(keyText, "custom_toggle_key") == 0) {
+                loaded.customToggleKey = text;
             }
-            stepResult = sqlite3_step(statement);
         }
         success = stepResult == SQLITE_DONE;
         sqlite3_finalize(statement);
@@ -448,10 +451,18 @@ bool SqliteUserDictionaryRepository::SaveSettings(const UserSettings& settings) 
     }
     if (success) {
         constexpr const char* textQuery =
-            "INSERT INTO text_settings (key, value) VALUES ('key_changes', ?) "
+            "INSERT INTO text_settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
-        success = sqlite3_prepare_v2(database_, textQuery, -1, &statement, nullptr) == SQLITE_OK &&
-                  BindText16(statement, 1, settings.keyChanges) && sqlite3_step(statement) == SQLITE_DONE;
+        success = sqlite3_prepare_v2(database_, textQuery, -1, &statement, nullptr) == SQLITE_OK;
+        const auto saveText = [&](const char* key, const std::wstring& value) {
+            if (!success) return;
+            success = sqlite3_bind_text(statement, 1, key, -1, SQLITE_STATIC) == SQLITE_OK &&
+                      BindText16(statement, 2, value) && sqlite3_step(statement) == SQLITE_DONE;
+            sqlite3_reset(statement);
+            sqlite3_clear_bindings(statement);
+        };
+        saveText("key_changes", settings.keyChanges);
+        saveText("custom_toggle_key", settings.customToggleKey);
         if (statement) sqlite3_finalize(statement);
     }
 

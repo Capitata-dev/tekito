@@ -8,8 +8,8 @@ import { CapitataLogo } from "./CapitataLogo.jsx";
 import { hostRequest, onHostStateChanged } from "./host.js";
 import { messages, resolveLanguage, TextContext, useText } from "./i18n.js";
 import {
-  Button, Card, Details, Dialog, Heading, IconButton, LinkRow, ModeIcon, Radios, Row, Segmented, Symbol, TextBox, Toggle, Wordmark,
-  TekitoSymbol, LineWordmark,
+  Button, Card, Details, Dialog, Heading, IconButton, LinkRow, ModeIcon, Radios, Row, Segmented, Symbol, TextBox, TextLink, Toggle,
+  Wordmark, TekitoSymbol, LineWordmark,
 } from "./ui.jsx";
 import { brandVariables, hueColor, tekitoTheme } from "./theme.js";
 import { mascotRainbow } from "./mascot.jsx";
@@ -262,15 +262,38 @@ function App() {
     return response.ok;
   };
 
-  // All top-level pages stay visible; TypingPage adapts its mode tabs to `on`.
+  // All top-level pages stay visible; TypingPage adapts its mode tabs to `on`
+  // (keeping Mix reachable whenever Japanese data is installed so users can enable it there).
   const on = { japanese, mixed, auto: true, direct: true };
   const current = pageIds.includes(page) || subPages.includes(page) ? page : "home";
-  const activeTypingMode = on[typingMode] ? typingMode : (on.japanese ? "japanese" : on.mixed ? "mixed" : "auto");
+  const typingTabAvailable = (id) => (id === "mixed" ? japaneseInstalled : on[id]);
+  const activeTypingMode = typingTabAvailable(typingMode) ? typingMode : (on.japanese ? "japanese" : japaneseInstalled ? "mixed" : "auto");
   // Each visit draws the page afresh, so one opened from search on the page
   // already shown opens its 詳細 too. A setting opened from Home is brought
   // into view and marked for a moment.
   const [visit, setVisit] = useState(0);
   const [focusRow, setFocusRow] = useState(null);
+  // Suppress browser context menu on non-editable UI chrome and ghost-dragging images.
+  useEffect(() => {
+    const onContextMenu = (event) => {
+      const target = event.target;
+      const editable = target instanceof Element && Boolean(target.closest("input, textarea, [contenteditable], .recovery-code, .license-text"));
+      const hasSelection = Boolean(window.getSelection()?.toString());
+      if (!editable && !hasSelection) event.preventDefault();
+    };
+    const onDragStart = (event) => {
+      if (event.target instanceof Element && event.target.closest("img, svg") && !event.target.closest("[draggable='true']")) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("dragstart", onDragStart);
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("dragstart", onDragStart);
+    };
+  }, []);
+
   // "--page" again while Settings is open (the desktop companion's menu):
   // the host changes the hash, and that page opens.
   useEffect(() => {
@@ -417,7 +440,7 @@ function App() {
         <Dialog open={Boolean(confirm)} title={confirm?.title} onClose={() => setConfirm(null)}>
           {confirm?.message && <p className="dialog-message">{confirm.message}</p>}
           {confirm?.body}
-          {confirm?.link && <button type="button" className="dialog-link" onClick={() => { const link = confirm.link; if (!link.keep) setConfirm(null); link.action(); }}>{confirm.link.label}</button>}
+          {confirm?.link && <TextLink onClick={() => { const link = confirm.link; if (!link.keep) setConfirm(null); link.action(); }}>{confirm.link.label}</TextLink>}
           <div className="dialog-actions">
             <Button variant={confirm?.danger ? "danger" : "primary"} onClick={async () => { const action = confirm.action; setConfirm(null); await action(); }}>{confirm?.confirmLabel}</Button>
             <Button onClick={() => setConfirm(null)}>{t.cancel}</Button>
@@ -647,6 +670,25 @@ function DictionaryPage({ settings, setSetting, runAction, setConfirm, japanese,
   const t = useText();
   const d = t.dictionary;
   const l = t.learningList;
+  const [jaQuery, setJaQuery] = useState("");
+  const [jaFilter, setJaFilter] = useState("all");
+  const hasJaGroups = useMemo(
+    () => japaneseWords.some((w) => w.action === "auto" || w.action === "suppress"),
+    [japaneseWords],
+  );
+  const filteredJa = useMemo(() => {
+    const needle = jaQuery.trim().toLowerCase();
+    return japaneseWords.filter((word) => {
+      if (jaFilter === "auto" && word.action !== "auto") return false;
+      if (jaFilter === "suppress" && word.action !== "suppress") return false;
+      if (jaFilter === "manual" && (word.action === "auto" || word.action === "suppress")) return false;
+      return !needle || `${word.reading} ${word.surface}`.toLowerCase().includes(needle);
+    });
+  }, [japaneseWords, jaQuery, jaFilter]);
+  const pinJapaneseWord = (word) => runAction("japaneseWords.save", {
+    reading: word.reading, surface: word.surface, kind: word.kind || "noun", action: "first",
+    originalReading: word.reading, originalSurface: word.surface,
+  }, t.japaneseWords.pinned);
   const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -700,20 +742,51 @@ function DictionaryPage({ settings, setSetting, runAction, setConfirm, japanese,
           <Row icon="book" title={d.japaneseWords.title} description={d.japaneseWords.description}
             sub={(
               <>
+                {hasJaGroups && (
+                  <div className="list-search" style={{ marginBottom: 8 }}>
+                    <Segmented label={d.japaneseWords.title} value={jaFilter}
+                      options={[
+                        ["all", t.japaneseWords.filters.all],
+                        ["manual", t.japaneseWords.filters.manual],
+                        ["auto", t.japaneseWords.filters.auto],
+                        ["suppress", t.japaneseWords.filters.suppress],
+                      ]}
+                      onChange={setJaFilter} />
+                  </div>
+                )}
+                {japaneseWords.length > 5 && (
+                  <div className="list-search">
+                    <TextBox aria-label={t.japaneseWords.search} placeholder={t.japaneseWords.search} value={jaQuery}
+                      onChange={(event) => setJaQuery(event.target.value)}
+                      before={<Symbol name="search" size={18} />} />
+                  </div>
+                )}
                 <ul className="list" aria-label={d.japaneseWords.title}>
-                  {japaneseWords.map((word) => (
+                  {filteredJa.map((word) => (
                     <li key={`${word.reading}\u0001${word.surface}`}>
                       <span className="reading">{word.reading}</span>
                       <button type="button" className="text" style={{ border: 0, background: "none", textAlign: "left", padding: 0 }}
                         onClick={() => setModal({ japanese: true, mode: "edit", word })}>{word.surface}</button>
-                      <span className="tag">{word.action === "suppress" ? t.japaneseWords.actions.suppress.label : t.japaneseWords.kinds[word.kind] || word.kind}</span>
+                      <span className="tag">
+                        {word.action === "suppress"
+                          ? t.japaneseWords.actions.suppress.label
+                          : word.action === "auto"
+                            ? t.japaneseWords.autoTag
+                            : t.japaneseWords.kinds[word.kind] || word.kind}
+                      </span>
+                      {word.action === "auto" && (
+                        <IconButton icon="keep" label={t.japaneseWords.pinLabel(word.surface)}
+                          onClick={() => pinJapaneseWord(word)} />
+                      )}
                       <IconButton icon="close" label={t.words.removeLabel(word.surface)}
                         onClick={() => askDelete(t.japaneseWords.removeTitle, t.japaneseWords.removeMessage(word.surface),
                           () => runAction("japaneseWords.delete", { reading: word.reading, surface: word.surface }, t.japaneseWords.removed))} />
                     </li>
                   ))}
                 </ul>
-                {japaneseWords.length === 0 && <p className="list-empty">{t.japaneseWords.empty}</p>}
+                {filteredJa.length === 0 && (
+                  <p className="list-empty">{japaneseWords.length === 0 ? t.japaneseWords.empty : t.words.noMatch}</p>
+                )}
               </>
             )}>
             <Button variant="primary" onClick={() => setModal({ japanese: true, mode: "new", word: {} })}>{t.add}</Button>
@@ -786,10 +859,10 @@ function DictionaryPage({ settings, setSetting, runAction, setConfirm, japanese,
           <Button onClick={learned ? () => setLearned(null) : showLearned}>{learned ? t.close : t.list}</Button>
           <Button onClick={askClear}>{d.learned.clear}</Button>
         </Row>
-        <Row icon="lock" title={d.secret.title} description={d.secret.description}>
+        <Row icon="eye_off" title={d.secret.title} description={d.secret.description}>
           <Toggle label={d.secret.title} checked={settings.secretMode} onChange={(value) => setSetting("secretMode", value)} />
         </Row>
-        <Row icon="lock" title={d.private.title} description={d.private.description}>
+        <Row icon="globe_shield" title={d.private.title} description={d.private.description}>
           <Toggle label={d.private.title} checked={settings.noLearningInPrivate} onChange={(value) => setSetting("noLearningInPrivate", value)} />
         </Row>
       </Card>
@@ -923,8 +996,7 @@ function AboutPage({ settings, setSetting, runAction, version, runtime, packs, j
         {notice && (notice.plain ? <pre className="license-text plain" tabIndex={0} lang="en">{notice.text}</pre> : <LicenseText text={notice.text} />)}
         {notice && !notice.plain && (
           <div className="notice-links">
-            <Button onClick={() => openNotice("fluentui-LICENSES.txt", "Fluent UI — MIT License", true)}>Fluent UI</Button>
-            <Button onClick={() => openNotice("material-symbols-LICENSE.txt", "Material Symbols — Apache License 2.0", true)}>Material Symbols</Button>
+            <Button onClick={() => openNotice("fluentui-LICENSES.txt", "Fluent UI & Fluent System Icons — MIT License", true)}>Fluent UI</Button>
             <Button onClick={() => openNotice("OFL.txt", "M PLUS 1 — SIL Open Font License 1.1", true)}>M PLUS 1</Button>
             <Button onClick={() => openNotice("webview2-LICENSE.txt", "Microsoft WebView2", true)}>WebView2</Button>
             <Button onClick={() => openNotice("mozc-keymap-LICENSE.txt", "Mozc keymaps — BSD 3-Clause License", true)}>Mozc</Button>
@@ -1010,9 +1082,9 @@ function DictionaryForm({ entry, onSave, onCancel }) {
 // the form lists them, and what converting does with it.
 const japaneseKinds = ["noun", "proper-noun", "person", "surname", "given-name", "place", "organization",
   "suru-noun", "symbol", "interjection"];
-const japaneseActions = ["first", "suggest", "suppress"];
-// A reading: hiragana, or katakana (the host makes it hiragana).
-const readingPattern = /^[ぁ-ゖァ-ヶーゝゞ]+$/;
+const japaneseActions = ["first", "auto", "suggest", "suppress"];
+// A reading: hiragana, katakana, digits, or symbols (no whitespace or Latin letters).
+const readingPattern = /^[ぁ-ゖァ-ヶーゝゞ0-9０-９!-\/:-@\[-\`\{-\~！-／：-＠［-｀｛-～]{1,32}$/;
 
 function JapaneseWordForm({ word, onSave, onCancel }) {
   const t = useText();

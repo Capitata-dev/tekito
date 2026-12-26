@@ -7,7 +7,7 @@
 namespace tekito::tsf {
 
 void TextService::OnCandidateSelected(std::size_t index) {
-    if (!compositionContext_ || (!english_.Machine().IsActive() && !Composer().IsConverted())) return;
+    if (!compositionContext_ || (!english_.Machine().IsActive() && !Composer().IsComposing())) return;
     KeyInput input{};
     input.type = KeyInput::Type::CandidateSelection;
     input.candidateIndex = index;

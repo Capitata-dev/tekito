@@ -183,7 +183,8 @@ enum class Layout : std::uint8_t { Japanese, Us };
 // switch key, the Alt keys and the switch round. The keymap is the preset,
 // these choices over it, then the user's own changes (KeymapFor).
 struct KeyChoices {
-    int toggleKey{1};     // 0 none, 1 the keyboard's own, 2 Ctrl+Space, 3 Ctrl+Shift+Space
+    int toggleKey{1};     // 0 none, 1 the keyboard's own, 2 Ctrl+Space, 3 Ctrl+Shift+Space, 4 custom
+    std::wstring customToggleKey;
     bool altSwitches{false};
     int altLeftMode{2};   // 0 Japanese, 1 Mix, 2 Auto, 3 Direct, 4 none
     int altRightMode{0};

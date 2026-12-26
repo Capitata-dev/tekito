@@ -16,7 +16,11 @@ rare, is neither (天地 read あめつち, 候 read そうろう: to be; 自重
   kanji, only a reading marked common itself is, when another one of the
   entry is (側: がわ, not かわ).
 - "archaic": every JMdict sense of the word so read is marked arch or obs,
-  while the word has a reading of today.
+  while the word has a reading of today; or a kanji-only writing of a loanword
+  usually written in katakana (every sense marked uk, primary reading katakana)
+  whose kanji form JMdict marks rarely-used, outdated, irregular or search-only
+  (rK, oK, iK, sK) and not common (no ke_pri): 糎 for せんちめーとる, 粍 for
+  みりめーとる, 英吉利 for いぎりす.
 
 Not either: a reading JMnedict has the word with as a place (斑鳩 read いかるが),
 words with kana in them (forms of words: 降り read おり), and, for a word of
@@ -46,6 +50,7 @@ from pathlib import Path
 
 FILE = "unusual-readings.tsv"
 IRREGULAR = ("&ik;", "&ok;", "&rk;", "&sk;")
+RARE_KANJI = ("&iK;", "&oK;", "&rK;", "&sK;")
 VOICED = str.maketrans("がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽ", "かきくけこさしすせそたちつてとはひふへほはひふへほ")
 
 
@@ -71,6 +76,10 @@ def kanji_only(word: str) -> bool:
     return all("一" <= c <= "鿿" or c in "々〆" for c in word)
 
 
+def katakana_only(reading: str) -> bool:
+    return bool(reading) and all("ァ" <= c <= "ヶ" or c == "ー" for c in reading)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jmdict", type=Path, required=True)
@@ -82,27 +91,35 @@ def main() -> int:
     common: dict[tuple[str, str], bool] = collections.defaultdict(bool)
     archaic: dict[tuple[str, str], bool] = {}
     glosses: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    rare_loanword_kanji: set[tuple[str, str]] = set()
     text = gzip.open(args.jmdict, "rt", encoding="utf-8").read()
     for entry in re.findall(r"<entry>(.*?)</entry>", text, re.S):
-        kanji = [re.search(r"<keb>(.*?)</keb>", k).group(1) for k in re.findall(r"<k_ele>(.*?)</k_ele>", entry, re.S)]
+        k_eles = re.findall(r"<k_ele>(.*?)</k_ele>", entry, re.S)
+        kanji = [re.search(r"<keb>(.*?)</keb>", k).group(1) for k in k_eles]
         entry_common = "<ke_pri>" in entry or "<re_pri>" in entry
         senses = re.findall(r"<sense>(.*?)</sense>", entry, re.S)
         entry_archaic = bool(senses) and all("&arch;" in sense or "&obs;" in sense for sense in senses)
+        all_uk = bool(senses) and all("&uk;" in sense for sense in senses)
         meanings = {gloss_key(g) for sense in senses for g in re.findall(r"<gloss[^>]*>(.*?)</gloss>", sense)}
-        for r in re.findall(r"<r_ele>(.*?)</r_ele>", entry, re.S):
+        r_eles = re.findall(r"<r_ele>(.*?)</r_ele>", entry, re.S)
+        for r in r_eles:
             if "<re_nokanji/>" in r:
                 continue
             reading = re.search(r"<reb>(.*?)</reb>", r).group(1)
             reading_common = entry_common and not any(mark in r for mark in IRREGULAR)
             marked_alone = "<re_pri>" in r or "<re_pri>" not in entry
             only = re.findall(r"<re_restr>(.*?)</re_restr>", r)
-            for word in kanji:
+            for k_raw, word in zip(k_eles, kanji):
                 if only and word not in only:
                     continue
                 key = (word, reading)
                 common[key] = common[key] or (reading_common and (len(word) > 1 or marked_alone))
                 archaic[key] = archaic.get(key, True) and entry_archaic
                 glosses[key] |= meanings
+                if (all_uk and katakana_only(reading) and not any(mark in r for mark in IRREGULAR) and
+                        kanji_only(word) and "<ke_pri>" not in k_raw and
+                        any(mark in k_raw for mark in RARE_KANJI)):
+                    rare_loanword_kanji.add((hiragana(reading), word))
 
     # Places only: surnames are read every way (天 read あめ too).
     names: set[tuple[str, str]] = set()
@@ -146,15 +163,22 @@ def main() -> int:
     def same_word(word: str, reading: str, others: set[str]) -> bool:
         return any(glosses[(word, reading)] & glosses[(word, other)] for other in others - {reading})
 
-    rows = []
+    rows_map: dict[tuple[str, str], str] = {}
     for (word, reading), is_common in common.items():
         if not kanji_only(word) or compound_reading(word, reading) or (word, reading) in names:
             continue
         if archaic[(word, reading)] and same_word(word, reading, todays_readings[word]):
-            rows.append((reading, word, "archaic"))
+            rows_map[(reading, word)] = "archaic"
         elif not is_common and common_words[reading] - {word} and same_word(word, reading, common_readings[word]):
-            rows.append((reading, word, "rare"))
-    rows.sort()
+            rows_map[(reading, word)] = "rare"
+    for reading, word in rare_loanword_kanji:
+        if compound_reading(word, reading):
+            continue
+        # Don't mark a pair that is also a common non-rare kanji writing for the same reading.
+        if common.get((word, reading), False):
+            continue
+        rows_map.setdefault((reading, word), "archaic")
+    rows = sorted((reading, word, kind) for (reading, word), kind in rows_map.items())
 
     path = args.pack / FILE
     with path.open("w", encoding="utf-8", newline="\n") as out:

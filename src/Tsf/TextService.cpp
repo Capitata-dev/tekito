@@ -189,6 +189,7 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
 
     UpdatePreservedKeys();
     UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
+    UpdateQuickRegisterKey(JapaneseModeAvailable());
     UpdateAltHook(altKeys_);
     AdviseThreadManagerSinks();
     SyncModeCompartments();
@@ -271,6 +272,7 @@ HRESULT TextService::Deactivate() {
     UnadviseThreadManagerSinks();
     UpdatePreservedKeys(false);
     UpdateKanaInputKey(false);
+    UpdateQuickRegisterKey(false);
     UpdateAltHook(false);
 
     if (threadManager_ && clientId_ != TF_CLIENTID_NULL) {
@@ -421,6 +423,7 @@ void TextService::ApplySettings() {
     if (threadManager_) {
         UpdatePreservedKeys();
         UpdateKanaInputKey(userSettings_.japanese.kanaInputKey && JapaneseModeAvailable());
+        UpdateQuickRegisterKey(JapaneseModeAvailable());
     }
     userdata::ApplyJapaneseSettings(japanese_, userSettings_, &japaneseLearning_);
     userdata::ApplyMixSettings(mix_, userSettings_, &japaneseLearning_);
@@ -597,6 +600,7 @@ HRESULT TextService::OnSetFocus(BOOL foreground) {
         if (runtimeMode_) runtimeMode_->SetActiveProcess(GetCurrentProcessId());
     }
     if (!foreground) {
+        FinalizeReconstructBoundary();
         candidateWindow_.Hide();
     }
     return S_OK;
@@ -632,6 +636,7 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
         composer.ForgetCommit();
         composer.ForgetContext();
     });
+    FinalizeReconstructBoundary();
     lastJapaneseCommit_.clear();
     altTap_.reset();
     keyResent_.reset();

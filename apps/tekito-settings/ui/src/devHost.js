@@ -116,6 +116,7 @@ const settingDefaults = {
   symbolConversion: true,
   calculatorEnabled: true,
   toggleKey: 1,
+  customToggleKey: "",
   keyboardType: 0,
   mixedTypingEnabled: false,
   japaneseEnglishSpacing: false,

@@ -169,36 +169,48 @@ export function KeymapPage({ keys, japaneseKeyboard, japanese, runAction, setCon
   );
 }
 
-// A key's when, which key and what it does.
-function KeyForm({ form, setForm, keys, japaneseKeyboard, japanese, save }) {
-  const t = useText();
-  const k = t.keymap;
-  const [recording, setRecording] = useState(false);
-  const set = (changes) => setForm({ ...form, ...changes });
-  // The next key pressed anywhere in the page is the key (an Alt pressed and
-  // let go alone, Left or Right Alt).
+// Standalone modifier keys + special keys available in key pickers.
+const pickerSpecialKeys = [
+  "Shift", "LeftShift", "RightShift", "LeftAlt", "RightAlt", "LeftCtrl", "RightCtrl",
+  "HankakuZenkaku", "Henkan", "Muhenkan", "Hiragana", "Katakana", "ImeOn", "ImeOff",
+];
+
+// Captures the next key chord (or standalone Shift / Alt / Ctrl tap) when active.
+export function useKeyCapture(recording, onCapture, onStop, { cancelOnEscape = false } = {}) {
   useEffect(() => {
     if (!recording) return undefined;
-    let altAlone = null;
+    let modAlone = null;
     const down = (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (event.key === "Alt") {
-        altAlone = event.code === "AltRight" ? "RightAlt" : "LeftAlt";
+      if (cancelOnEscape && event.key === "Escape") {
+        onStop();
         return;
       }
-      altAlone = null;
+      if (event.key === "Alt") {
+        modAlone = event.code === "AltRight" ? "RightAlt" : "LeftAlt";
+        return;
+      }
+      if (event.key === "Shift") {
+        modAlone = "Shift";
+        return;
+      }
+      if (event.key === "Control") {
+        modAlone = event.code === "ControlRight" ? "RightCtrl" : "LeftCtrl";
+        return;
+      }
+      modAlone = null;
       const key = keyOfEvent(event);
       if (!key) return;
-      setForm((value) => ({ ...value, key: chordOfEvent(event, key) }));
-      setRecording(false);
+      onCapture(chordOfEvent(event, key));
+      onStop();
     };
     const up = (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (event.key === "Alt" && altAlone) {
-        setForm((value) => ({ ...value, key: altAlone }));
-        setRecording(false);
+      if ((event.key === "Alt" || event.key === "Shift" || event.key === "Control") && modAlone) {
+        onCapture(modAlone);
+        onStop();
       }
     };
     window.addEventListener("keydown", down, true);
@@ -207,9 +219,39 @@ function KeyForm({ form, setForm, keys, japaneseKeyboard, japanese, save }) {
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
     };
-  }, [recording]);
+  }, [recording, onCapture, onStop, cancelOnEscape]);
+}
+
+// Inline recorder + picker for the Custom Switch Key row.
+export function CustomSwitchKeyControl({ value, japaneseKeyboard, onChange }) {
+  const t = useText();
+  const k = t.keymap;
+  const sw = t.general.switchKey;
+  const [recording, setRecording] = useState(false);
+  useKeyCapture(recording, onChange, () => setRecording(false), { cancelOnEscape: true });
+  return (
+    <div className="row-panel" style={{ gap: 8 }}>
+      <div className="key-capture">
+        {value ? <Keycaps keys={chordCaps(value, japaneseKeyboard, t)} /> : <span className="muted">{recording ? sw.recording : sw.none}</span>}
+        <Button variant={recording ? "primary" : ""} onClick={() => setRecording(!recording)}>{recording ? sw.recording : sw.set}</Button>
+        <Select label={k.otherKeys} placeholder={k.otherKeys} value=""
+          options={pickerSpecialKeys.map((key) => [key, k.keyNames[key]])}
+          onChange={(key) => { if (key) { setRecording(false); onChange(key); } }} />
+      </div>
+      <small className="muted">{sw.hint}</small>
+    </div>
+  );
+}
+
+// A key's when, which key and what it does.
+function KeyForm({ form, setForm, keys, japaneseKeyboard, japanese, save }) {
+  const t = useText();
+  const k = t.keymap;
+  const [recording, setRecording] = useState(false);
+  const set = (changes) => setForm({ ...form, ...changes });
+  useKeyCapture(recording, (key) => setForm((value) => ({ ...value, key })), () => setRecording(false));
   const actions = japanese ? [...textActions, ...modeActions] : englishActions;
-  const other = ["HankakuZenkaku", "Henkan", "Muhenkan", "Hiragana", "Katakana", "ImeOn", "ImeOff", "LeftAlt", "RightAlt"];
+  const other = pickerSpecialKeys;
   // Another row for this key, when it is now: saving puts this in its place.
   const taken = form.key && (keys.rows || []).find((row) => row.state === form.state && row.key === form.key &&
     !(form.from && row.state === form.from.state && row.key === form.from.key));
@@ -225,7 +267,8 @@ function KeyForm({ form, setForm, keys, japaneseKeyboard, japanese, save }) {
       <div className="key-capture">
         {form.key ? <Keycaps keys={chordCaps(form.key, japaneseKeyboard, t)} /> : <span className="muted">{recording ? k.recording : ""}</span>}
         <Button variant={recording ? "primary" : ""} onClick={() => setRecording(!recording)}>{recording ? k.recording : k.record}</Button>
-        <Select label={k.otherKeys} value="" options={[["", k.otherKeys], ...other.map((key) => [key, k.keyNames[key]])]}
+        <Select label={k.otherKeys} placeholder={k.otherKeys} value=""
+          options={other.map((key) => [key, k.keyNames[key]])}
           onChange={(key) => { if (key) { setRecording(false); set({ key }); } }} />
       </div>
       <label>{k.action}</label>

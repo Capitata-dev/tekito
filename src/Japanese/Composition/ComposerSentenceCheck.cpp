@@ -186,8 +186,22 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
                                          candidate.text.size() <= counter.size() + kNumberRead;
                 if (shape(candidate.text) == numberShape || asRead || counterKept) continue;
             }
+            const auto normEndMark = [](std::wstring_view s) {
+                std::wstring out(s);
+                if (!out.empty()) {
+                    switch (out.back()) {
+                    case L'?': out.back() = L'？'; break;
+                    case L'!': out.back() = L'！'; break;
+                    case L'.': out.back() = L'。'; break;
+                    case L',': out.back() = L'、'; break;
+                    default: break;
+                    }
+                }
+                return out;
+            };
+            const std::wstring candKey = normEndMark(candidate.text);
             const bool seen = std::any_of(list.begin(), list.end(), [&](std::size_t other) {
-                return phrase.candidates[other].text == candidate.text;
+                return normEndMark(phrase.candidates[other].text) == candKey;
             });
             if (!seen) list.push_back(c);
             // What learning put first stays, and a set phrase (画竜点睛:

@@ -617,8 +617,8 @@ private:
         case kJapanese: return japanese ? L"\u65e5\u672c\u8a9e" : L"Japanese";
         case kJapaneseKana: return japanese ? L"\u65e5\u672c\u8a9e \u304b\u306a" : L"Japanese Kana";
         case kMix: return japanese ? L"\u307e\u305c\u6253\u3061" : L"Mix";
-        case kAuto: return L"English Auto";
-        case kDirect: return L"English Direct";
+        case kAuto: return japanese ? L"\u82f1\u8a9e" : L"English Auto";
+        case kDirect: return japanese ? L"\u30c0\u30a4\u30ec\u30af\u30c8" : L"English Direct";
         default: return japanese ? L"\u30aa\u30d5" : L"Off";
         }
     }
@@ -650,7 +650,9 @@ private:
             !found) {
             icons = L"Segoe MDL2 Assets";
         }
-        if (FAILED(dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+        const wchar_t* uiFont = L"Segoe UI Variable Text";
+        if (fonts && (FAILED(fonts->FindFamilyName(uiFont, &index, &found)) || !found)) uiFont = L"Segoe UI";
+        if (FAILED(dwrite_->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                                              DWRITE_FONT_STRETCH_NORMAL, pixels * 0.5f, L"ja-jp", &labelFormat_)) ||
             FAILED(dwrite_->CreateTextFormat(icons, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                              DWRITE_FONT_STRETCH_NORMAL, pixels * 0.45f, L"ja-jp", &markFormat_))) {
@@ -1222,8 +1224,8 @@ private:
             const std::pair<InputMode, const wchar_t*> modes[] = {
                 {InputMode::Japanese, japanese ? L"日本語" : L"Japanese"},
                 {InputMode::Mixed, japanese ? L"まぜ打ち" : L"Mix"},
-                {InputMode::Convert, L"Auto"},
-                {InputMode::Direct, L"Direct"},
+                {InputMode::Convert, japanese ? L"英語" : L"Auto"},
+                {InputMode::Direct, japanese ? L"ダイレクト" : L"Direct"},
             };
             for (const auto& [mode, name] : modes) {
                 // Japanese and Mix only where they are modes.

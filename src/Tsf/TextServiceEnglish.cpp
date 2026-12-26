@@ -233,6 +233,12 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         return HandleEnglishSegmentEnd(context, editCookie, input);
     }
     if (input.englishSegment && !englishSegment_ && TypesJapanese(mode_)) {
+        if (userdata::SpacesEnglish(userSettings_, mode_ == InputMode::Mixed)) {
+            const std::wstring before = CommitContext(context, editCookie);
+            if (japanese::JapaneseComposer::NeedsSpaceBeforeEnglish(before)) {
+                if (SUCCEEDED(InsertAtSelection(context, editCookie, L" "))) NoteTyped(L" ");
+            }
+        }
         englishSegment_ = true;
         english_.Machine().SetInputMode(InputMode::Convert);
     }
@@ -300,11 +306,15 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
 }
 
 std::wstring TextService::CommitContext(ITfContext* context, TfEditCookie editCookie) const {
-    if (!composition_) return ReadSelectionContext(context, editCookie);
+    if (!composition_) {
+        bool read = false;
+        std::wstring before = ReadSelectionContext(context, editCookie, &read);
+        return read ? before : typedTail_;
+    }
     std::wstring preceding;
     std::wstring following;
-    ReadCompositionContext(composition_, editCookie, preceding, following);
-    return preceding;
+    if (ReadCompositionContext(composition_, editCookie, preceding, following)) return preceding;
+    return typedTail_;
 }
 
 void TextService::ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCookie, const std::wstring& shown,

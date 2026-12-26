@@ -63,9 +63,10 @@ it to pick a mode, turn on Secret mode or open Settings.
   </tr>
 </table>
 
-The switch key is Hankaku/Zenkaku on a Japanese keyboard and Alt+` on a US
-one (or Ctrl+Space, Ctrl+Shift+Space, or none). It cycles through the modes
-checked under **Settings → Keys & switching → Switch order**, in that order.
+The switch key is Hankaku/Zenkaku on a Japanese keyboard and Alt+\` on a US
+one, and can be set to Ctrl+Space, Ctrl+Shift+Space, any custom shortcut, or
+a standalone Shift, Alt or Ctrl tap under **Settings → Keys & switching**. It
+cycles through the modes checked under **Switch order**, in that order.
 On a Japanese keyboard, Henkan switches to Japanese, Muhenkan to English, and
 Hiragana to Japanese in hiragana (katakana with Shift).
 **Settings → Keys & switching → Key settings** makes the keys work like the
@@ -135,30 +136,32 @@ opens the candidate list for the phrase in focus.
 | F6–F8 | Hiragana, katakana, half-width katakana. |
 | F9, F10 | The letters you typed, full-width or as typed. |
 | Shift+letter | Starts English inside Japanese (NHKの, Windows11). |
+| Ctrl+F7 | Opens Quick Register to save the selected or recent word to your user dictionary. |
 | Henkan | With nothing typed, converts the selected text again. |
 | Ctrl+Backspace | Right after entering text, takes it back to the conversion. |
 | Ctrl+Delete | Stops suggesting a candidate TEKITO learned. |
 
-- **The whole sentence counts.** Conversion weighs which words go together
-  and reads on from the text before the caret (falling back to recently
-  committed text in apps that do not expose surrounding text), and a small
-  in-process neural language model picks the sentence that reads most
-  naturally.
+- **The whole sentence counts.** Conversion weighs how words fit together
+  along with the sentence before the cursor (or the sentence you just
+  committed), choosing the phrasing that reads most naturally.
 - **Slips fixed.** When the keys look like a slip of the finger (a
   neighboring key, a key dropped or doubled, two swapped), Space converts
   what you meant (arigayou → ありがとう). What you typed stays in the list.
-- **Practical candidate order.** Contextual choices and joined phrases
-  (きしゃにきいた → 記者に聞いた, 貴社に聞いた) stay near the top, while
-  hiragana, katakana and width variations are grouped cleanly at the end
-  (reachable right away with ↑).
+- **Joined phrases and typed forms at the end.** Contextual choices and
+  joined phrases (きしゃにきいた → 記者に聞いた, 貴社に聞いた) stay near the
+  top, while hiragana, katakana and width variations are grouped cleanly at
+  the end (reachable right away with ↑).
 - **Meanings beside the list.** The highlighted candidate's meaning shows
-  beside the list, so you can tell 初め from 始め. Slang such as エモい has
-  one too.
+  beside the list in Japanese or English, so you can tell 初め from 始め.
+  Slang such as エモい has one too.
 - **Katakana with its English.** Loanwords and names offer the English word
   too (ミーティング → meeting, グーグル → Google).
 - **Your words and your way.** The conversion you pick comes first next
-  time. Add your own words under **Settings → Dictionary & learning**, and
-  import words exported from Microsoft IME, Google Japanese Input or ATOK.
+  time, and words you piece together from other conversions are learned
+  automatically for matching contexts. Search, filter, pin or add words
+  (including readings with digits or symbols) under **Settings → Dictionary
+  & learning**, press **Ctrl+F7** while typing to register a word right
+  away, or import words from Microsoft IME, Google Japanese Input or ATOK.
 - **Words from files.** Words in TSV files (reading, tab, word) show as
   candidates as soon as a file changes, so a script of yours can keep words
   such as the weather up to date (**Settings → Dictionary & learning →
@@ -203,12 +206,13 @@ converts as you type:
   <sub>Mix with live conversion, typed without spaces.</sub>
 </p>
 
-### AI (optional)
+### Check with AI (deprecated)
 
-Turn on **Check with AI** under **Settings → System**, and an AI model
-reviews your Japanese conversions. It runs locally on your CPU, GPU or NPU,
-and nothing you type leaves your PC. Light (about 360 MB) and Accurate
-(about 1.6 GB) models are available.
+**Check with AI** remains available under **Settings → System → More
+settings**, but is currently deprecated now that the built-in conversion
+engine handles context-aware conversion on its own. Leaving it off is
+recommended until a dedicated retrained model is ready. When enabled, it
+runs locally on your CPU, GPU or NPU and nothing you type leaves your PC.
 
 Microsoft IME, Google Japanese Input and ATOK are trademarks of their
 owners; they are named here only to say which files TEKITO reads. TEKITO
@@ -225,7 +229,7 @@ Settings is organized into six purpose-based pages:
 - **Keys & switching** — Mode switch key and order, key presets (AT / MS style), key bindings and the romaji table.
 - **Look & display** — Candidate list style, meanings, underlines and **Rubi**, TEKITO's optional desktop companion.
 - **Dictionary & learning** — User words, imports, live TSV word files, learning history and optional encryption with a recovery code.
-- **System** — Windows' default input method, apps where TEKITO is off, optional AI models, settings sharing (settings code) and display language.
+- **System** — Windows' default input method, apps where TEKITO is off, settings sharing (settings code), display language and More settings (deprecated AI review).
 
 Each page keeps everyday options up front with **More settings** at the end;
 **All settings** lists every option on one page. Settings, the setup program
@@ -249,7 +253,6 @@ Download `TEKITO-1.2.2-full-installer.exe` from
   Japanese dictionary and language data, about 232 MB, from the same release
   and checks it before installing. TEKITO then appears in the Japanese
   keyboard list.
-- **Check with AI** also downloads the Light AI model, about 360 MB.
 - Without Japanese, TEKITO appears in the English keyboard list with Auto
   and Direct. Japanese can be added later from Settings.
 - It needs the Microsoft Edge WebView2 Runtime, which Windows 11 already has.

@@ -540,6 +540,9 @@ std::optional<tekito::japanese::ReadingAlternationCosts> gAlternations{tekito::j
 const tekito::japanese::UnusualReadings* InstalledUnusualReadings() {
     static const auto readings = [] {
         auto loaded = std::make_unique<tekito::japanese::UnusualReadings>();
+        for (const auto& pack : gAddedPacks) {
+            if (loaded->Open(pack / L"unusual-readings.tsv")) return loaded;
+        }
         if (!loaded->Open(tekito::PackDirectory(L"japanese-jmdict") / L"unusual-readings.tsv")) {
             loaded.reset();
         }
@@ -1096,6 +1099,19 @@ int RunChunks(const ConnectionMatrix& matrix, const JapaneseDictionary& dictiona
     // TEKITO_EVAL_RAMP=chars: the sentence model's ramp instead of the pack's.
     if (const char* ramp = std::getenv("TEKITO_EVAL_RAMP"); ramp && *ramp) reranker.SetRampChars(std::strtof(ramp, nullptr));
     if (const char* with = std::getenv("TEKITO_EVAL_RAMP_CONTEXT"); with && *with) reranker.SetRampWithContext(*with == '1');
+    if (const char* cad = std::getenv("TEKITO_EVAL_CAD_BETA"); cad && *cad) {
+        const char* cap = std::getenv("TEKITO_EVAL_CAD_CAP");
+        reranker.SetContextContrast(std::strtof(cad, nullptr), cap && *cap ? std::strtof(cap, nullptr) : 0.0f);
+    }
+    tekito::japanese::SentenceReranker backwardReranker;
+    if (const char* bwdPath = std::getenv("TEKITO_EVAL_BWD_PACK"); bwdPath && *bwdPath) {
+        if (!backwardReranker.Open(bwdPath)) {
+            std::cerr << "could not open backward reranker at " << bwdPath << "\n";
+            return 1;
+        }
+        const char* bw = std::getenv("TEKITO_EVAL_BWD_WEIGHT");
+        reranker.SetBackwardReranker(&backwardReranker, bw && *bw ? std::strtof(bw, nullptr) : 0.25f);
+    }
     if (reranker.IsOpen()) composer.SetSentenceReranker(&reranker);
     // --ai: the model chooses among the sentence's texts on Enter (--hold);
     // TEKITO_EVAL_MIX_AI_MARGIN=nats, TEKITO_EVAL_MIX_AI_NOTATION=0 lets it
@@ -2000,6 +2016,31 @@ int main(int argc, char** argv) {
         if (const char* ramp = std::getenv("TEKITO_EVAL_RAMP"); ramp && *ramp) reranker.SetRampChars(std::strtof(ramp, nullptr));
         // TEKITO_EVAL_RAMP_CONTEXT=0/1: whether the text before counts toward the ramp.
         if (const char* with = std::getenv("TEKITO_EVAL_RAMP_CONTEXT"); with && *with) reranker.SetRampWithContext(*with == '1');
+        if (const char* cad = std::getenv("TEKITO_EVAL_CAD_BETA"); cad && *cad) {
+            const char* cap = std::getenv("TEKITO_EVAL_CAD_CAP");
+            reranker.SetContextContrast(std::strtof(cad, nullptr), cap && *cap ? std::strtof(cap, nullptr) : 0.0f);
+        }
+        tekito::japanese::SentenceReranker backwardReranker;
+        if (const char* bwdPath = std::getenv("TEKITO_EVAL_BWD_PACK"); bwdPath && *bwdPath) {
+            if (!backwardReranker.Open(bwdPath)) {
+                std::cerr << "could not open backward reranker at " << bwdPath << "\n";
+                return 1;
+            }
+            const char* bw = std::getenv("TEKITO_EVAL_BWD_WEIGHT");
+            reranker.SetBackwardReranker(&backwardReranker, bw && *bw ? std::strtof(bw, nullptr) : 0.25f);
+        }
+        tekito::japanese::SentenceReranker companionReranker;
+        if (const char* compPath = std::getenv("TEKITO_EVAL_COMPANION_PACK"); compPath && *compPath) {
+            if (!companionReranker.Open(compPath)) {
+                std::cerr << "could not open companion reranker at " << compPath << "\n";
+                return 1;
+            }
+            const char* cw = std::getenv("TEKITO_EVAL_COMPANION_WEIGHT");
+            const char* cm = std::getenv("TEKITO_EVAL_COMPANION_MARGIN");
+            reranker.SetCompanionReranker(&companionReranker,
+                                          cw && *cw ? std::strtof(cw, nullptr) : 0.45f,
+                                          cm && *cm ? std::strtof(cm, nullptr) : 0.0f);
+        }
         tekito::japanese::KanaSlips slips;
         if (!slipsPack.empty() && !slips.Open(slipsPack)) {
             std::cerr << "could not open the slip finder at " << slipsPack.string() << "\n";

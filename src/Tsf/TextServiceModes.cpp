@@ -113,14 +113,52 @@ void TextService::ApplyLiveWords() {
 }
 
 void TextService::HideJapaneseWord(const std::wstring& reading, const std::wstring& surface) {
-    japanese::UserWord word{reading, surface, japanese::UserWordKind::Noun, japanese::UserWordAction::Suppress};
-    if (std::find(japaneseUserWords_.begin(), japaneseUserWords_.end(), word) != japaneseUserWords_.end()) return;
-    japaneseUserWords_.push_back(std::move(word));
+    // If the hidden entry was auto-learned, simply forget it rather than
+    // keeping a permanent Suppress rule behind it.
+    const auto autoIt = std::find_if(japaneseUserWords_.begin(), japaneseUserWords_.end(),
+                                     [&](const japanese::UserWord& w) {
+                                         return w.reading == reading && w.surface == surface &&
+                                                w.action == japanese::UserWordAction::Auto;
+                                     });
+    if (autoIt != japaneseUserWords_.end()) {
+        japaneseUserWords_.erase(autoIt);
+    } else {
+        japanese::UserWord word{reading, surface, japanese::UserWordKind::Noun, japanese::UserWordAction::Suppress};
+        if (std::find(japaneseUserWords_.begin(), japaneseUserWords_.end(), word) != japaneseUserWords_.end()) return;
+        japaneseUserWords_.push_back(std::move(word));
+    }
     RefreshJapaneseUserWords();
     // Kept with the user's words (Settings lists it as not shown), and the
     // other apps typing with TEKITO read them again.
     if (settingsRepository_ && settingsRepository_->SaveJapaneseUserWords(japaneseUserWords_) && runtimeMode_) {
         runtimeMode_->NotifyDictionaryChanged();
+    }
+}
+
+void TextService::LearnJapaneseUserWord(const std::wstring& reading, const std::wstring& surface) {
+    if (!userSettings_.learningEnabled || (runtimeMode_ && runtimeMode_->Secret()) || privateField_ || reading.empty() || surface.empty()) {
+        return;
+    }
+    const bool exists = std::any_of(japaneseUserWords_.begin(), japaneseUserWords_.end(),
+                                    [&](const japanese::UserWord& w) {
+                                        return w.reading == reading && w.surface == surface;
+                                    });
+    if (exists) return;
+    japaneseUserWords_.push_back({reading, surface, japanese::UserWordKind::Noun, japanese::UserWordAction::Auto});
+    RefreshJapaneseUserWords();
+    if (settingsRepository_ && settingsRepository_->SaveJapaneseUserWords(japaneseUserWords_) && runtimeMode_) {
+        runtimeMode_->NotifyDictionaryChanged();
+    }
+}
+
+void TextService::FinalizeReconstructBoundary() {
+    peakJapaneseReading_.clear();
+    if (!userSettings_.learningEnabled || (runtimeMode_ && runtimeMode_->Secret()) || privateField_) {
+        reconstructLearner_.Reset();
+        return;
+    }
+    if (const auto learned = reconstructLearner_.OnBoundary(GetTickCount64())) {
+        LearnJapaneseUserWord(learned->reading, learned->surface);
     }
 }
 
@@ -135,6 +173,7 @@ void TextService::SetJapaneseProfile(bool japanese) {
         mix::AttachMixData(mix_);
         RefreshJapaneseUserWords();
     }
+    UpdateQuickRegisterKey(JapaneseModeAvailable());
     SetInputMode(SharedMode());
 }
 
@@ -321,47 +360,76 @@ LRESULT CALLBACK TextService::AltHookProc(int code, WPARAM wParam, LPARAM lParam
     return CallNextHookEx(nullptr, code, wParam, lParam);
 }
 
+std::optional<TextService::ModeKey> TextService::ModifierTapModeKey(keys::Key exact) const {
+    if (auto found = ModeKeyFor({exact, 0})) return found;
+    if (exact == keys::Key::LeftShift || exact == keys::Key::RightShift) {
+        return ModeKeyFor({keys::Key::Shift, 0});
+    }
+    return std::nullopt;
+}
+
 bool TextService::OnAltHookKey(WPARAM key, LPARAM flags) {
     constexpr ULONGLONG kTapMs = 600;
     const bool up = (static_cast<ULONG_PTR>(flags) & 0x80000000u) != 0;
-    const bool alt = key == VK_MENU || key == VK_LMENU || key == VK_RMENU;
-    if (!alt) {
-        // Any other key pressed with it: Alt is for a shortcut.
+    const bool isAlt = key == VK_MENU || key == VK_LMENU || key == VK_RMENU;
+    const bool isShift = key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT;
+    const bool isCtrl = key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL;
+    if (!isAlt && !isShift && !isCtrl) {
+        // Any other key pressed with it: modifier is used for typing or a shortcut.
         if (!up) altTap_.reset();
         return false;
     }
-    const bool right = key == VK_RMENU || (flags & (1 << 24)) != 0;
+    keys::Key exact = keys::Key::None;
+    bool others = false;
+    if (isAlt) {
+        const bool right = key == VK_RMENU || (flags & (1 << 24)) != 0;
+        exact = right ? keys::Key::RightAlt : keys::Key::LeftAlt;
+        others = KeyDown(VK_CONTROL) || KeyDown(VK_SHIFT) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
+    } else if (isShift) {
+        const UINT scan = static_cast<UINT>((flags >> 16) & 0xFF);
+        const bool right = key == VK_RSHIFT || MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT;
+        exact = right ? keys::Key::RightShift : keys::Key::LeftShift;
+        others = KeyDown(VK_CONTROL) || KeyDown(VK_MENU) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN) ||
+                 KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON);
+    } else {
+        const bool right = key == VK_RCONTROL || (flags & (1 << 24)) != 0;
+        exact = right ? keys::Key::RightCtrl : keys::Key::LeftCtrl;
+        others = KeyDown(VK_SHIFT) || KeyDown(VK_MENU) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN) ||
+                 KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON);
+    }
     if (!up) {
-        // Held down: as it was.
+        // Held down (auto-repeat): keep as it was; holding Shift still types uppercase.
         if ((flags & (1 << 30)) != 0) return false;
-        // Not with Ctrl (AltGr is Ctrl and the right Alt), Shift or Windows.
-        const bool others = KeyDown(VK_CONTROL) || KeyDown(VK_SHIFT) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
-        if (altKeys_ && !others && !ProcessPassesThrough() &&
-            ModeKeyFor({right ? keys::Key::RightAlt : keys::Key::LeftAlt, 0})) {
-            altTap_ = right;
+        if (altKeys_ && !others && !ProcessPassesThrough() && ModifierTapModeKey(exact)) {
+            altTap_ = exact;
             altDownAt_ = GetTickCount64();
         } else {
             altTap_.reset();
         }
         return false;
     }
-    const bool tapped = altTap_ && *altTap_ == right && GetTickCount64() - altDownAt_ <= kTapMs;
+    const bool tapped = altTap_ && *altTap_ == exact && GetTickCount64() - altDownAt_ <= kTapMs &&
+                        !KeyDown(VK_LBUTTON) && !KeyDown(VK_RBUTTON);
     altTap_.reset();
     if (!tapped || !altKeys_) return false;
-    if (TraceEnabled()) Trace(right ? L"Alt tapped (right)" : L"Alt tapped (left)");
-    // Taken from the application, so that its menu does not open; its
-    // keyboard state lets go of Alt all the same.
-    BYTE state[256]{};
-    if (GetKeyboardState(state)) {
-        state[VK_MENU] &= 0x7F;
-        state[VK_LMENU] &= 0x7F;
-        state[VK_RMENU] &= 0x7F;
-        SetKeyboardState(state);
-    }
+    if (TraceEnabled()) Trace(L"Modifier tapped");
     // Switched once the hook has returned (committing may edit the text).
-    altTapped_ = right;
+    altTapped_ = exact;
     altTimer_ = SetTimer(nullptr, altTimer_, 0, &TextService::OnAltTapTimer);
-    return true;
+    if (isAlt) {
+        // Taken from the application, so that its menu does not open; its
+        // keyboard state lets go of Alt all the same.
+        BYTE state[256]{};
+        if (GetKeyboardState(state)) {
+            state[VK_MENU] &= 0x7F;
+            state[VK_LMENU] &= 0x7F;
+            state[VK_RMENU] &= 0x7F;
+            SetKeyboardState(state);
+        }
+        return true;
+    }
+    // Let Shift/Ctrl key-up reach the app so modifiers never stick.
+    return false;
 }
 
 void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
@@ -369,10 +437,10 @@ void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
     TextService* self = altHookOwner;
     if (!self || id != self->altTimer_) return;
     self->altTimer_ = 0;
-    const auto right = std::exchange(self->altTapped_, std::nullopt);
-    if (!right) return;
+    const auto tapped = std::exchange(self->altTapped_, std::nullopt);
+    if (!tapped) return;
     self->SyncRuntimeState();
-    if (const auto key = self->ModeKeyFor({*right ? keys::Key::RightAlt : keys::Key::LeftAlt, 0})) {
+    if (const auto key = self->ModifierTapModeKey(*tapped)) {
         self->ApplyModeKey(self->sinkContext_.Get(), *key);
     }
 }
@@ -401,7 +469,7 @@ void TextService::RebuildKeymap() {
     const auto layout = userdata::UsesJapaneseKeyboard(userSettings_.keyboardType) ? keys::Layout::Japanese : keys::Layout::Us;
     keymap_ = userdata::KeymapFor(userSettings_, layout);
     altKeys_ = std::any_of(keymap_.Rows().begin(), keymap_.Rows().end(), [](const keys::Assignment& row) {
-        return row.chord.key == keys::Key::LeftAlt || row.chord.key == keys::Key::RightAlt;
+        return keys::IsModifierTapKey(row.chord.key);
     });
 }
 
@@ -499,6 +567,111 @@ void TextService::ToggleKanaInput(ITfContext* context) {
     if (settingsRepository_ && settingsRepository_->SaveSettings(userSettings_) && runtimeMode_) {
         runtimeMode_->NotifySettingsChanged();
         runtimeSettingsGeneration_ = runtimeMode_->SettingsGeneration();
+    }
+}
+
+namespace {
+
+constexpr TF_PRESERVEDKEY kQuickRegisterKey{VK_F7, TF_MOD_CONTROL};
+
+class SelectionReadSession final : public ITfEditSession {
+public:
+    SelectionReadSession(ITfContext* context, std::wstring& out) : context_(context), out_(out) {
+        if (context_) context_->AddRef();
+    }
+    ~SelectionReadSession() {
+        if (context_) context_->Release();
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** obj) override {
+        if (!obj) return E_INVALIDARG;
+        *obj = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *obj = static_cast<ITfEditSession*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refCount_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG count = --refCount_;
+        if (count == 0) delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie ec) override {
+        if (!context_) return S_OK;
+        TF_SELECTION sel{};
+        ULONG fetched = 0;
+        if (FAILED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range) {
+            return S_OK;
+        }
+        ComPtr<ITfRange> range;
+        range.Attach(sel.range);
+        wchar_t buffer[65]{};
+        ULONG chars = 0;
+        if (SUCCEEDED(range->GetText(ec, 0, buffer, 64, &chars)) && chars > 0) {
+            out_.assign(buffer, chars);
+        }
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refCount_{1};
+    ITfContext* context_{nullptr};
+    std::wstring& out_;
+};
+
+std::wstring QuoteCommandLineArg(std::wstring_view arg) {
+    std::wstring out = L"\"";
+    for (wchar_t c : arg) {
+        if (c == L'"' || c == L'\r' || c == L'\n') continue;
+        out.push_back(c);
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+}  // namespace
+
+void TextService::UpdateQuickRegisterKey(bool on) {
+    if (ProcessPassesThrough() || !japaneseProfile_) on = false;
+    if (on == quickRegisterKeyPreserved_ || !threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
+    ComPtr<ITfKeystrokeMgr> keystrokeManager;
+    if (FAILED(threadManager_->QueryInterface(IID_PPV_ARGS(keystrokeManager.Put())))) return;
+    if (on) {
+        constexpr wchar_t kDescription[] = L"Register word in TEKITO";
+        (void)keystrokeManager->PreserveKey(clientId_, GUID_TekitoQuickRegisterKey, &kQuickRegisterKey, kDescription,
+                                            static_cast<ULONG>(std::size(kDescription) - 1));
+    } else {
+        (void)keystrokeManager->UnpreserveKey(GUID_TekitoQuickRegisterKey, &kQuickRegisterKey);
+    }
+    quickRegisterKeyPreserved_ = on;
+}
+
+void TextService::OpenQuickRegister(ITfContext* context) {
+    std::wstring selected;
+    if (context && clientId_ != TF_CLIENTID_NULL && !privateField_) {
+        auto* session = new (std::nothrow) SelectionReadSession(context, selected);
+        if (session) {
+            HRESULT hrSession = S_OK;
+            (void)context->RequestEditSession(clientId_, session, TF_ES_SYNC | TF_ES_READ, &hrSession);
+            session->Release();
+        }
+    }
+    while (!selected.empty() && (selected.front() == L' ' || selected.front() == L'\t' || selected.front() == L'\r' || selected.front() == L'\n')) {
+        selected.erase(selected.begin());
+    }
+    while (!selected.empty() && (selected.back() == L' ' || selected.back() == L'\t' || selected.back() == L'\r' || selected.back() == L'\n')) {
+        selected.pop_back();
+    }
+    if (selected.empty() && !privateField_ && !lastJapaneseCommit_.empty() && lastJapaneseCommit_.size() <= 64) {
+        selected = lastJapaneseCommit_;
+    }
+    if (selected.empty()) {
+        RunApp(L"--register");
+    } else {
+        const std::wstring args = L"--register " + QuoteCommandLineArg(selected);
+        RunApp(args.c_str());
     }
 }
 

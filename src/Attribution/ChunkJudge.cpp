@@ -145,7 +145,7 @@ std::wstring ChunkJudge::AsName(std::wstring written, bool inJapanese) const {
             std::none_of(name->written.begin(), name->written.end(), [](wchar_t c) { return std::iswupper(c) != 0; })) {
             continue;
         }
-        if (names == englishNames_ && titleOnly(name->written) && english_.Score(written) >= kRareWord &&
+        if ((names == englishNames_ || !inJapanese) && titleOnly(name->written) && english_.Score(written) >= kRareWord &&
             !(names_ && names_->WrittenAs(written))) {
             continue;
         }
@@ -239,9 +239,23 @@ std::wstring ChunkJudge::SpelledEnglish(std::wstring_view keys, std::size_t engl
     const bool englishSoFar = englishBefore >= 2 || (englishBefore > 0 && !japaneseInSentence);
     const double score = english_.Score(keys);
     auto form = FormOf(keys, score, englishSoFar);
-    // Keys that are no word or name: as English Auto puts them right.
-    if (spelling && score < thresholds_.listedWord && !form.name) {
-        if (const auto result = spelling->Spell(keys, before); result.corrected) form.written = WrittenAs(result.word);
+    // Keys that are no known word or name (including 4+ letter rare corpus typos
+    // below knownWord that are not known names/acronyms, or ultra-common grammar
+    // typos like teh/adn inside an English sentence): as English Auto puts them right.
+    const bool spellCandidate = score < thresholds_.listedWord ||
+                                (score < thresholds_.knownWord &&
+                                 ((keys.size() >= 4 && AsName(std::wstring(keys), true) == keys) || englishSoFar));
+    if (spelling && spellCandidate && !form.name) {
+        if (const auto result = spelling->Spell(keys, before); result.corrected) {
+            std::wstring lower = result.word;
+            for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+            const double targetScore = english_.Score(lower);
+            const bool grammarTypo = englishSoFar && targetScore >= kGrammarWord;
+            const bool regularTypo =
+                (score < thresholds_.listedWord || (keys.size() >= 4 && AsName(std::wstring(keys), true) == keys)) &&
+                targetScore >= thresholds_.knownWord;
+            if (grammarTypo || regularTypo) form.written = WrittenAs(result.word, !englishSoFar);
+        }
     }
     return AsName(std::move(form.written), !englishSoFar);
 }
@@ -351,19 +365,31 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     // (meetingde, fixshitanode), which are split.
     constexpr std::size_t kSentenceLetters = 8;
     if (englishSentences && keys.size() >= kSentenceLetters && score < thresholds_.listedWord) {
-        if (const auto words = EnglishWords(keys); words && words->size() >= (readable ? 3U : 2U) && !Split(keys)) {
-            bool natural = false;
-            if (readable && !kana.empty()) {
-                const auto cost = converter_.Cost(kana);
-                natural = cost && *cost < thresholds_.costPerKana * static_cast<std::int64_t>(kana.size());
+        // Do not split a single common word with a 1-key typo (e.g. performace ->
+        // performance, not "Perform ace").
+        bool singleWordTypo = false;
+        if (spelling) {
+            if (const auto result = spelling->Spell(keys, before); result.corrected) {
+                std::wstring lower = result.word;
+                for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+                singleWordTypo = english_.Score(lower) >= thresholds_.commonWord;
             }
-            if (!natural) {
-                judgement.english = true;
-                judgement.word = true;
-                judgement.written = std::wstring(keys);
-                for (const auto& word : *words) judgement.spaced += (judgement.spaced.empty() ? L"" : L" ") + word;
-                judgement.spaced[0] = static_cast<wchar_t>(std::towupper(judgement.spaced[0]));
-                return judgement;
+        }
+        if (!singleWordTypo) {
+            if (const auto words = EnglishWords(keys); words && words->size() >= (readable ? 3U : 2U) && !Split(keys)) {
+                bool natural = false;
+                if (readable && !kana.empty()) {
+                    const auto cost = converter_.Cost(kana);
+                    natural = cost && *cost < thresholds_.costPerKana * static_cast<std::int64_t>(kana.size());
+                }
+                if (!natural) {
+                    judgement.english = true;
+                    judgement.word = true;
+                    judgement.written = std::wstring(keys);
+                    for (const auto& word : *words) judgement.spaced += (judgement.spaced.empty() ? L"" : L" ") + word;
+                    judgement.spaced[0] = static_cast<wchar_t>(std::towupper(judgement.spaced[0]));
+                    return judgement;
+                }
             }
         }
     }
@@ -423,7 +449,12 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     const double logit = EnglishLogit(spaceWeights_, evidence, englishBefore, japaneseInSentence, GrammarIn(before));
     judgement.weighed = true;
     const bool close = std::abs(logit) < kEitherMargin;
-    judgement.english = logit > 0 || (englishFirst && close);
+    // Inside an English-only run so far, non-romaji keys that English Auto
+    // puts right to a common English word (e.g. "We shoudl", "Make srue") stay
+    // English when the classifier is undecided.
+    const bool englishTypoInRun = englishBefore >= 1 && !japaneseInSentence && !evidence.readable &&
+                                  evidence.spelledAsWord && evidence.spelledScore >= thresholds_.commonWord && close;
+    judgement.english = logit > 0 || (englishFirst && close) || englishTypoInRun;
     judgement.margin = judgement.english ? logit : -logit;
     judgement.verdict = VerdictOf(evidence, judgement.english, logit);
     if (gathered) *gathered = std::move(evidence);
@@ -431,12 +462,26 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
         judgement.written = std::wstring(keys);
         return judgement;
     }
-    // Keys that are no word or name: as English Auto puts them right
-    // (rveiew: review).
-    if (spelling && score < thresholds_.listedWord && !name) {
+    // Keys that are no known word or name (including 4+ letter rare corpus typos
+    // below knownWord like seperate, recieve, serach that are not known names
+    // or 2-3 letter acronyms like GCP/TLS, plus ultra-common grammar typos like
+    // teh/adn inside an English sentence): as English Auto puts them right.
+    const bool spellCandidate = score < thresholds_.listedWord ||
+                                (score < thresholds_.knownWord &&
+                                 ((keys.size() >= 4 && AsName(std::wstring(keys), true) == keys) || englishSoFar));
+    if (spelling && spellCandidate && !name) {
         if (const auto result = spelling->Spell(keys, before); result.corrected) {
-            judgement.word = true;
-            judgement.written = WrittenAs(result.word);
+            std::wstring lower = result.word;
+            for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+            const double targetScore = english_.Score(lower);
+            const bool grammarTypo = englishSoFar && targetScore >= kGrammarWord;
+            const bool regularTypo =
+                (score < thresholds_.listedWord || (keys.size() >= 4 && AsName(std::wstring(keys), true) == keys)) &&
+                targetScore >= thresholds_.knownWord;
+            if (grammarTypo || regularTypo) {
+                judgement.word = true;
+                judgement.written = WrittenAs(result.word, !englishSoFar);
+            }
         }
     }
     return judgement;
@@ -625,10 +670,15 @@ ChunkJudge::Evidence ChunkJudge::Gather(std::wstring_view keys, const EnglishSpe
     }
     if (spelling) {
         if (const auto result = spelling->Spell(keys, {}); result.corrected) {
-            e.spelledAsWord = true;
             std::wstring lower = result.word;
             for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
-            e.spelledScore = english_.Score(lower);
+            const double targetScore = english_.Score(lower);
+            // Ignore spell-corrections to ultra-rare words (e.g. mondia -> mondrian)
+            // so readable romaji slips are not hijacked as obscure English words.
+            if (targetScore >= thresholds_.knownWord) {
+                e.spelledAsWord = true;
+                e.spelledScore = targetScore;
+            }
         }
     }
     if (const auto words = EnglishWords(keys)) e.runTogetherWords = words->size();
@@ -1256,12 +1306,38 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
         judged[i].verdict = Verdict::Undecided;
         judged[i].margin = 0;
     }
-    // An English sentence (every chunk English): written as English Auto
-    // writes it.
-    const bool englishSentence = n > 0 && std::all_of(judged.begin(), judged.end(), [](const Judgement& j) { return j.english; });
     const auto isLetters = [](std::wstring_view keys) {
         return !keys.empty() && std::all_of(keys.begin(), keys.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
     };
+    // An isolated non-particle chunk sandwiched inside an otherwise all-English
+    // grammatical sentence (4+ English words including English grammar) is an
+    // English term or typo (e.g. "They use nano or vim...", "Make srue the
+    // backup..."), not a stray Japanese word.
+    if (n >= 5) {
+        std::size_t jpCount = 0;
+        std::size_t jpAt = 0;
+        bool hasGrammar = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!judged[i].english) {
+                ++jpCount;
+                jpAt = i;
+            } else {
+                const double sc = evidence[i] ? evidence[i]->englishScore : english_.Score(chunks[i]);
+                if (sc >= kGrammarWord) hasGrammar = true;
+            }
+        }
+        if (jpCount == 1 && hasGrammar && jpAt > 0 && jpAt + 1 < n && isLetters(chunks[jpAt]) &&
+            !IsTypedParticle(chunks[jpAt], ParticleRole::EndsPhrase)) {
+            judged[jpAt].english = true;
+            judged[jpAt].word = true;
+            judged[jpAt].written = chunks[jpAt];
+            judged[jpAt].verdict = Verdict::Undecided;
+            judged[jpAt].margin = 0;
+        }
+    }
+    // An English sentence (every chunk English): written as English Auto
+    // writes it.
+    const bool englishSentence = n > 0 && std::all_of(judged.begin(), judged.end(), [](const Judgement& j) { return j.english; });
     if (englishSentence) {
     // Written as English Auto writes it: slips put right with the
     // English before (meetin: meeting) and looked at again with the word

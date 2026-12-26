@@ -93,10 +93,10 @@ constexpr int kColumnGap = 4;
 // The meaning in a window of its own beside the list: as wide as its text
 // up to kDetailWidth, its headword level with the selected row (up to
 // kDetailMaxHeight, dropping later senses to fit), kNoteGap from the list.
-constexpr int kDetailWidth = 250;
+constexpr int kDetailWidth = 276;
 constexpr int kNoteGap = 8;
 constexpr int kDetailPadding = 14;
-constexpr int kDetailMaxHeight = 300;
+constexpr int kDetailMaxHeight = 240;
 constexpr int kCaretGap = 6;
 // The mode badge: a row's height square (a circle in glass), held, then
 // faded out.
@@ -278,49 +278,49 @@ constexpr SelectionStyle kDarkSelection{
     0.50f,
     true,
 };
-// "Simple" style: the first Direct2D design. An opaque panel with a thin
-// border, a flat tinted selection row marked by a short accent rail, and no
-// glass effects.
+// "Simple" style: authentic Windows 11 Fluent 2 flyout (neutral surface,
+// 1px hairline border, 8px/4px corners, subtle neutral selection row with
+// a 3px Windows accent vertical pill, and native system UI typography).
 constexpr Palette kSimpleLightPalette{
-    {1.0f, 1.0f, 1.0f, 1.0f},
-    {1.0f, 1.0f, 1.0f, 0.0f},
-    {1.0f, 1.0f, 1.0f, 0.0f},
+    {0.976f, 0.976f, 0.976f, 1.0f},  // #f9f9f9 SolidBackgroundFillColorBase
+    {0.976f, 0.976f, 0.976f, 0.0f},
+    {0.976f, 0.976f, 0.976f, 0.0f},
     {1.0f, 1.0f, 1.0f, 0.0f},
     {0.0f, 0.0f, 0.0f, 0.0f},
     {0.0f, 0.0f, 0.0f, 0.0f},
     {1.0f, 1.0f, 1.0f, 0.0f},
-    {0.863f, 0.898f, 0.945f, 1.0f},
+    {0.878f, 0.878f, 0.878f, 1.0f},  // #e0e0e0 SurfaceStrokeColorFlyout
     {1.0f, 0.0f, 0.0f},
     0.0f,
-    {0.110f, 0.137f, 0.184f, 1.0f},
-    {0.400f, 0.439f, 0.502f, 1.0f},
+    {0.102f, 0.102f, 0.102f, 1.0f},  // #1a1a1a TextFillColorPrimary
+    {0.361f, 0.361f, 0.361f, 1.0f},  // #5c5c5c TextFillColorSecondary
     {0.0f, 0.0f, 0.0f, 0.0f},
-    {0.0f, 0.0f, 0.0f, 0.28f},
+    {0.0f, 0.0f, 0.0f, 0.24f},
     0.10f,
     0.12f,
 };
 
 constexpr Palette kSimpleDarkPalette{
-    {0.118f, 0.125f, 0.141f, 1.0f},
+    {0.173f, 0.173f, 0.173f, 1.0f},  // #2c2c2c SolidBackgroundFillColorSecondary
     {0.0f, 0.0f, 0.0f, 0.0f},
     {0.0f, 0.0f, 0.0f, 0.0f},
     {1.0f, 1.0f, 1.0f, 0.0f},
     {0.0f, 0.0f, 0.0f, 0.0f},
     {0.0f, 0.0f, 0.0f, 0.0f},
     {1.0f, 1.0f, 1.0f, 0.0f},
-    {0.235f, 0.247f, 0.278f, 1.0f},
+    {0.247f, 0.247f, 0.247f, 1.0f},  // #3f3f3f SurfaceStrokeColorFlyout Dark
     {1.0f, 0.0f, 0.0f},
     0.0f,
-    {0.902f, 0.910f, 0.925f, 1.0f},
-    {0.588f, 0.612f, 0.655f, 1.0f},
+    {1.0f, 1.0f, 1.0f, 1.0f},        // #ffffff TextFillColorPrimary Dark
+    {0.651f, 0.651f, 0.651f, 1.0f},  // #a6a6a6 TextFillColorSecondary Dark
     {0.0f, 0.0f, 0.0f, 0.0f},
-    {1.0f, 1.0f, 1.0f, 0.36f},
+    {1.0f, 1.0f, 1.0f, 0.32f},
     0.35f,
     0.40f,
 };
 
 constexpr SelectionStyle kSimpleLightSelection{
-    {0.933f, 0.969f, 1.0f, 1.0f},
+    {0.937f, 0.937f, 0.937f, 1.0f},  // #efefef SubtleFillColorSecondary
     kSimpleLightPalette.text,
     kSimpleLightPalette.mutedText,
     {0.0f, 0.0f, 0.0f, 0.0f},
@@ -331,7 +331,7 @@ constexpr SelectionStyle kSimpleLightSelection{
 };
 
 constexpr SelectionStyle kSimpleDarkSelection{
-    {0.176f, 0.227f, 0.314f, 1.0f},
+    {0.220f, 0.220f, 0.220f, 1.0f},  // #383838 SubtleFillColorSecondary Dark
     kSimpleDarkPalette.text,
     kSimpleDarkPalette.mutedText,
     {0.0f, 0.0f, 0.0f, 0.0f},
@@ -341,8 +341,8 @@ constexpr SelectionStyle kSimpleDarkSelection{
     false,
 };
 
-constexpr int kSimpleCornerRadius = 12;
-constexpr int kSimpleRowRadius = 8;
+constexpr int kSimpleCornerRadius = 8;
+constexpr int kSimpleRowRadius = 4;
 constexpr int kSimpleRailWidth = 3;
 // Unnumbered rows (the columns): room between the rail and the text.
 constexpr int kRailClearance = 8;
@@ -570,6 +570,7 @@ inline std::wstring LabelText(const Candidate& candidate, bool japanese, bool or
 
 struct TextFormats {
     UINT dpi{0};
+    bool simple{false};
     winrt::com_ptr<IDWriteTextFormat> text;
     winrt::com_ptr<IDWriteTextFormat> textSelected;
     winrt::com_ptr<IDWriteTextFormat> number;
@@ -695,9 +696,18 @@ inline winrt::com_ptr<IDWriteTextFormat> CreateFormat(IDWriteFactory* factory, I
                                                float size, DWRITE_FONT_WEIGHT weight,
                                                DWRITE_TEXT_ALIGNMENT alignment, bool ellipsis) {
     winrt::com_ptr<IDWriteTextFormat> format;
-    // Japanese locale: kanji and kana that M PLUS 1 lacks fall back to a
-    // Japanese font, with Japanese glyph shapes. Latin text is unaffected.
-    if (FAILED(factory->CreateTextFormat(brand ? L"M PLUS 1" : L"Segoe UI Variable Text", brand, weight,
+    const wchar_t* family = L"M PLUS 1";
+    if (!brand) {
+        family = L"Segoe UI Variable Text";
+        winrt::com_ptr<IDWriteFontCollection> sysFonts;
+        if (SUCCEEDED(factory->GetSystemFontCollection(sysFonts.put(), FALSE))) {
+            UINT32 idx = 0;
+            BOOL exists = FALSE;
+            if (FAILED(sysFonts->FindFamilyName(family, &idx, &exists)) || !exists) family = L"Segoe UI";
+        }
+    }
+    // Japanese locale: kanji and kana fall back to Japanese glyph shapes.
+    if (FAILED(factory->CreateTextFormat(family, brand, weight,
                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                          size, L"ja-jp", format.put()))) {
         return nullptr;
@@ -917,7 +927,7 @@ inline void DrawSelection(ID2D1RenderTarget* target, const D2D1_RECT_F& capsule,
     auto fill = SolidBrush(target, s.fill);
     target->FillRoundedRectangle(Rounded(capsule, radius), fill.get());
     if (style.simple) {
-        const float inset = std::round(8.0f * scale);
+        const float inset = std::round(2.0f * scale);
         const float rail = std::max(1.0f, std::round(kSimpleRailWidth * scale));
         const float vertical = std::round(6.0f * scale);
         auto accent = SolidBrush(target, style.rail);

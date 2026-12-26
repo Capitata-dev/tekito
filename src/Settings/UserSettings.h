@@ -256,8 +256,9 @@ struct UserSettings {
     std::wstring keyChanges;
     // Key that switches the mode: 0 = none, 1 = the keyboard's own
     // (Hankaku/Zenkaku on a Japanese keyboard, Alt+` on a US one),
-    // 2 = Ctrl+Space, 3 = Ctrl+Shift+Space. Only this key switches.
+    // 2 = Ctrl+Space, 3 = Ctrl+Shift+Space, 4 = customToggleKey.
     int toggleKey{1};
+    std::wstring customToggleKey;
     // The physical keyboard: 0 = as Windows reports it, 1 = Japanese (JIS,
     // 106/109 keys), 2 = US (101/102 keys). Decides the switch keys and the
     // layout the English profile uses. See KeyboardLayout.h.
