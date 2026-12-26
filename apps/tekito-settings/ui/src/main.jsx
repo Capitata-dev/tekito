@@ -273,6 +273,27 @@ function App() {
   // into view and marked for a moment.
   const [visit, setVisit] = useState(0);
   const [focusRow, setFocusRow] = useState(null);
+  // Suppress browser context menu on non-editable UI chrome and ghost-dragging images.
+  useEffect(() => {
+    const onContextMenu = (event) => {
+      const target = event.target;
+      const editable = target instanceof Element && Boolean(target.closest("input, textarea, [contenteditable], .recovery-code, .license-text"));
+      const hasSelection = Boolean(window.getSelection()?.toString());
+      if (!editable && !hasSelection) event.preventDefault();
+    };
+    const onDragStart = (event) => {
+      if (event.target instanceof Element && event.target.closest("img, svg") && !event.target.closest("[draggable='true']")) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("dragstart", onDragStart);
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("dragstart", onDragStart);
+    };
+  }, []);
+
   // "--page" again while Settings is open (the desktop companion's menu):
   // the host changes the hash, and that page opens.
   useEffect(() => {

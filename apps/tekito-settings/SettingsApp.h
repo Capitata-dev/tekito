@@ -173,6 +173,7 @@ private:
     std::wstring japaneseDataError_;
     std::wstring npuError_;
     EventRegistrationToken navigationToken_{};
+    EventRegistrationToken contextMenuToken_{};
     std::wstring dataPackSummary_{L"Unavailable"};
     std::wstring japaneseDataSummary_{L"0 / 0"};
     bool japaneseAvailable_{false};

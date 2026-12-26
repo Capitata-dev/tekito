@@ -38,7 +38,9 @@ ul { margin: 0; padding: 0; list-style: none; }
 .app {
   height: 100vh; display: grid; grid-template-columns: auto minmax(0, 1fr); background: var(--window); color: var(--ink);
   font-size: var(--fontSizeBase300); line-height: var(--lineHeightBase300); font-variant-numeric: tabular-nums;
+  user-select: none; -webkit-user-select: none;
 }
+input, textarea, .license-text { user-select: text; -webkit-user-select: text; }
 .app > .sidebar { height: 100vh; }
 .brand {
   display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-radius: var(--borderRadiusMedium);
