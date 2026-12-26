@@ -8,8 +8,8 @@ import { CapitataLogo } from "./CapitataLogo.jsx";
 import { hostRequest, onHostStateChanged } from "./host.js";
 import { messages, resolveLanguage, TextContext, useText } from "./i18n.js";
 import {
-  Button, Card, Details, Dialog, Heading, IconButton, LinkRow, ModeIcon, Radios, Row, Segmented, Symbol, TextBox, Toggle, Wordmark,
-  TekitoSymbol, LineWordmark,
+  Button, Card, Details, Dialog, Heading, IconButton, LinkRow, ModeIcon, Radios, Row, Segmented, Symbol, TextBox, TextLink, Toggle,
+  Wordmark, TekitoSymbol, LineWordmark,
 } from "./ui.jsx";
 import { brandVariables, hueColor, tekitoTheme } from "./theme.js";
 import { mascotRainbow } from "./mascot.jsx";
@@ -262,10 +262,12 @@ function App() {
     return response.ok;
   };
 
-  // All top-level pages stay visible; TypingPage adapts its mode tabs to `on`.
+  // All top-level pages stay visible; TypingPage adapts its mode tabs to `on`
+  // (keeping Mix reachable whenever Japanese data is installed so users can enable it there).
   const on = { japanese, mixed, auto: true, direct: true };
   const current = pageIds.includes(page) || subPages.includes(page) ? page : "home";
-  const activeTypingMode = on[typingMode] ? typingMode : (on.japanese ? "japanese" : on.mixed ? "mixed" : "auto");
+  const typingTabAvailable = (id) => (id === "mixed" ? japaneseInstalled : on[id]);
+  const activeTypingMode = typingTabAvailable(typingMode) ? typingMode : (on.japanese ? "japanese" : japaneseInstalled ? "mixed" : "auto");
   // Each visit draws the page afresh, so one opened from search on the page
   // already shown opens its 詳細 too. A setting opened from Home is brought
   // into view and marked for a moment.
@@ -417,7 +419,7 @@ function App() {
         <Dialog open={Boolean(confirm)} title={confirm?.title} onClose={() => setConfirm(null)}>
           {confirm?.message && <p className="dialog-message">{confirm.message}</p>}
           {confirm?.body}
-          {confirm?.link && <button type="button" className="dialog-link" onClick={() => { const link = confirm.link; if (!link.keep) setConfirm(null); link.action(); }}>{confirm.link.label}</button>}
+          {confirm?.link && <TextLink onClick={() => { const link = confirm.link; if (!link.keep) setConfirm(null); link.action(); }}>{confirm.link.label}</TextLink>}
           <div className="dialog-actions">
             <Button variant={confirm?.danger ? "danger" : "primary"} onClick={async () => { const action = confirm.action; setConfirm(null); await action(); }}>{confirm?.confirmLabel}</Button>
             <Button onClick={() => setConfirm(null)}>{t.cancel}</Button>
@@ -836,10 +838,10 @@ function DictionaryPage({ settings, setSetting, runAction, setConfirm, japanese,
           <Button onClick={learned ? () => setLearned(null) : showLearned}>{learned ? t.close : t.list}</Button>
           <Button onClick={askClear}>{d.learned.clear}</Button>
         </Row>
-        <Row icon="lock" title={d.secret.title} description={d.secret.description}>
+        <Row icon="eye_off" title={d.secret.title} description={d.secret.description}>
           <Toggle label={d.secret.title} checked={settings.secretMode} onChange={(value) => setSetting("secretMode", value)} />
         </Row>
-        <Row icon="lock" title={d.private.title} description={d.private.description}>
+        <Row icon="globe_shield" title={d.private.title} description={d.private.description}>
           <Toggle label={d.private.title} checked={settings.noLearningInPrivate} onChange={(value) => setSetting("noLearningInPrivate", value)} />
         </Row>
       </Card>
@@ -973,8 +975,7 @@ function AboutPage({ settings, setSetting, runAction, version, runtime, packs, j
         {notice && (notice.plain ? <pre className="license-text plain" tabIndex={0} lang="en">{notice.text}</pre> : <LicenseText text={notice.text} />)}
         {notice && !notice.plain && (
           <div className="notice-links">
-            <Button onClick={() => openNotice("fluentui-LICENSES.txt", "Fluent UI — MIT License", true)}>Fluent UI</Button>
-            <Button onClick={() => openNotice("material-symbols-LICENSE.txt", "Material Symbols — Apache License 2.0", true)}>Material Symbols</Button>
+            <Button onClick={() => openNotice("fluentui-LICENSES.txt", "Fluent UI & Fluent System Icons — MIT License", true)}>Fluent UI</Button>
             <Button onClick={() => openNotice("OFL.txt", "M PLUS 1 — SIL Open Font License 1.1", true)}>M PLUS 1</Button>
             <Button onClick={() => openNotice("webview2-LICENSE.txt", "Microsoft WebView2", true)}>WebView2</Button>
             <Button onClick={() => openNotice("mozc-keymap-LICENSE.txt", "Mozc keymaps — BSD 3-Clause License", true)}>Mozc</Button>

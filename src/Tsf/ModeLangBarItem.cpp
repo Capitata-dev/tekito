@@ -189,12 +189,11 @@ void ModeLangBarItem::ShowContextMenu(POINT point) {
     if (ModeMenu::Available()) {
         using Kind = ModeMenuItem::Kind;
         const auto mode = Mode();
-        std::vector<ModeMenuItem> items{
-            {Kind::Mode, kMenuAuto, L"Auto", IDI_AUTO, 0, mode == InputMode::Convert},
-            {Kind::Mode, kMenuDirect, L"Direct", IDI_DIRECT, 0, mode == InputMode::Direct},
-        };
+        std::vector<ModeMenuItem> items;
         if (JapaneseProfile()) items.push_back({Kind::Mode, kMenuJapanese, Text(L"Japanese", L"日本語"), IDI_JAPANESE, 0, mode == InputMode::Japanese});
         if (MixedAvailable()) items.push_back({Kind::Mode, kMenuMixed, Text(L"Mix", L"まぜ打ち"), IDI_MIXED, 0, mode == InputMode::Mixed});
+        items.push_back({Kind::Mode, kMenuAuto, Text(L"Auto", L"英語"), IDI_AUTO, 0, mode == InputMode::Convert});
+        items.push_back({Kind::Mode, kMenuDirect, Text(L"Direct", L"ダイレクト"), IDI_DIRECT, 0, mode == InputMode::Direct});
         items.push_back({Kind::Separator});
         // Segoe Fluent Icons: Hide (an eye struck through), Settings.
         items.push_back({Kind::Toggle, kMenuSecret, Text(L"Secret mode", L"シークレットモード"), 0, 0xED1A, Secret()});
@@ -216,10 +215,10 @@ void ModeLangBarItem::ShowContextMenu(POINT point) {
     const auto flags = [this](InputMode mode) {
         return MF_STRING | (Mode() == mode ? MF_CHECKED : 0);
     };
-    AppendMenuW(menu, flags(InputMode::Convert), kMenuAuto, L"Auto");
-    AppendMenuW(menu, flags(InputMode::Direct), kMenuDirect, L"Direct");
     if (JapaneseProfile()) AppendMenuW(menu, flags(InputMode::Japanese), kMenuJapanese, Text(L"Japanese", L"日本語"));
     if (MixedAvailable()) AppendMenuW(menu, flags(InputMode::Mixed), kMenuMixed, Text(L"Mix", L"まぜ打ち"));
+    AppendMenuW(menu, flags(InputMode::Convert), kMenuAuto, Text(L"Auto", L"英語"));
+    AppendMenuW(menu, flags(InputMode::Direct), kMenuDirect, Text(L"Direct", L"ダイレクト"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (Secret() ? MF_CHECKED : 0), kMenuSecret, Text(L"Secret mode", L"シークレットモード"));
     if (CompanionOn()) {
@@ -261,10 +260,7 @@ HRESULT ModeLangBarItem::InitMenu(ITfMenu* menu) {
     const auto checked = [mode](InputMode item) {
         return mode == item ? static_cast<DWORD>(TF_LBMENUF_RADIOCHECKED) : 0;
     };
-    HRESULT hr = addItem(kMenuAuto, checked(InputMode::Convert), L"Auto");
-    if (FAILED(hr)) return hr;
-    hr = addItem(kMenuDirect, checked(InputMode::Direct), L"Direct");
-    if (FAILED(hr)) return hr;
+    HRESULT hr = S_OK;
     if (JapaneseProfile()) {
         hr = addItem(kMenuJapanese, checked(InputMode::Japanese), Text(L"Japanese", L"日本語"));
         if (FAILED(hr)) return hr;
@@ -273,6 +269,10 @@ HRESULT ModeLangBarItem::InitMenu(ITfMenu* menu) {
         hr = addItem(kMenuMixed, checked(InputMode::Mixed), Text(L"Mix", L"まぜ打ち"));
         if (FAILED(hr)) return hr;
     }
+    hr = addItem(kMenuAuto, checked(InputMode::Convert), Text(L"Auto", L"英語"));
+    if (FAILED(hr)) return hr;
+    hr = addItem(kMenuDirect, checked(InputMode::Direct), Text(L"Direct", L"ダイレクト"));
+    if (FAILED(hr)) return hr;
     hr = addItem(0, TF_LBMENUF_SEPARATOR, nullptr);
     if (FAILED(hr)) return hr;
     hr = addItem(kMenuSecret, Secret() ? static_cast<DWORD>(TF_LBMENUF_CHECKED) : 0,

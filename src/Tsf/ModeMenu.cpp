@@ -128,39 +128,6 @@ Theme ReadTheme() {
     return theme;
 }
 
-// The TEKITO typeface (M PLUS 1), from this DLL, as the candidate window
-// loads it: in a private collection of the menu's own DirectWrite factory.
-struct BrandFont {
-    winrt::com_ptr<IDWriteInMemoryFontFileLoader> loader;
-    winrt::com_ptr<IDWriteFontCollection1> collection;
-};
-
-BrandFont LoadBrandFont(IDWriteFactory* factory, HINSTANCE module) {
-    BrandFont font;
-    winrt::com_ptr<IDWriteFactory5> factory5;
-    if (factory) factory->QueryInterface(IID_PPV_ARGS(factory5.put()));
-    const HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_FONT_MPLUS1), RT_RCDATA);
-    const HGLOBAL loaded = resource ? LoadResource(module, resource) : nullptr;
-    const DWORD size = resource ? SizeofResource(module, resource) : 0;
-    const void* bytes = loaded && size ? LockResource(loaded) : nullptr;
-    if (!factory5 || !bytes) return font;
-    winrt::com_ptr<IDWriteFontFile> file;
-    winrt::com_ptr<IDWriteFontSetBuilder1> builder;
-    winrt::com_ptr<IDWriteFontSet> set;
-    if (FAILED(factory5->CreateInMemoryFontFileLoader(font.loader.put())) ||
-        FAILED(factory5->RegisterFontFileLoader(font.loader.get()))) {
-        font.loader = nullptr;
-        return font;
-    }
-    if (FAILED(font.loader->CreateInMemoryFontFileReference(factory5.get(), bytes, size, nullptr, file.put())) ||
-        FAILED(factory5->CreateFontSetBuilder(builder.put())) || FAILED(builder->AddFontFile(file.get())) ||
-        FAILED(builder->CreateFontSet(set.put())) ||
-        FAILED(factory5->CreateFontCollectionFromFontSet(set.get(), font.collection.put()))) {
-        font.collection = nullptr;
-    }
-    return font;
-}
-
 const wchar_t* IconFontFamily(IDWriteFactory* factory) {
     winrt::com_ptr<IDWriteFontCollection> fonts;
     if (!factory || FAILED(factory->GetSystemFontCollection(fonts.put(), FALSE))) return nullptr;
@@ -196,7 +163,6 @@ struct Menu {
     winrt::com_ptr<ID2D1Factory> d2d;
     winrt::com_ptr<ID2D1HwndRenderTarget> target;
     winrt::com_ptr<IDWriteFactory> dwrite;
-    BrandFont brand;
     winrt::com_ptr<IDWriteTextFormat> label;
     winrt::com_ptr<IDWriteTextFormat> glyph;
     std::vector<winrt::com_ptr<IWICBitmapSource>> iconSources;
@@ -587,10 +553,15 @@ void ModeMenu::Show(HINSTANCE instance, std::vector<ModeMenuItem> items, const s
     if (ready) {
         const UINT dpi = GetDpiForWindow(menu.hwnd);
         menu.scale = static_cast<float>(dpi ? dpi : 96) / 96.0f;
-        menu.brand = LoadBrandFont(menu.dwrite.get(), instance);
-        menu.label = MakeFormat(menu.dwrite.get(), menu.brand.collection.get(),
-                                menu.brand.collection ? L"M PLUS 1" : L"Segoe UI Variable Text", kFontSize,
-                                DWRITE_TEXT_ALIGNMENT_LEADING);
+        // Native Windows 11 Fluent 2 system UI font (matches Windows taskbar & Settings).
+        const wchar_t* uiFont = L"Segoe UI Variable Text";
+        winrt::com_ptr<IDWriteFontCollection> sysFonts;
+        if (SUCCEEDED(menu.dwrite->GetSystemFontCollection(sysFonts.put(), FALSE))) {
+            UINT32 idx = 0;
+            BOOL exists = FALSE;
+            if (FAILED(sysFonts->FindFamilyName(uiFont, &idx, &exists)) || !exists) uiFont = L"Segoe UI";
+        }
+        menu.label = MakeFormat(menu.dwrite.get(), nullptr, uiFont, kFontSize, DWRITE_TEXT_ALIGNMENT_LEADING);
         if (const wchar_t* family = IconFontFamily(menu.dwrite.get())) {
             menu.glyph = MakeFormat(menu.dwrite.get(), nullptr, family, kGlyphSize, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
@@ -643,12 +614,6 @@ void ModeMenu::Show(HINSTANCE instance, std::vector<ModeMenuItem> items, const s
     menu.target = nullptr;
     menu.icons.clear();
     menu.label = nullptr;
-    menu.brand.collection = nullptr;
-    if (menu.brand.loader) {
-        winrt::com_ptr<IDWriteFactory5> factory5;
-        menu.dwrite->QueryInterface(IID_PPV_ARGS(factory5.put()));
-        if (factory5) factory5->UnregisterFontFileLoader(menu.brand.loader.get());
-    }
     g_menu = nullptr;
     if (previousDpi) SetThreadDpiAwarenessContext(previousDpi);
     if (menu.chosen && choose) choose(menu.chosen);

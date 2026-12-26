@@ -6,7 +6,7 @@ import { Mascot } from "./mascot.jsx";
 import { catalog, modePages, navPages, visible } from "./catalog.jsx";
 import { revealHidden } from "./rows.jsx";
 import { tagOrder, tagsOf } from "./tags.js";
-import { Button, Card, Heading, LinkRow, ModeIcon, Symbol, Tabs, TextBox } from "./ui.jsx";
+import { Button, Card, Heading, LinkRow, ModeIcon, Symbol, Tabs, TagToggle, TextBox } from "./ui.jsx";
 
 // Pages outside the catalog that Home also finds.
 function otherEntries(t, japaneseInstalled) {
@@ -84,41 +84,39 @@ export function HomePage({ ctx, defaults, currentMode }) {
   ];
   const quickEntries = quickIds.map((id) => allEntries.find((entry) => entry.id === id)).filter(Boolean);
 
-  const modes = [
-    ...(ctx.japaneseInstalled ? ["japanese", "mixed"] : []),
-    "auto",
-    "direct",
+  const sections = [
+    ["typing", "translate", t.pages.typing, h.sectionDesc.typing],
+    ["appearance", "palette", t.pages.appearance, h.sectionDesc.appearance],
+    ["dictionary", "menu_book", t.pages.dictionary, h.sectionDesc.dictionary],
+    ["keys", "keyboard", t.pages.keys, h.sectionDesc.keys],
   ];
-
-  const openModeCard = (id) => {
-    if (id === "direct") {
-      ctx.open("keys");
-      return;
-    }
-    if (!ctx.on[id]) {
-      ctx.open("keys", "switchOrder");
-      return;
-    }
-    ctx.open("typing", undefined, undefined, id);
-  };
 
   return (
     <div className="home">
-      <div className="home-top">
-        <div className="home-search-row">
+      <header className="home-hero">
+        <div className="home-hero-main">
           <Mascot follow size={34} mood={needle ? "listening" : "idle"} />
-          <TextBox ref={input} className="home-search" aria-label={t.search} placeholder={t.search}
-            value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={onKeyDown}
-            onPointerDown={() => setShowTags(true)}
-            before={<Symbol name="search" size={18} />} />
+          <p className="home-hero-status">
+            <ModeIcon id={currentMode} size={15} />
+            <span className="home-hero-mode">{h.usingMode(t.modeNames[currentMode])}</span>
+            {changedCount > 0 && <span className="home-hero-sep" aria-hidden="true">·</span>}
+            {changedCount > 0 && <span className="home-hero-changed">{h.changedCount(changedCount)}</span>}
+          </p>
         </div>
+        <Button variant="quiet" icon="checklist" onClick={() => ctx.open("all")}>{t.pages.all}</Button>
+      </header>
+
+      <div className="home-top">
+        <TextBox ref={input} className="home-search" aria-label={t.search} placeholder={t.search}
+          value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={onKeyDown}
+          onPointerDown={() => setShowTags(true)}
+          before={<Symbol name="search" size={18} />} />
         {(showTags || searching) && (
           <div className="tag-chips" role="group" aria-label={t.search}>
             {tagOrder.filter((tag) => (tag !== "japanese" && tag !== "mixed") || ctx.japaneseInstalled).map((tag) => (
-              <button key={tag} type="button" className={`tag-chip ${picked.includes(tag) ? "is-on" : ""}`} aria-pressed={picked.includes(tag)}
-                onClick={() => toggleTag(tag)}>
-                {picked.includes(tag) && <Symbol name="check" size={12} />}{t.tags[tag]}
-              </button>
+              <TagToggle key={tag} checked={picked.includes(tag)} onClick={() => toggleTag(tag)}>
+                {t.tags[tag]}
+              </TagToggle>
             ))}
           </div>
         )}
@@ -144,31 +142,6 @@ export function HomePage({ ctx, defaults, currentMode }) {
 
       {!searching && (
         <>
-          <div className="home-section">
-            <Heading>{h.modesTitle}</Heading>
-            <div className="mode-cards">
-              {modes.map((id) => {
-                const isOn = Boolean(ctx.on[id]);
-                const isCurrent = currentMode === id;
-                const stateText = isCurrent ? t.inUse : isOn ? h.modeActive : h.modeOff;
-                return (
-                  <button key={id} type="button"
-                    className={`mode-card ${isCurrent ? "is-current" : ""} ${isOn ? "" : "is-off"}`}
-                    onClick={() => openModeCard(id)}>
-                    <span className="mode-card-head">
-                      <span className="mode-card-left">
-                        <ModeIcon id={id} size={18} />
-                        <span>{t.modeNames[id]}</span>
-                      </span>
-                      <span className="mode-card-state">{stateText}</span>
-                    </span>
-                    <small>{h.modeDesc[id]}</small>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
           {quickEntries.length > 0 && (
             <div className="home-section">
               <Heading>{h.quickTitle}</Heading>
@@ -180,11 +153,14 @@ export function HomePage({ ctx, defaults, currentMode }) {
             </div>
           )}
 
-          <nav className="home-links" aria-label={t.settings}>
-            <Button variant="quiet" icon="checklist" onClick={() => ctx.open("all")}>
-              {changedCount > 0 ? `${t.pages.all}（${h.changedCount(changedCount)}）` : t.pages.all}
-            </Button>
-          </nav>
+          <div className="home-section">
+            <Heading>{h.sectionsTitle}</Heading>
+            <Card label={h.sectionsTitle}>
+              {sections.map(([id, icon, title, desc]) => (
+                <LinkRow key={id} icon={icon} title={title} description={desc} onClick={() => ctx.open(id)} />
+              ))}
+            </Card>
+          </div>
         </>
       )}
     </div>

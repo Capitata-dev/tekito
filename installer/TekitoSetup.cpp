@@ -1299,9 +1299,18 @@ Com<IDWriteTextFormat> MakeFormat(const Wizard& wizard, const wchar_t* family, f
                                  DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING,
                                  DWRITE_PARAGRAPH_ALIGNMENT paragraph = DWRITE_PARAGRAPH_ALIGNMENT_NEAR) {
     Com<IDWriteTextFormat> format;
-    // `family` is the system fallback; the brand face is used when it loaded.
-    const bool brand = wizard.fonts && family != nullptr && wcscmp(family, L"Cascadia Mono") != 0;
-    if (SUCCEEDED(wizard.dwrite->CreateTextFormat(brand ? L"M PLUS 1" : family, brand ? wizard.fonts.Get() : nullptr, weight,
+    // Use the native Windows Fluent 2 system UI font stack (Segoe UI Variable on Win 11,
+    // falling back to Segoe UI on older Windows) for consistent rendering across languages.
+    const wchar_t* resolved = family ? family : L"Segoe UI";
+    Com<IDWriteFontCollection> sysFonts;
+    if (SUCCEEDED(wizard.dwrite->GetSystemFontCollection(sysFonts.Put(), FALSE))) {
+        UINT32 idx = 0;
+        BOOL exists = FALSE;
+        if (FAILED(sysFonts->FindFamilyName(resolved, &idx, &exists)) || !exists) {
+            resolved = (family && wcscmp(family, L"Cascadia Mono") == 0) ? L"Consolas" : L"Segoe UI";
+        }
+    }
+    if (SUCCEEDED(wizard.dwrite->CreateTextFormat(resolved, nullptr, weight,
                                                   DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size,
                                                   UseJapanese() ? L"ja-jp" : L"en-us",
                                                   format.Put()))) {

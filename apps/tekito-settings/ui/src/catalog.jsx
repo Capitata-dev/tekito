@@ -5,7 +5,7 @@
 import React from "react";
 import { Button, Card, Check, Details, Heading, Keycaps, LinkRow, ModeIcon, Row, Segmented, Select, Slider, Tabs, Toggle } from "./ui.jsx";
 import {
-  AiModelRow, ExcludedApps, kanjiStop, kanjiStops, NumbersRow, PostalCodes, RowsRow, SpecialRow,
+  AiModelRow, ExcludedApps, kanjiStop, kanjiStops, modeBits, NumbersRow, PostalCodes, RowsRow, SpecialRow,
   EncryptionRow, LiveWordsRow, SwitchOrder, switchKeyCaps, wasFound, WidthsRow,
 } from "./rows.jsx";
 import { CustomSwitchKeyControl } from "./keymap.jsx";
@@ -186,7 +186,7 @@ export function catalog(ctx) {
         ),
       }),
       both("spacing", "notation", "format_letter_spacing", j.spacing, "EnglishSpacing", { detail: true }),
-      both("kanjiVariants", "notation", "ink_highlighter", j.kanjiVariants, "KanjiVariants", { detail: true }),
+      both("kanjiVariants", "notation", "text_format", j.kanjiVariants, "KanjiVariants", { detail: true }),
 
       // Candidate content (detail)
       both("firstPageSymbol", "list", "mood", words("firstPageSymbol"), "FirstPageSymbol", { detail: true }),
@@ -403,7 +403,7 @@ export function catalog(ctx) {
     }),
     toggle("underline", "appearance", "display", "format_underlined", g.underline, "modeUnderlineColors"),
     toggle("taskbarText", "appearance", "display", "abc", g.taskbarText, "taskbarModeText", { detail: true }),
-    toggle("companion", "appearance", "companion", "mood", g.companion, "desktopCompanion", { detail: true }),
+    toggle("companion", "appearance", "companion", "rubi", g.companion, "desktopCompanion", { detail: true }),
     toggle("companionElsewhere", "appearance", "companion", "keyboard", g.companionElsewhere, "companionHideElsewhere",
       { detail: true, show: !!s.desktopCompanion }),
     toggle("companionLocked", "appearance", "companion", "keep", g.companionLocked, "companionLocked",
@@ -430,8 +430,8 @@ export function catalog(ctx) {
         </Row>
       ),
     },
-    toggle("secret", "dictionary", "learning", "lock", t.dictionary.secret, "secretMode"),
-    toggle("private", "dictionary", "learning", "lock", t.dictionary.private, "noLearningInPrivate"),
+    toggle("secret", "dictionary", "learning", "eye_off", t.dictionary.secret, "secretMode"),
+    toggle("private", "dictionary", "learning", "globe_shield", t.dictionary.private, "noLearningInPrivate"),
     {
       id: "liveWords", page: "dictionary", group: "learning", keys: ["liveWords"], title: t.dictionary.liveWords.title,
       about: t.dictionary.liveWords.description, detail: true,
@@ -530,19 +530,27 @@ export function CatalogPage({ page, ctx, groupAction }) {
   );
 }
 
-// Unified Typing & conversion page: switches between enabled mode tabs
-// (Japanese, Mix, Auto) without crowding the left navigation.
+// Unified Typing & conversion page: switches between mode tabs
+// (Japanese, Mix, Auto) without crowding the left navigation. Mix stays
+// visible whenever Japanese data is installed so users can turn it on
+// right from Typing & conversion.
 export function TypingPage({ ctx, activeMode, setActiveMode }) {
   const t = ctx.t;
-  const available = modePages.filter((id) => ctx.on[id]);
+  const available = modePages.filter((id) => (id === "mixed" ? ctx.japaneseInstalled : ctx.on[id]));
   const mode = available.includes(activeMode) ? activeMode : available[0] || "auto";
   const tabOptions = available.map((id) => [
     id,
     <span className="typing-tab-label"><ModeIcon id={id} size={16} />{t.pages[id]}</span>,
   ]);
-  const copyButton = mode === "mixed" && ctx.on.japanese && (
+  const copyButton = mode === "mixed" && ctx.on.japanese && ctx.on.mixed && (
     <Button variant="quiet" icon="content_copy" onClick={ctx.copyJapaneseToMix}>{t.mixed.copyFromJapanese.button}</Button>
   );
+  const toggleMix = async (value) => {
+    await ctx.setSetting("mixedTypingEnabled", value);
+    if (value && (ctx.settings.switchModes & modeBits.mixed) === 0) {
+      await ctx.setSetting("switchModes", ctx.settings.switchModes | modeBits.mixed);
+    }
+  };
   return (
     <>
       {available.length > 1 && (
@@ -550,7 +558,16 @@ export function TypingPage({ ctx, activeMode, setActiveMode }) {
           <Tabs label={t.pages.typing} size="small" value={mode} options={tabOptions} onChange={setActiveMode} />
         </div>
       )}
-      <CatalogPage page={mode} ctx={ctx} groupAction={(group) => (group === "convert" ? copyButton : null)} />
+      {mode === "mixed" && (
+        <Card label={t.pages.mixed}>
+          <Row icon={<ModeIcon id="mixed" size={20} />} title={t.mixed.enable.title} description={t.mixed.enable.description}>
+            <Toggle label={t.mixed.enable.title} checked={ctx.on.mixed} onChange={toggleMix} />
+          </Row>
+        </Card>
+      )}
+      {(mode !== "mixed" || ctx.on.mixed) && (
+        <CatalogPage page={mode} ctx={ctx} groupAction={(group) => (group === "convert" ? copyButton : null)} />
+      )}
     </>
   );
 }

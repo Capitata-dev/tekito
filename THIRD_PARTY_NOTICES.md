@@ -62,29 +62,21 @@ shipped.
 ## Fluent UI
 
 The Settings page is built with Fluent UI React v9
-(`@fluentui/react-components` 9.75.0, Copyright Microsoft Corporation, MIT
-License) and bundles the libraries it uses: Griffel, Tabster, Floating UI,
-keyborg and others under the MIT License, `@swc/helpers` under the Apache
-License 2.0, and `tslib` under the 0BSD license. Each one's license text is
-in `third_party/fluentui/LICENSES.txt` (shipped with Settings, and in
-Settings → About → Third-party notices).
-
-## Material Symbols
-
-The icons in Settings are Material Symbols (Rounded, weight 300; Copyright
-Google LLC), from the `@material-symbols/svg-300` package, licensed under the
-Apache License 2.0. The full license text is
-`third_party/material-symbols/LICENSE` (shipped in the package at the same
-path, and in Settings → About → Third-party notices).
+(`@fluentui/react-components` 9.75.3, Copyright Microsoft Corporation, MIT
+License) and Fluent System Icons (`@fluentui/svg-icons` 1.1.348, Copyright
+Microsoft Corporation, MIT License), and bundles the libraries it uses:
+Griffel, Tabster, Floating UI, keyborg and others under the MIT License,
+`@swc/helpers` under the Apache License 2.0, and `tslib` under the 0BSD
+license. Each one's license text is in `third_party/fluentui/LICENSES.txt`
+(shipped with Settings, and in Settings → About → Third-party notices).
 
 ## M PLUS 1
 
 M PLUS 1 (Copyright 2021 The M+ FONTS Project Authors,
-https://github.com/coz-m/MPLUS_FONTS) is the TEKITO typeface. It is embedded,
-unmodified, in the setup wizard, in `Tekito.Tsf.dll` for the candidate window,
-and in the Settings UI. It is licensed under the SIL Open Font License 1.1; the
-full license text is `assets/fonts/OFL.txt` (shipped in the package at the same
-path).
+https://github.com/coz-m/MPLUS_FONTS) is embedded, unmodified, in
+`Tekito.Tsf.dll` for the candidate window and mode icons. It is licensed under
+the SIL Open Font License 1.1; the full license text is `assets/fonts/OFL.txt`
+(shipped in the package at the same path).
 
 ## Cat sounds
 
