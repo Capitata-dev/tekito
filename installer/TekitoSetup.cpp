@@ -176,6 +176,10 @@ struct Wizard {
     // With Japanese: keep TEKITO in the English keyboard list too (the
     // Japanese one has Auto and Direct for English).
     bool keepEnglish{false};
+    bool keepEnglishTouched{false};
+    bool isUpgrade{false};
+    bool hasJapaneseInstalled{false};
+    std::wstring installedVersion;
     bool agreed{false};
     bool webViewReady{false};
     std::thread installThread;
@@ -558,6 +562,7 @@ struct InstallChoices {
     bool japanese{false};
     bool ai{false};
     bool keepEnglish{false};
+    bool preserveProfiles{false};
 };
 
 std::filesystem::path PowerShellPath() {
@@ -751,6 +756,7 @@ int InstallEmbeddedPackage(const std::filesystem::path& self, const InstallChoic
                                  L" -StartMenuShortcut:" + flag(choices.startMenuShortcut) +
                                  L" -Japanese:" + flag(choices.japanese) +
                                  L" -KeepEnglishProfile:" + flag(choices.keepEnglish) +
+                                 L" -PreserveProfiles:" + flag(choices.preserveProfiles) +
                                  (choices.ai ? L" -AiModel light" : L"") +
                                  (progressFile.empty() ? std::wstring{} : L" -ProgressFile " + QuotePowerShell(progressFile.wstring()));
     std::filesystem::path userTemp;
@@ -775,6 +781,17 @@ int InstallEmbeddedPackage(const std::filesystem::path& self, const InstallChoic
         code = StepCode(RunElevated(install + L" -Part program", tempRoot));
     }
     if (code == 0) {
+        // Schedule reboot deletion for any in-use *.old-* binaries moved aside
+        // during an upgrade so they do not accumulate in Program Files.
+        std::error_code walkError;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(
+                 choices.installRoot, std::filesystem::directory_options::skip_permission_denied, walkError)) {
+            if (walkError) break;
+            if (entry.is_symlink(walkError) || !entry.is_regular_file(walkError)) continue;
+            if (entry.path().filename().wstring().find(L".old-") != std::wstring::npos) {
+                MoveFileExW(entry.path().c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+            }
+        }
         userStep = true;
         step.store(kStepFinish);
         code = StepCode(RunAsUser(install + L" -Part finish", packageRoot, &userTemp));
@@ -1017,7 +1034,8 @@ void StartInstall(Wizard& wizard) {
     const HWND window = wizard.window;
     const auto self = wizard.self;
     const InstallChoices choices{wizard.installRoot, wizard.startMenuShortcut, wizard.japanese,
-                                 wizard.japanese && wizard.ai, wizard.japanese && wizard.keepEnglish};
+                                 wizard.japanese && wizard.ai, wizard.japanese && wizard.keepEnglish,
+                                 wizard.isUpgrade && !wizard.keepEnglishTouched};
     try {
         wizard.installThread = std::thread([&wizard, window, self, choices] {
             wizard.installExitCode.store(
@@ -1067,7 +1085,9 @@ std::vector<Control> Controls(const Wizard& wizard) {
             controls.push_back({Action::GetRuntime, Kind::Secondary, D2D1::RectF(58.0f, y, 188.0f, y + 32.0f), Tr(L"Get WebView2", L"WebView2 を入手")});
             controls.push_back({Action::CheckRuntime, Kind::Quiet, D2D1::RectF(196.0f, y, 306.0f, y + 32.0f), Tr(L"Check again", L"もう一度確認")});
         }
-        const std::wstring japanese = Tr(L"Add Japanese input", L"日本語入力を追加する");
+        const std::wstring japanese = wizard.isUpgrade && wizard.hasJapaneseInstalled
+                                          ? Tr(L"Update Japanese data", L"日本語データも更新する")
+                                          : Tr(L"Add Japanese input", L"日本語入力を追加する");
         const float japaneseRow = JapaneseRow(wizard);
         controls.push_back({Action::Japanese, Kind::Checkbox,
                             D2D1::RectF(kMargin, japaneseRow, kMargin + 30.0f + TextWidth(wizard, wizard.body.Get(), japanese),
@@ -1089,7 +1109,9 @@ std::vector<Control> Controls(const Wizard& wizard) {
         controls.push_back({Action::ReadLicense, Kind::Link, D2D1::RectF(linkLeft, row, linkLeft + 72.0f, row + 24.0f), Tr(L"Read them", L"内容を読む")});
         controls.push_back({Action::Options, Kind::Quiet, D2D1::RectF(22.0f, kFooterTop, 130.0f, kFooterTop + kButtonHeight), Tr(L"Options", L"オプション")});
         controls.push_back({Action::Cancel, Kind::Secondary, FooterButton(1), Tr(L"Cancel", L"キャンセル")});
-        controls.push_back({Action::Install, Kind::Primary, FooterButton(0), Tr(L"Install", L"インストール"), wizard.agreed && wizard.webViewReady});
+        controls.push_back({Action::Install, Kind::Primary, FooterButton(0),
+                            wizard.isUpgrade ? Tr(L"Update", L"アップデート") : Tr(L"Install", L"インストール"),
+                            wizard.agreed && wizard.webViewReady});
         break;
     }
     case Screen::License:
@@ -1476,28 +1498,44 @@ void Paint(Wizard& wizard) {
 
     const float bodyWidth = kWidth - 2.0f * kMargin;
     switch (wizard.screen) {
-    case Screen::Welcome:
+    case Screen::Welcome: {
         DrawLogo(wizard, kMargin, 42.0f, 60.0f);
         DrawWordmark(wizard, kMargin + 78.0f, 58.0f);
-        DrawText(wizard, Tr(L"English and Japanese input for Windows", L"英語と日本語を入力するための IME"), wizard.title.Get(),
-                 D2D1::RectF(kMargin, 128.0f, kWidth - kMargin, 164.0f), p.ink);
-        DrawText(wizard,
-                 Tr(L"TEKITO fixes English typos as you type, and turns romaji into Japanese. Everything runs on "
-                    L"this PC, and nothing you type is ever sent anywhere.",
-                    L"TEKITO は英語の入力ミスを修正し、ローマ字を日本語に変換します。処理はすべてこの PC の中で行われ、"
-                    L"入力内容が外部に送信されることはありません。"),
-                 wizard.body.Get(), D2D1::RectF(kMargin, 170.0f, kMargin + bodyWidth, 214.0f), p.ink2);
+        std::wstring welcomeTitle = Tr(L"English and Japanese input for Windows", L"英語と日本語を入力するための IME");
+        std::wstring welcomeBody =
+            Tr(L"TEKITO fixes English typos as you type, and turns romaji into Japanese. Everything runs on "
+               L"this PC, and nothing you type is ever sent anywhere.",
+               L"TEKITO は英語の打ち間違いを修正し、ローマ字を日本語に変換します。処理はすべてお使いの PC の中で完結し、"
+               L"入力内容が外部へ送信されることはありません。");
+        if (wizard.isUpgrade) {
+#ifdef TEKITO_VERSION_STRING
+            const std::wstring targetVer = TEKITO_VERSION_STRING;
+#else
+            const std::wstring targetVer;
+#endif
+            if (!wizard.installedVersion.empty() && !targetVer.empty() && wizard.installedVersion != targetVer) {
+                welcomeTitle = UseJapanese()
+                                   ? (L"TEKITO をアップデート（" + wizard.installedVersion + L" → " + targetVer + L"）")
+                                   : (L"Update TEKITO (" + wizard.installedVersion + L" → " + targetVer + L")");
+            } else {
+                welcomeTitle = Tr(L"Update TEKITO", L"TEKITO をアップデート");
+            }
+            welcomeBody = Tr(L"An existing TEKITO installation was found. Your settings, user dictionary and learning "
+                             L"will be kept.",
+                             L"インストール済みの TEKITO を検出しました。設定・ユーザー辞書・学習内容はそのまま引き継がれます。");
+        }
+        DrawText(wizard, welcomeTitle, wizard.title.Get(),
+                 D2D1::RectF(kMargin, 128.0f, kWidth - kMargin, 166.0f), p.ink);
+        DrawText(wizard, welcomeBody, wizard.body.Get(), D2D1::RectF(kMargin, 170.0f, kMargin + bodyWidth, 224.0f), p.ink2);
         if (wizard.webViewReady) {
             DrawText(wizard,
                      wizard.japanese && wizard.ai
-                         ? Tr(L"Downloads the Japanese dictionary and language data (about 232 MB) and the AI model "
+                         ? Tr(L"Downloads the Japanese dictionary and language data and the AI model "
                               L"(about 360 MB) from TEKITO's release on GitHub while installing.",
-                              L"インストール中に、日本語の辞書と言語データ（約 232 MB）と AI モデル（約 360 MB）が、"
-                              L"GitHub の TEKITO のリリースからダウンロードされます。")
-                         : Tr(L"Downloads the Japanese dictionary and language data (about 232 MB) from TEKITO's release "
-                              L"on GitHub while installing.",
-                              L"インストール中に、日本語の辞書と言語データ（約 232 MB）が、GitHub の TEKITO のリリースから"
-                              L"ダウンロードされます。"),
+                              L"日本語の辞書と言語データ、および AI モデル（約 360 MB）を GitHub のリリースから取得します。")
+                         : Tr(L"Downloads the Japanese dictionary and language data from TEKITO's release "
+                              L"on GitHub while installing (skipped if already up to date).",
+                              L"日本語の辞書と言語データを GitHub のリリースから取得します（最新の場合は省略されます）。"),
                      wizard.caption.Get(),
                      D2D1::RectF(kMargin + 30.0f, JapaneseRow(wizard) + 28.0f, kWidth - kMargin, JapaneseRow(wizard) + 64.0f),
                      p.ink2);
@@ -1515,6 +1553,7 @@ void Paint(Wizard& wizard) {
                      p.ink2);
         }
         break;
+    }
     case Screen::License: {
         DrawText(wizard, Tr(L"License terms", L"使用許諾契約"), wizard.heading.Get(), D2D1::RectF(kMargin, 34.0f, kWidth - kMargin, 64.0f), p.ink);
         DrawText(wizard, Tr(L"Please read these before installing TEKITO.", L"インストールの前にお読みください（英文）。"), wizard.caption.Get(),
@@ -1595,7 +1634,8 @@ void Paint(Wizard& wizard) {
         const bool removing = wizard.screen == Screen::Uninstalling;
         DrawLogo(wizard, kWidth / 2.0f - 30.0f, 96.0f, 60.0f);
         DrawText(wizard, removing ? Tr(L"Uninstalling TEKITO", L"TEKITO をアンインストールしています")
-                                  : Tr(L"Installing TEKITO", L"TEKITO をインストールしています"),
+                                  : wizard.isUpgrade ? Tr(L"Updating TEKITO", L"TEKITO をアップデートしています")
+                                                     : Tr(L"Installing TEKITO", L"TEKITO をインストールしています"),
                  wizard.headingCentered.Get(), D2D1::RectF(0.0f, 180.0f, kWidth, 212.0f), p.ink);
         DrawText(wizard,
                  removing ? Tr(L"Please keep this window open.", L"このウィンドウは開いたままにしてください。")
@@ -1680,17 +1720,25 @@ void Paint(Wizard& wizard) {
             DrawText(wizard, text, wizard.bodyCentered.Get(), D2D1::RectF(90.0f, 238.0f, kWidth - 90.0f, 290.0f), p.ink2);
             break;
         }
-        DrawText(wizard, Tr(L"TEKITO is installed", L"TEKITO をインストールしました"), wizard.headingCentered.Get(), D2D1::RectF(0.0f, 196.0f, kWidth, 228.0f), p.ink);
         DrawText(wizard,
-                 Tr(L"Restart the apps you want to type in, then choose TEKITO from the input menu on the "
-                    L"taskbar or press Win+Space.",
-                    L"使用するアプリを再起動し、タスクバーの入力メニューで TEKITO を選択するか、"
-                    L"Win+Space を押してください。"),
-                 wizard.bodyCentered.Get(), D2D1::RectF(90.0f, 238.0f, kWidth - 90.0f, 290.0f), p.ink2);
+                 wizard.isUpgrade ? Tr(L"TEKITO is updated", L"TEKITO をアップデートしました")
+                                  : Tr(L"TEKITO is installed", L"TEKITO をインストールしました"),
+                 wizard.headingCentered.Get(), D2D1::RectF(0.0f, 196.0f, kWidth, 228.0f), p.ink);
+        DrawText(wizard,
+                 wizard.isUpgrade
+                     ? Tr(L"Restart the apps you type in, or sign out and back in, to use the new version. "
+                          L"Your settings, dictionary and learning were kept.",
+                          L"使用中のアプリを再起動するか、サインアウトしてサインインし直すと新しいバージョンが反映されます。"
+                          L"設定・ユーザー辞書・学習内容はそのまま引き継がれています。")
+                     : Tr(L"Restart the apps you want to type in, then choose TEKITO from the input menu on the "
+                          L"taskbar or press Win+Space.",
+                          L"使用するアプリを再起動し、タスクバーの入力メニューで TEKITO を選択するか、"
+                          L"Win+Space を押してください。"),
+                 wizard.bodyCentered.Get(), D2D1::RectF(80.0f, 236.0f, kWidth - 80.0f, 326.0f), p.ink2);
         if (wizard.installExitCode.load() == 30) {
             DrawText(wizard,
-                     Tr(L"The AI model couldn't be downloaded. You can add it later in Settings > Conversion.",
-                        L"AI モデルはダウンロードできませんでした。あとから設定の「変換」で追加できます。"),
+                     Tr(L"The AI model couldn't be downloaded. You can add it later in Settings > System.",
+                        L"AI モデルはダウンロードできませんでした。あとから設定の「システム」で追加できます。"),
                      wizard.captionCentered.Get(), D2D1::RectF(90.0f, 344.0f, kWidth - 90.0f, 382.0f), p.problem);
         }
         break;
@@ -1762,7 +1810,10 @@ void Activate(Wizard& wizard, Action action) {
     case Action::Shortcut: wizard.startMenuShortcut = !wizard.startMenuShortcut; break;
     case Action::Japanese: wizard.japanese = !wizard.japanese; break;
     case Action::Ai: wizard.ai = !wizard.ai; break;
-    case Action::KeepEnglish: wizard.keepEnglish = !wizard.keepEnglish; break;
+    case Action::KeepEnglish:
+        wizard.keepEnglish = !wizard.keepEnglish;
+        wizard.keepEnglishTouched = true;
+        break;
     case Action::Finish:
         wizard.completed = true;
         DestroyWindow(wizard.window);
@@ -2008,6 +2059,7 @@ struct PreviewRequest {
     bool noDownload{false};
     // The AI model chosen; on the done screen, it could not be downloaded.
     bool ai{false};
+    bool upgrade{false};
     bool stay{false};
     std::wstring stage;
     double done{0.0};
@@ -2044,6 +2096,97 @@ void SavePreview(HWND window, const std::wstring& path) {
 }
 #endif
 
+std::filesystem::path UserKnownFolder(REFKNOWNFOLDERID id) {
+    const HANDLE token = DesktopUserToken();
+    PWSTR path = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(id, 0, token, &path);
+    if (token) CloseHandle(token);
+    if (FAILED(hr) || !path) return {};
+    std::filesystem::path result(path);
+    CoTaskMemFree(path);
+    return result;
+}
+
+std::string ReadSmallUtf8File(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (data.size() > 65536) data.resize(65536);
+    return data;
+}
+
+std::wstring ExtractJsonString(const std::string& json, const char* key) {
+    const std::string needle = std::string("\"") + key + "\"";
+    std::size_t pos = json.find(needle);
+    if (pos == std::string::npos) return {};
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return {};
+    pos = json.find('"', pos + 1);
+    if (pos == std::string::npos) return {};
+    const std::size_t end = json.find('"', pos + 1);
+    if (end == std::string::npos || end <= pos + 1) return {};
+    const std::string val = json.substr(pos + 1, end - pos - 1);
+    const int n = MultiByteToWideChar(CP_UTF8, 0, val.data(), static_cast<int>(val.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, val.data(), static_cast<int>(val.size()), out.data(), n);
+    return out;
+}
+
+bool ExtractJsonBool(const std::string& json, const char* key, bool& out) {
+    const std::string needle = std::string("\"") + key + "\"";
+    std::size_t pos = json.find(needle);
+    if (pos == std::string::npos) return false;
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) ++pos;
+    if (json.compare(pos, 4, "true") == 0) {
+        out = true;
+        return true;
+    }
+    if (json.compare(pos, 5, "false") == 0) {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+// Inspects an existing TEKITO installation (if any) so upgrades preserve the
+// user's installed components (Japanese packs, Start menu shortcut, and
+// English keyboard profile preference) instead of resetting them to defaults.
+void DetectExistingInstall(Wizard& wizard) {
+    std::error_code ec;
+    const auto manifestPath = wizard.installRoot / L"install-manifest.json";
+    const bool hasManifest = std::filesystem::is_regular_file(manifestPath, ec);
+    const bool hasApp = std::filesystem::is_regular_file(wizard.installRoot / L"TEKITO.exe", ec);
+    if (!hasManifest && !hasApp) return;
+
+    wizard.isUpgrade = true;
+    const std::string manifest = hasManifest ? ReadSmallUtf8File(manifestPath) : std::string{};
+    if (!manifest.empty()) {
+        wizard.installedVersion = ExtractJsonString(manifest, "version");
+        if (wizard.installedVersion == L"unknown") wizard.installedVersion.clear();
+        bool savedKeepEnglish = false;
+        if (ExtractJsonBool(manifest, "keep_english_profile", savedKeepEnglish)) {
+            wizard.keepEnglish = savedKeepEnglish;
+        }
+    }
+
+    const auto localAppData = UserKnownFolder(FOLDERID_LocalAppData);
+    if (!localAppData.empty()) {
+        wizard.hasJapaneseInstalled =
+            std::filesystem::is_regular_file(localAppData / L"TEKITO" / L"data" / L"japanese-core" / L"manifest.json", ec);
+        wizard.japanese = wizard.hasJapaneseInstalled;
+    }
+    const auto roamingAppData = UserKnownFolder(FOLDERID_RoamingAppData);
+    if (!roamingAppData.empty()) {
+        const auto shortcut =
+            roamingAppData / L"Microsoft" / L"Windows" / L"Start Menu" / L"Programs" / L"TEKITO" / L"TEKITO Settings.lnk";
+        wizard.startMenuShortcut = std::filesystem::is_regular_file(shortcut, ec);
+    }
+}
+
 // `uninstallRoot`: uninstall that installation (uninstall.ps1 is next to
 // `self`) instead of installing.
 bool ShowWizard(const std::filesystem::path& self, const std::filesystem::path& uninstallRoot = {}) {
@@ -2053,6 +2196,7 @@ bool ShowWizard(const std::filesystem::path& self, const std::filesystem::path& 
     wizard.uninstallScript = self.parent_path() / L"uninstall.ps1";
     wizard.installRoot = DefaultInstallRoot();
     wizard.webViewReady = HasWebView2Runtime();
+    if (uninstallRoot.empty()) DetectExistingInstall(wizard);
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, wizard.factory.Put())) ||
         FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(wizard.dwrite.Put())))) {
@@ -2097,6 +2241,11 @@ bool ShowWizard(const std::filesystem::path& self, const std::filesystem::path& 
 #ifdef TEKITO_SETUP_PREVIEW
     wizard.webViewReady = !g_preview.noWebView;
     wizard.agreed = g_preview.agreed;
+    if (g_preview.upgrade) {
+        wizard.isUpgrade = true;
+        wizard.hasJapaneseInstalled = !g_preview.noJapanese;
+        wizard.installedVersion = L"1.2.2";
+    }
     if (g_preview.noJapanese) wizard.japanese = false;
     wizard.ai = g_preview.ai;
     if (g_preview.screen == Screen::Installing || g_preview.screen == Screen::Uninstalling) {
@@ -2186,6 +2335,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             if (std::wstring_view(argv[i]) == L"nodownload") g_preview.noDownload = true;
             if (std::wstring_view(argv[i]) == L"stay") g_preview.stay = true;
             if (std::wstring_view(argv[i]) == L"ai") g_preview.ai = true;
+            if (std::wstring_view(argv[i]) == L"upgrade") g_preview.upgrade = true;
             if (std::wstring_view(argv[i]).starts_with(L"stage:")) g_preview.stage = argv[i] + 6;
             if (std::wstring_view(argv[i]).starts_with(L"done:")) g_preview.done = _wtof(argv[i] + 5);
         }

@@ -29,6 +29,7 @@ param(
     [bool]$Japanese = $false,
     [string]$JapaneseDataPath,
     [bool]$KeepEnglishProfile = $false,
+    [bool]$PreserveProfiles = $false,
     [ValidateSet("", "light", "strong")]
     [string]$AiModel = "",
     [switch]$SkipDataPacks,
@@ -277,13 +278,42 @@ if ($doProgram) {
     }
 }
 
+# Returns $true when the installed Japanese Data Packs already match this
+# package's japanese_data SHA-256 and every expected pack is present on disk.
+function Test-JapaneseDataCurrent($Manifest, [string]$InstallRoot, [string]$DataRoot) {
+    if (-not $Manifest -or -not ($Manifest.PSObject.Properties.Name -contains "japanese_data")) { return $false }
+    $info = $Manifest.japanese_data
+    $metaPath = Join-Path $InstallRoot "japanese-data.json"
+    if (-not (Test-Path -LiteralPath $metaPath -PathType Leaf)) { return $false }
+    try {
+        $installed = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+        if ([string]::IsNullOrWhiteSpace([string]$installed.sha256)) { return $false }
+        if (([string]$installed.sha256).ToUpperInvariant() -ne ([string]$info.sha256).ToUpperInvariant()) { return $false }
+        foreach ($packId in @($info.packs)) {
+            $packManifestPath = Join-Path (Join-Path $DataRoot ([string]$packId)) "manifest.json"
+            if (-not (Test-Path -LiteralPath $packManifestPath -PathType Leaf)) { return $false }
+            $pm = Get-Content -LiteralPath $packManifestPath -Raw | ConvertFrom-Json
+            $dataFile = Join-Path (Join-Path $DataRoot ([string]$packId)) ([string]$pm.file)
+            if (-not (Test-Path -LiteralPath $dataFile -PathType Leaf)) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 # Fetch the Japanese data before anything changes, so a failed download
-# leaves the current installation as it was.
+# leaves the current installation as it was. Skip the download on upgrades
+# or repairs when the installed Japanese packs already match this release.
 $japaneseData = $null
 if ($JapaneseDataPath) { $Japanese = $true }
 if ($doData -and $Japanese -and -not $SkipDataPacks) {
-    Set-SetupProgress "download" 0
-    $japaneseData = Get-JapaneseData $packageManifest $JapaneseDataPath
+    if (-not $JapaneseDataPath -and (Test-JapaneseDataCurrent $packageManifest $installRoot $dataRoot)) {
+        Write-Host "Japanese Data Packs already match this release; skipping download."
+    } else {
+        Set-SetupProgress "download" 0
+        $japaneseData = Get-JapaneseData $packageManifest $JapaneseDataPath
+    }
 }
 
 $stagingRoot = $null
@@ -293,7 +323,7 @@ try {
     # The user's part, first: the Data Packs in the user's own folder. If one
     # cannot be replaced, the installed program is left as it was.
     if ($doData) {
-        Get-Process -Name TEKITO -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name TEKITO, TekitoAI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         if (-not $SkipDataPacks) {
             Set-SetupProgress "packs" 0
             & (Join-Path $SourceRoot "scripts\install-data-packs.ps1") `
@@ -333,7 +363,7 @@ try {
             } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stagingRoot "japanese-data.json") -Encoding UTF8
         }
 
-        Get-Process -Name TEKITO -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name TEKITO, TekitoAI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         # The previous version here is only replaced: registering the new DLL
         # points the input method at it (the old one is never loaded to undo it).
         Remove-InstalledFiles $installRoot
@@ -355,6 +385,8 @@ try {
             installed_at = [DateTime]::UtcNow.ToString("o")
             install_root = $installRoot
             tsf_dll = $installedDll
+            japanese = [bool]$Japanese
+            keep_english_profile = [bool]$KeepEnglishProfile
         } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $installRoot "install-manifest.json") -Encoding UTF8
     }
 
@@ -372,7 +404,7 @@ try {
             }
             if (-not $Japanese -or $KeepEnglishProfile) {
                 if (Add-InputMethodTip $languages "en-US" $tip) { $changed = $true }
-            } else {
+            } elseif (-not $PreserveProfiles) {
                 foreach ($language in $languages) {
                     if ($language.InputMethodTips -contains $tip) {
                         [void]$language.InputMethodTips.Remove($tip)
@@ -421,10 +453,12 @@ try {
             New-Item -Path $runOnce -Force | Out-Null
             Set-ItemProperty -LiteralPath $runOnce -Name "TEKITO cleanup" -Value ('cmd.exe /d /c rd /s /q "{0}"' -f $legacyRoot)
         }
-        # The desktop companion starts with Windows from where TEKITO is now.
+        # The desktop companion starts with Windows from where TEKITO is now;
+        # restart it immediately when upgrading so it does not disappear until reboot.
         $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
         if ((Get-ItemProperty -LiteralPath $run -Name "TEKITO Companion" -ErrorAction SilentlyContinue)) {
             Set-ItemProperty -LiteralPath $run -Name "TEKITO Companion" -Value ('"{0}" --companion' -f $installedApp)
+            try { Start-Process -FilePath $installedApp -ArgumentList @("--companion") -WorkingDirectory $installRoot | Out-Null } catch { }
         }
 
         # Installed apps lists TEKITO, and uninstalls it with TekitoUninstall.exe.
@@ -433,7 +467,8 @@ try {
         if (Test-Path -LiteralPath $installedUninstaller) { try {
             $bytes = 0
             foreach ($root in @($installRoot, $dataRoot)) {
-                $files = @(Get-ChildItem -LiteralPath $root -File -Recurse -ErrorAction SilentlyContinue)
+                $files = @(Get-ChildItem -LiteralPath $root -File -Recurse -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -notlike "*.old-*" })
                 if ($files.Count -gt 0) { $bytes += ($files | Measure-Object Length -Sum).Sum }
             }
             New-Item -Path $uninstallKey -Force | Out-Null
