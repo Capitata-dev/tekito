@@ -246,11 +246,11 @@ NPU. See [the privacy notice](PRIVACY.md).
 
 ## Install
 
-Download `TEKITO-1.2.2-full-installer.exe` from
+Download `TEKITO-1.3.0-full-installer.exe` from
 [Releases](https://github.com/Capitata-dev/tekito/releases/latest) and run it.
 
 - **Add Japanese input** (on when Windows shows Japanese) downloads the
-  Japanese dictionary and language data, about 232 MB, from the same release
+  Japanese dictionary and language data, about 183 MB, from the same release
   and checks it before installing. TEKITO then appears in the Japanese
   keyboard list.
 - Without Japanese, TEKITO appears in the English keyboard list with Auto
