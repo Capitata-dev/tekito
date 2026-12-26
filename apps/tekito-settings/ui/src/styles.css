@@ -177,6 +177,7 @@ kbd {
 .key-form { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px 16px; }
 .key-form label { color: var(--ink-2); font-size: var(--fontSizeBase300); }
 .key-form > div, .key-form .choice { justify-self: start; }
+.key-form > .dialog-actions { justify-self: stretch; }
 .key-capture { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .key-round { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .key-warning, .key-form .dialog-actions { grid-column: 1 / -1; }
@@ -253,7 +254,7 @@ kbd {
 .order-note { display: block; color: var(--ink-2); font-size: var(--fontSizeBase200); }
 .order li.order-missing { background: transparent; border-style: dashed; padding: 6px 8px; }
 .order-missing .mode-icon { opacity: 0.45; }
-.choice-list.choice-list { width: max-content; min-width: 160px; max-width: 480px; overflow-x: hidden; }
+.choice-list.choice-list { width: max-content; min-width: 160px; max-width: 480px; max-height: 280px; overflow-y: auto; overflow-x: hidden; }
 
 /* Home: quiet status strip + search + native Fluent 2 list sections (no dashboard card grid). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

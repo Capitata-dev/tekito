@@ -191,16 +191,18 @@ export function TextLink({ onClick, children }) {
 
 // A choice from a few: Fluent's dropdown. Options are [value, name] or,
 // where the name is not text (keycaps), [value, name, text].
+// When `placeholder` is set and `value` is empty, acts as a one-shot picker
+// without a fake placeholder option inside the list.
 const optionKey = (value) => String(value);
-export function Segmented({ value, options, onChange, label }) {
-  const current = options.find(([optionValue]) => optionValue === value) || options[0];
+export function Segmented({ value, options, onChange, label, placeholder }) {
+  const current = options.find(([optionValue]) => optionValue === value) || (placeholder ? null : options[0]);
   const text = (option) => (typeof option[1] === "string" ? option[1] : option[2] || "");
   return (
-    // The list as wide as its longest choice (never scrolled sideways), not
-    // as narrow as the box.
-    <Dropdown className="choice" aria-label={label} value={text(current)} selectedOptions={[optionKey(current[0])]}
-      positioning={{ matchTargetSize: undefined, align: "end" }} listbox={{ className: "choice-list" }}
-      button={typeof current[1] === "string" ? undefined : { children: current[1] }}
+    <Dropdown className="choice" aria-label={label} placeholder={placeholder}
+      value={current ? text(current) : ""} selectedOptions={current ? [optionKey(current[0])] : []}
+      positioning={{ position: "below", align: "start", fallbackPositions: ["above", "below"] }}
+      listbox={{ className: "choice-list" }}
+      button={current && typeof current[1] !== "string" ? { children: current[1] } : undefined}
       onOptionSelect={(event, data) => {
         const chosen = options.find(([optionValue]) => optionKey(optionValue) === data.optionValue);
         if (chosen && chosen[0] !== value) onChange(chosen[0]);

@@ -176,13 +176,17 @@ const pickerSpecialKeys = [
 ];
 
 // Captures the next key chord (or standalone Shift / Alt / Ctrl tap) when active.
-export function useKeyCapture(recording, onCapture, onStop) {
+export function useKeyCapture(recording, onCapture, onStop, { cancelOnEscape = false } = {}) {
   useEffect(() => {
     if (!recording) return undefined;
     let modAlone = null;
     const down = (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (cancelOnEscape && event.key === "Escape") {
+        onStop();
+        return;
+      }
       if (event.key === "Alt") {
         modAlone = event.code === "AltRight" ? "RightAlt" : "LeftAlt";
         return;
@@ -215,7 +219,7 @@ export function useKeyCapture(recording, onCapture, onStop) {
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
     };
-  }, [recording, onCapture, onStop]);
+  }, [recording, onCapture, onStop, cancelOnEscape]);
 }
 
 // Inline recorder + picker for the Custom Switch Key row.
@@ -224,16 +228,17 @@ export function CustomSwitchKeyControl({ value, japaneseKeyboard, onChange }) {
   const k = t.keymap;
   const sw = t.general.switchKey;
   const [recording, setRecording] = useState(false);
-  useKeyCapture(recording, onChange, () => setRecording(false));
+  useKeyCapture(recording, onChange, () => setRecording(false), { cancelOnEscape: true });
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+    <div className="row-panel" style={{ gap: 8 }}>
       <div className="key-capture">
         {value ? <Keycaps keys={chordCaps(value, japaneseKeyboard, t)} /> : <span className="muted">{recording ? sw.recording : sw.none}</span>}
         <Button variant={recording ? "primary" : ""} onClick={() => setRecording(!recording)}>{recording ? sw.recording : sw.set}</Button>
-        <Select label={k.otherKeys} value="" options={[["", k.otherKeys], ...pickerSpecialKeys.map((key) => [key, k.keyNames[key]])]}
+        <Select label={k.otherKeys} placeholder={k.otherKeys} value=""
+          options={pickerSpecialKeys.map((key) => [key, k.keyNames[key]])}
           onChange={(key) => { if (key) { setRecording(false); onChange(key); } }} />
       </div>
-      <span className="muted" style={{ fontSize: 12 }}>{sw.hint}</span>
+      <small className="muted">{sw.hint}</small>
     </div>
   );
 }
@@ -262,7 +267,8 @@ function KeyForm({ form, setForm, keys, japaneseKeyboard, japanese, save }) {
       <div className="key-capture">
         {form.key ? <Keycaps keys={chordCaps(form.key, japaneseKeyboard, t)} /> : <span className="muted">{recording ? k.recording : ""}</span>}
         <Button variant={recording ? "primary" : ""} onClick={() => setRecording(!recording)}>{recording ? k.recording : k.record}</Button>
-        <Select label={k.otherKeys} value="" options={[["", k.otherKeys], ...other.map((key) => [key, k.keyNames[key]])]}
+        <Select label={k.otherKeys} placeholder={k.otherKeys} value=""
+          options={other.map((key) => [key, k.keyNames[key]])}
           onChange={(key) => { if (key) { setRecording(false); set({ key }); } }} />
       </div>
       <label>{k.action}</label>
