@@ -63,9 +63,10 @@ it to pick a mode, turn on Secret mode or open Settings.
   </tr>
 </table>
 
-The switch key is Hankaku/Zenkaku on a Japanese keyboard and Alt+` on a US
-one (or Ctrl+Space, Ctrl+Shift+Space, or none). It cycles through the modes
-checked under **Settings → Keys & switching → Switch order**, in that order.
+The switch key is Hankaku/Zenkaku on a Japanese keyboard and Alt+\` on a US
+one, and can be set to Ctrl+Space, Ctrl+Shift+Space, any custom shortcut, or
+a standalone Shift, Alt or Ctrl tap under **Settings → Keys & switching**. It
+cycles through the modes checked under **Switch order**, in that order.
 On a Japanese keyboard, Henkan switches to Japanese, Muhenkan to English, and
 Hiragana to Japanese in hiragana (katakana with Shift).
 **Settings → Keys & switching → Key settings** makes the keys work like the
@@ -135,30 +136,32 @@ opens the candidate list for the phrase in focus.
 | F6–F8 | Hiragana, katakana, half-width katakana. |
 | F9, F10 | The letters you typed, full-width or as typed. |
 | Shift+letter | Starts English inside Japanese (NHKの, Windows11). |
+| Ctrl+F7 | Opens Quick Register to save the selected or recent word to your user dictionary. |
 | Henkan | With nothing typed, converts the selected text again. |
 | Ctrl+Backspace | Right after entering text, takes it back to the conversion. |
 | Ctrl+Delete | Stops suggesting a candidate TEKITO learned. |
 
-- **The whole sentence counts.** Conversion weighs which words go together
-  and reads on from the text before the caret (falling back to recently
-  committed text in apps that do not expose surrounding text), and a small
-  in-process neural language model picks the sentence that reads most
-  naturally.
+- **The whole sentence counts.** Conversion weighs how words fit together
+  along with the sentence before the cursor (or the sentence you just
+  committed), choosing the phrasing that reads most naturally.
 - **Slips fixed.** When the keys look like a slip of the finger (a
   neighboring key, a key dropped or doubled, two swapped), Space converts
   what you meant (arigayou → ありがとう). What you typed stays in the list.
-- **Practical candidate order.** Contextual choices and joined phrases
-  (きしゃにきいた → 記者に聞いた, 貴社に聞いた) stay near the top, while
-  hiragana, katakana and width variations are grouped cleanly at the end
-  (reachable right away with ↑).
+- **Joined phrases and typed forms at the end.** Contextual choices and
+  joined phrases (きしゃにきいた → 記者に聞いた, 貴社に聞いた) stay near the
+  top, while hiragana, katakana and width variations are grouped cleanly at
+  the end (reachable right away with ↑).
 - **Meanings beside the list.** The highlighted candidate's meaning shows
-  beside the list, so you can tell 初め from 始め. Slang such as エモい has
-  one too.
+  beside the list in Japanese or English, so you can tell 初め from 始め.
+  Slang such as エモい has one too.
 - **Katakana with its English.** Loanwords and names offer the English word
   too (ミーティング → meeting, グーグル → Google).
 - **Your words and your way.** The conversion you pick comes first next
-  time. Add your own words under **Settings → Dictionary & learning**, and
-  import words exported from Microsoft IME, Google Japanese Input or ATOK.
+  time, and words you piece together from other conversions are learned
+  automatically for matching contexts. Search, filter, pin or add words
+  (including readings with digits or symbols) under **Settings → Dictionary
+  & learning**, press **Ctrl+F7** while typing to register a word right
+  away, or import words from Microsoft IME, Google Japanese Input or ATOK.
 - **Words from files.** Words in TSV files (reading, tab, word) show as
   candidates as soon as a file changes, so a script of yours can keep words
   such as the weather up to date (**Settings → Dictionary & learning →
