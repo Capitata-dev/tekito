@@ -1958,6 +1958,21 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
     RequireText(JapaneseComposer::SpacedEnglish(L"GitHub", L"\u306B"), L" \u306B", "and against the text before");
     RequireText(JapaneseComposer::SpacedEnglish(L"", L"3\u6642\u3001iPhone15\u3092"), L"3\u6642\u3001iPhone15 \u3092",
                 "not by digits alone or punctuation");
+    RequireText(JapaneseComposer::SpacedEnglish(L"iPhone15", L"\u3092"), L" \u3092",
+                "alphanumeric English ending in digits still spaces before Japanese across commits");
+    RequireText(JapaneseComposer::SpacedEnglish(L"Windows11", L"\u6A19\u6E96\u306E"), L" \u6A19\u6E96\u306E",
+                "Windows11 before Japanese across commits");
+    RequireText(JapaneseComposer::SpacedEnglish(L"\u305D\u308C\u306F", L"OS"), L" OS",
+                "Japanese before English across commits");
+    RequireText(JapaneseComposer::SpacedEnglish(L"2026", L"\u5E74"), L"\u5E74",
+                "pure digits before Japanese stay unspaced across commits");
+    RequireText(JapaneseComposer::SpacedEnglish(L"\uFA11", L"OS"), L" OS",
+                "CJK compatibility ideograph before English spaces");
+    Require(JapaneseComposer::NeedsSpaceBeforeEnglish(L"\u305D\u308C\u306F") &&
+                !JapaneseComposer::NeedsSpaceBeforeEnglish(L"\u305D\u308C\u306F ") &&
+                !JapaneseComposer::NeedsSpaceBeforeEnglish(L"\u300C") &&
+                !JapaneseComposer::NeedsSpaceBeforeEnglish(L""),
+            "NeedsSpaceBeforeEnglish detects trailing Japanese letter");
     RequireText(JapaneseComposer::SpacedEnglish(L"", L"I want to go"), L"I want to go", "English stays");
     {
         // A chunk that reads both ways, Japanese in a Japanese sentence
@@ -2736,8 +2751,35 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
             "a number with commas and in kanji");
     Require(Contains(numbers, L"\x216F\x216D\x216D\x2169\x2169\x2169\x2160\x2164"), "a number in Roman numerals");
     Require(Contains(special.Numbers(L"１２"), L"十二") && Contains(special.Numbers(L"12"), L"\x216B") &&
-                Contains(special.Numbers(L"12"), L"\x246B"),
-            "twelve in kanji, as one Roman numeral and circled");
+                Contains(special.Numbers(L"12"), L"\x246B") && Contains(special.Numbers(L"12"), L"\x24EC") &&
+                Contains(special.Numbers(L"12"), L"\x247F"),
+            "twelve in kanji, as one Roman numeral, circled, black-circled and parenthesized");
+    Require(Contains(special.Numbers(L"0"), L"\x24EA") && Contains(special.Numbers(L"0"), L"\x24FF") &&
+                Contains(special.Numbers(L"1"), L"\x2776") && Contains(special.Numbers(L"1"), L"\x2474"),
+            "zero and one include black-circled and parenthesized forms");
+    {
+        const auto m0 = SpecialConversions::DecoratedNumbers(L"まる0");
+        Require(m0.size() >= 3 && m0[0] == L"\x24EA" && m0[1] == L"\x24FF" && m0[2] == L"丸0", "まる0 -> ⓪, ⓿, 丸0");
+        const auto m1 = SpecialConversions::DecoratedNumbers(L"まる1");
+        Require(m1.size() >= 3 && m1[0] == L"\x2460" && m1[1] == L"\x2776" && m1[2] == L"丸1", "まる1 -> ①, ❶, 丸1");
+        const auto mi = SpecialConversions::DecoratedNumbers(L"まるいち");
+        Require(!mi.empty() && mi[0] == L"\x2460", "まるいち -> ①");
+        const auto m50 = SpecialConversions::DecoratedNumbers(L"まる50");
+        Require(!m50.empty() && m50[0] == L"\x32BF", "まる50 -> ㊿");
+        const auto bm1 = SpecialConversions::DecoratedNumbers(L"くろまる1");
+        Require(bm1.size() >= 3 && bm1[0] == L"\x2776" && bm1[1] == L"\x2460" && bm1[2] == L"黒丸1",
+                "くろまる1 -> ❶, ①, 黒丸1");
+        const auto k1 = SpecialConversions::DecoratedNumbers(L"かっこ1");
+        Require(k1.size() >= 3 && k1[0] == L"\x2474" && k1[1] == L"(1)" && k1[2] == L"（1）", "かっこ1 -> ⑴, (1), （1）");
+        const auto k21 = SpecialConversions::DecoratedNumbers(L"かっこ21");
+        Require(k21.size() >= 2 && k21[0] == L"(21)" && k21[1] == L"（21）", "かっこ21 -> (21), （21）");
+        Require(SpecialConversions::DecoratedNumbers(L"まるいちにち").empty() &&
+                    SpecialConversions::DecoratedNumbers(L"かっこいい").empty() &&
+                    SpecialConversions::DecoratedNumbers(L"ろーま1").empty() &&
+                    SpecialConversions::DecoratedNumbers(L"まる51").empty() &&
+                    SpecialConversions::DecoratedNumbers(L"くろまる21").empty(),
+                "decorated numbers do not match ordinary words, Roman prefix, or out-of-range values");
+    }
     Require(Contains(special.Numbers(L"10000"), L"一万") && Contains(special.Numbers(L"120000000"), L"一億二千万"),
             "large numbers in kanji");
     {

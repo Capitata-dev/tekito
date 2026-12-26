@@ -223,6 +223,10 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
             phrases_.push_back({0, reading.size(), std::move(postal)});
             return;
         }
+        if (auto decorated = DecoratedNumberCandidates(reading); !decorated.empty()) {
+            phrases_.push_back({0, reading.size(), std::move(decorated)});
+            return;
+        }
     }
     // A slip in the keys was undone: English typed into it comes second.
     bool slipUndone = false;

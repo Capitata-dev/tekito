@@ -197,6 +197,8 @@ void JapaneseComposer::UpdateLive() {
             converted.push_back({0, reading.size(), std::move(sum)});
         } else if (auto postal = PostalCandidates(reading); !postal.empty()) {
             converted.push_back({0, reading.size(), std::move(postal)});
+        } else if (auto decorated = DecoratedNumberCandidates(reading); !decorated.empty()) {
+            converted.push_back({0, reading.size(), std::move(decorated)});
         }
     }
     if (converted.empty() && !rest.empty()) converted = ConvertReading(reading, settledLength_, context, words);

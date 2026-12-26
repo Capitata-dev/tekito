@@ -67,9 +67,13 @@ public:
     [[nodiscard]] std::vector<std::wstring> SingleKanji(std::wstring_view reading) const;
     // `digits` (half- or full-width) in its other forms: half- and
     // full-width, with commas, in kanji (千二百三十四, 一二三四, 壱阡弐百参拾四),
-    // as a Roman numeral (up to 3999) and circled (up to 50). Empty unless
-    // `digits` is all digits.
+    // as a Roman numeral (up to 3999), circled (up to 50), black-circled (up
+    // to 20), and parenthesized (1 to 20). Empty unless `digits` is all digits.
     [[nodiscard]] std::vector<std::wstring> Numbers(std::wstring_view digits) const;
+    // Prefixed number forms ("まる1" -> ①, ❶, 丸1; "くろまる1" -> ❶, ①, 黒丸1;
+    // "かっこ1" -> ⑴, (1), （1）), accepting ASCII/full-width digits or kana
+    // numbers ("まるいち", "かっこにじゅう"). Empty unless the whole reading matches.
+    [[nodiscard]] static std::vector<std::wstring> DecoratedNumbers(std::wstring_view reading);
     // An English number word in digits ("three": 3, "twenty-one": 21,
     // "two-hundred": 200), up to 999,999; nothing for any other word.
     [[nodiscard]] static std::optional<std::wstring> EnglishNumber(std::wstring_view word);

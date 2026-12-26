@@ -1204,6 +1204,23 @@ std::vector<PhraseCandidate> JapaneseComposer::PostalCandidates(std::wstring_vie
     return candidates;
 }
 
+std::vector<PhraseCandidate> JapaneseComposer::DecoratedNumberCandidates(std::wstring_view reading) const {
+    if (!specialOptions_.numbers) return {};
+    auto forms = SpecialConversions::DecoratedNumbers(reading);
+    if (forms.empty()) return {};
+    std::vector<PhraseCandidate> candidates;
+    candidates.reserve(forms.size() + 2);
+    for (auto& form : forms) {
+        candidates.push_back({std::move(form), 0, PhraseCandidate::Kind::Special, false});
+    }
+    for (auto& kana : KanaCandidates(reading)) {
+        const bool seen = std::any_of(candidates.begin(), candidates.end(),
+                                      [&](const PhraseCandidate& c) { return c.text == kana.text; });
+        if (!seen) candidates.push_back(std::move(kana));
+    }
+    return candidates;
+}
+
 void JapaneseComposer::PreferWordsWritten(std::vector<PhraseCandidate>& candidates) const {
     // A word written just before is likelier again than its homophones
     // (描くことが多い… then かく: 描く, not 書く). A candidate up to the

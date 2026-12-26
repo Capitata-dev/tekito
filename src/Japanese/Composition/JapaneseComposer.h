@@ -317,6 +317,9 @@ public:
     // against `before`: 今日は GitHub に push した. Not next to digits alone
     // or punctuation; English sentences stay as they are.
     [[nodiscard]] static std::wstring SpacedEnglish(std::wstring_view before, std::wstring_view text);
+    // Whether an English word started directly after `before` needs a leading
+    // space under the Japanese-English auto-spacing rule.
+    [[nodiscard]] static bool NeedsSpaceBeforeEnglish(std::wstring_view before) noexcept;
     // The user's words, for conversion and predictions; null for none.
     void SetUserDictionary(const JapaneseUserDictionary* user) noexcept { userDictionary_ = user; }
     // Dates for "きょう", numbers in kanji, symbols by reading and sums for
@@ -798,6 +801,8 @@ protected:
     [[nodiscard]] std::vector<PhraseCandidate> SumCandidates(std::wstring_view reading) const;
     // The addresses for a postal code (1000001 -> 東京都千代田区千代田), or nothing.
     [[nodiscard]] std::vector<PhraseCandidate> PostalCandidates(std::wstring_view reading) const;
+    // Prefixed number forms ("まる1" -> ①, "くろまる1" -> ❶, "かっこ1" -> ⑴).
+    [[nodiscard]] std::vector<PhraseCandidate> DecoratedNumberCandidates(std::wstring_view reading) const;
     // When the list opens: the phrase's keys with one slip undone, as more
     // candidates, so a slip the first choice kept is one pick away; for a
     // short input split into phrases, the whole input too ("hahimemashite":

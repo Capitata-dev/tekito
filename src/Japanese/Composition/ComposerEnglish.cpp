@@ -193,10 +193,25 @@ void JapaneseComposer::UpdateJoinedStart() const noexcept {
     converter_->SetAtSentenceStart(unlikely);
 }
 
+bool JapaneseComposer::NeedsSpaceBeforeEnglish(std::wstring_view before) noexcept {
+    return !before.empty() && IsJapaneseLetter(before.back());
+}
+
 std::wstring JapaneseComposer::SpacedEnglish(std::wstring_view before, std::wstring_view text) {
-    // The text with the character before it, to see the first boundary too.
+    // Keep the trailing ASCII word run from `before` (e.g. "Windows11",
+    // "iPhone15") plus its preceding char so cross-commit boundaries recognize
+    // alphanumeric words ending in digits, not just a single trailing char.
     std::wstring all;
-    if (!before.empty()) all.push_back(before.back());
+    if (!before.empty()) {
+        constexpr std::size_t kMaxBeforeContext = 64;
+        std::size_t take = before.size();
+        while (take > 0 && before.size() - take < kMaxBeforeContext && IsAsciiWordChar(before[take - 1])) --take;
+        if (take == before.size()) {
+            all.push_back(before.back());
+        } else {
+            all.append(before.substr(take));
+        }
+    }
     const std::size_t offset = all.size();
     all += text;
     // Whether the run of letters and digits around `i` has a letter.
