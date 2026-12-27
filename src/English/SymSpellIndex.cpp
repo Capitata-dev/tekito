@@ -9,26 +9,6 @@
 namespace tekito {
 namespace {
 
-// Emits every distinct string reachable by deleting 1..maxDepth characters
-// from `word` (any positions, any order), via depth-first deletion. `seen`
-// dedupes within one call so e.g. deleting position 0 then 2 and deleting
-// position 2 then 0 (which can coincide) is only emitted once.
-void CollectDeletes(std::string_view word, std::size_t remainingDepth,
-                    std::unordered_set<std::string>& seen,
-                    const std::function<void(const std::string&)>& emit) {
-    if (remainingDepth == 0) return;
-    for (std::size_t index = 0; index < word.size(); ++index) {
-        std::string variant;
-        variant.reserve(word.size() - 1);
-        variant.append(word.substr(0, index));
-        variant.append(word.substr(index + 1));
-        if (seen.insert(variant).second) {
-            emit(variant);
-            CollectDeletes(variant, remainingDepth - 1, seen, emit);
-        }
-    }
-}
-
 // FNV-1a, 32 bits.
 std::uint32_t HashOf(std::string_view text) noexcept {
     std::uint32_t hash = 2166136261u;
@@ -37,6 +17,38 @@ std::uint32_t HashOf(std::string_view text) noexcept {
         hash *= 16777619u;
     }
     return hash;
+}
+
+// Emits FNV-1a hashes of `word` and every 1..maxDepth deletion of `word`
+// without heap-allocating intermediate strings (word length is bounded in practice).
+void CollectDeleteHashes(std::string_view word, std::size_t maxDepth,
+                         std::vector<std::uint32_t>& hashes) {
+    hashes.push_back(HashOf(word));
+    if (maxDepth == 0 || word.empty()) return;
+
+    const std::size_t n = word.size();
+    // Depth 1: delete index i.
+    for (std::size_t i = 0; i < n; ++i) {
+        std::uint32_t h1 = 2166136261u;
+        for (std::size_t k = 0; k < n; ++k) {
+            if (k == i) continue;
+            h1 ^= static_cast<unsigned char>(word[k]);
+            h1 *= 16777619u;
+        }
+        hashes.push_back(h1);
+        if (maxDepth >= 2) {
+            // Depth 2: delete indices (i, j) with i < j (unique unordered pair).
+            for (std::size_t j = i + 1; j < n; ++j) {
+                std::uint32_t h2 = 2166136261u;
+                for (std::size_t k = 0; k < n; ++k) {
+                    if (k == i || k == j) continue;
+                    h2 ^= static_cast<unsigned char>(word[k]);
+                    h2 *= 16777619u;
+                }
+                hashes.push_back(h2);
+            }
+        }
+    }
 }
 
 }  // namespace
@@ -72,8 +84,6 @@ std::size_t BoundedEditDistance(std::string_view left, std::string_view right, s
             }
             best = std::min(best, current[column]);
         }
-        // No later row is below this one's least (a swap costs what the
-        // letter-for-letter path before it does), so past limit it stays.
         if (best > limit) return limit + 1;
         std::swap(beforePrevious, previous);
         std::swap(previous, current);
@@ -83,21 +93,40 @@ std::size_t BoundedEditDistance(std::string_view left, std::string_view right, s
 
 void SymSpellIndex::Build(std::vector<std::string> words) {
     words_ = std::move(words);
+    std::sort(words_.begin(), words_.end());
+    words_.erase(std::unique(words_.begin(), words_.end()), words_.end());
+
     postings_.clear();
     postings_.reserve(words_.size() * 40);
 
-    std::unordered_set<std::string> seenForWord;
+    std::vector<std::uint32_t> hashes;
+    hashes.reserve(128);
     for (std::uint32_t index = 0; index < words_.size(); ++index) {
-        const auto& word = words_[index];
-        postings_.push_back({HashOf(word), index});
-        seenForWord.clear();
-        seenForWord.insert(word);
-        CollectDeletes(word, kMaxSupportedDistance, seenForWord,
-                       [&](const std::string& variant) { postings_.push_back({HashOf(variant), index}); });
+        hashes.clear();
+        CollectDeleteHashes(words_[index], kMaxSupportedDistance, hashes);
+        std::sort(hashes.begin(), hashes.end());
+        hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
+        for (const auto h : hashes) postings_.push_back({h, index});
     }
     std::sort(postings_.begin(), postings_.end());
     postings_.erase(std::unique(postings_.begin(), postings_.end()), postings_.end());
     postings_.shrink_to_fit();
+}
+
+bool SymSpellIndex::Contains(std::string_view word) const noexcept {
+    if (words_.empty() || word.empty()) return false;
+    return std::binary_search(words_.begin(), words_.end(), word);
+}
+
+void SymSpellIndex::ForEachPrefix(std::string_view prefix, std::size_t maxResults,
+                                  const std::function<void(std::string_view)>& visitor) const {
+    if (words_.empty() || prefix.empty()) return;
+    auto it = std::lower_bound(words_.begin(), words_.end(), prefix);
+    std::size_t count = 0;
+    for (; it != words_.end() && it->starts_with(prefix); ++it) {
+        visitor(*it);
+        if (maxResults != 0 && ++count >= maxResults) return;
+    }
 }
 
 std::vector<std::string_view> SymSpellIndex::Lookup(std::string_view query,
@@ -106,31 +135,37 @@ std::vector<std::string_view> SymSpellIndex::Lookup(std::string_view query,
     if (words_.empty() || query.empty()) return results;
     maxDistance = std::min(maxDistance, kMaxSupportedDistance);
 
-    std::unordered_set<std::uint32_t> candidateIndices;
-    const auto considerBucket = [&](const std::string& key) {
-        const std::uint32_t hash = HashOf(key);
+    std::vector<std::uint32_t> queryHashes;
+    queryHashes.reserve(128);
+    CollectDeleteHashes(query, maxDistance, queryHashes);
+    std::sort(queryHashes.begin(), queryHashes.end());
+    queryHashes.erase(std::unique(queryHashes.begin(), queryHashes.end()), queryHashes.end());
+
+    std::vector<std::uint32_t> candidateIndices;
+    candidateIndices.reserve(256);
+    for (const auto hash : queryHashes) {
         auto it = std::lower_bound(postings_.begin(), postings_.end(), Posting{hash, 0});
-        for (; it != postings_.end() && it->hash == hash; ++it) candidateIndices.insert(it->word);
-    };
+        for (; it != postings_.end() && it->hash == hash; ++it) {
+            candidateIndices.push_back(it->word);
+        }
+    }
+    std::sort(candidateIndices.begin(), candidateIndices.end());
+    candidateIndices.erase(std::unique(candidateIndices.begin(), candidateIndices.end()),
+                           candidateIndices.end());
 
-    const std::string queryOwned(query);
-    considerBucket(queryOwned);
-    std::unordered_set<std::string> seenForQuery;
-    seenForQuery.insert(queryOwned);
-    CollectDeletes(queryOwned, maxDistance, seenForQuery,
-                   [&](const std::string& variant) { considerBucket(variant); });
-
+    const std::size_t qLen = query.size();
     std::vector<std::pair<std::size_t, std::string_view>> found;
-    found.reserve(candidateIndices.size());
+    found.reserve(std::min<std::size_t>(candidateIndices.size(), 128));
     for (const auto wordIndex : candidateIndices) {
         const auto& word = words_[wordIndex];
+        if (word.size() > qLen + maxDistance || qLen > word.size() + maxDistance) continue;
         const auto distance = BoundedEditDistance(query, word, maxDistance);
         if (distance <= maxDistance) found.emplace_back(distance, word);
     }
-    // Nearest first, so a caller that takes only so many keeps the closest;
-    // then by spelling, so the order is the same every run (candidateIndices
-    // is a hash set).
-    std::sort(found.begin(), found.end());
+    // Nearest first, then by spelling (candidateIndices is already sorted by
+    // word index, which is spelling order).
+    std::stable_sort(found.begin(), found.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
     results.reserve(found.size());
     for (const auto& [distance, word] : found) results.push_back(word);
     return results;

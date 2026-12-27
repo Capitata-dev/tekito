@@ -4,6 +4,7 @@
 #include "English/AutoApplyPolicy.h"
 #include "English/ConversionEngine.h"
 #include "English/CandidateEngine.h"
+#include "English/SpaceBoundaryPolicy.h"
 #include "Foundation/DataPacks.h"
 #include "EnglishTypingStudy.h"
 
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdint>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -160,12 +162,292 @@ LatencyStats Summarize(std::vector<double> samplesUs) {
     return stats;
 }
 
+struct BenchRow {
+    std::string category;
+    std::wstring typed;
+    std::wstring expected;
+    std::wstring leftContext;
+    std::wstring rightContext;
+};
+
+std::string NarrowUtf8(std::wstring_view text) {
+#if defined(_WIN32)
+    if (text.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                      nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                        out.data(), n, nullptr, nullptr);
+    return out;
+#else
+    return tekito::utf8::Encode(text);
+#endif
+}
+
+int RunAutoBench(const std::filesystem::path& benchPath, bool showMisses) {
+    std::ifstream file(benchPath, std::ios::binary);
+    if (!file) {
+        std::cerr << "Cannot open auto-bench file: " << benchPath << '\n';
+        return 2;
+    }
+    std::vector<BenchRow> rows;
+    std::string line;
+    std::getline(file, line);  // header
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        const auto f = SplitTsv(line);
+        if (f.size() < 5) continue;
+        rows.push_back({f[0], Wide(f[1]), Wide(f[2]), Wide(f[3]), Wide(f[4])});
+    }
+
+    tekito::CandidateEngine engine;
+    tekito::SpaceBoundaryPolicy spacePolicy;
+
+    struct Stats {
+        std::size_t total{0};
+        std::size_t autoPass{0};
+        std::size_t top1{0};
+        std::size_t top3{0};
+        std::size_t top5{0};
+        std::size_t recheckHit{0};
+        std::size_t falseFix{0};
+    };
+    std::map<std::string, Stats> byCat;
+    std::vector<double> fullWordUs;
+    std::vector<double> perKeyUs;
+    std::vector<double> recheckUs;
+
+    for (const auto& r : rows) {
+        auto& st = byCat[r.category];
+        st.total++;
+
+        if (r.category == "space_shift") {
+            // Left context ends with "<leftWord> ", current token is r.typed.
+            // Expected is "<fixedLeft> <fixedRight>".
+            tekito::ConversionRequest req;
+            req.rawText = r.typed;
+            req.context.precedingText = r.leftContext;
+            req.context.followingText = r.rightContext;
+            const auto t0 = Clock::now();
+            const auto res = engine.Convert(req);
+            fullWordUs.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
+            // Check if any candidate carries a wordBeforeMeant + text matching expected.
+            bool hit1 = false, hit3 = false, hitAuto = false;
+            for (std::size_t i = 0; i < res.candidates.size(); ++i) {
+                const auto& c = res.candidates[i];
+                const std::wstring combined = c.wordBeforeMeant + c.text;
+                if (combined == r.expected) {
+                    if (i == 0) hit1 = true;
+                    if (i < 3) hit3 = true;
+                    if (i == 0 && spacePolicy.SelectCorrection(r.typed, res.candidates).has_value()) hitAuto = true;
+                    break;
+                }
+            }
+            if (hitAuto) st.autoPass++;
+            if (hit1) st.top1++;
+            if (hit3) st.top3++;
+            if (showMisses && !hit3) {
+                std::cout << "  MISS [space_shift] \"" << NarrowUtf8(r.leftContext) << "|" << NarrowUtf8(r.typed)
+                          << "\" exp=\"" << NarrowUtf8(r.expected) << "\" top1=\""
+                          << (res.candidates.empty() ? "" : NarrowUtf8(res.candidates.front().text)) << "\"\n";
+            }
+            continue;
+        }
+
+        tekito::ConversionRequest req;
+        req.rawText = r.typed;
+        req.context.precedingText = r.leftContext;
+        req.context.followingText = r.rightContext;
+        if (r.category == "completion_context") {
+            req.options.completionEnabled = true;
+            req.options.nextWordPrediction = true;
+        }
+
+        const auto t0 = Clock::now();
+        const auto res = engine.Convert(req);
+        fullWordUs.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
+        g_sink += res.candidates.size();
+
+        // Measure per-keystroke latency on nonword_typo and safety_keep_raw
+        if (r.category == "nonword_typo" || r.category == "safety_keep_raw") {
+            for (std::size_t len = 1; len <= r.typed.size(); ++len) {
+                auto pk = req;
+                pk.rawText = r.typed.substr(0, len);
+                const auto kt0 = Clock::now();
+                const auto pres = engine.Convert(pk);
+                perKeyUs.push_back(std::chrono::duration<double, std::micro>(Clock::now() - kt0).count());
+                g_sink += pres.candidates.size();
+            }
+        }
+
+        const auto spaceSel = spacePolicy.SelectCorrection(r.typed, res.candidates);
+        const std::wstring spaceOut = spaceSel ? res.candidates[*spaceSel].text : r.typed;
+
+        if (r.category == "safety_keep_raw") {
+            if (spaceOut != r.typed) {
+                st.falseFix++;
+                if (showMisses) {
+                    std::cout << "  FALSE_FIX [safety] \"" << NarrowUtf8(r.typed) << "\" -> \""
+                              << NarrowUtf8(spaceOut) << "\"\n";
+                }
+            } else {
+                st.autoPass++;
+            }
+            continue;
+        }
+
+        if (r.category == "completion_context") {
+            // Rank completions excluding original raw prefix
+            std::size_t rank = 0;
+            bool hit1 = false, hit3 = false, hit5 = false;
+            for (const auto& c : res.candidates) {
+                if (c.isOriginal || c.text == r.typed) continue;
+                if (c.text == r.expected) {
+                    if (rank == 0) hit1 = true;
+                    if (rank < 3) hit3 = true;
+                    if (rank < 5) hit5 = true;
+                    break;
+                }
+                rank++;
+            }
+            if (hit1) st.top1++;
+            if (hit3) st.top3++;
+            if (hit5) st.top5++;
+            if (showMisses && !hit3) {
+                std::cout << "  MISS [completion] \"" << NarrowUtf8(r.leftContext) << "[" << NarrowUtf8(r.typed)
+                          << "]\" exp=\"" << NarrowUtf8(r.expected) << "\" top1=\""
+                          << (res.candidates.size() > 1 ? NarrowUtf8(res.candidates[1].text) : "") << "\"\n";
+            }
+            continue;
+        }
+
+        if (spaceOut == r.expected) st.autoPass++;
+        for (std::size_t i = 0; i < res.candidates.size(); ++i) {
+            if (res.candidates[i].text == r.expected) {
+                if (i == 0) st.top1++;
+                if (i < 3) st.top3++;
+                if (i < 5) st.top5++;
+                break;
+            }
+        }
+        if (r.category == "realword_context") {
+            const auto rt0 = Clock::now();
+            const auto rc = engine.Recheck(r.typed, r.leftContext, r.rightContext);
+            recheckUs.push_back(std::chrono::duration<double, std::micro>(Clock::now() - rt0).count());
+            if (rc && *rc == r.expected) st.recheckHit++;
+            if (showMisses && !(rc && *rc == r.expected) && spaceOut != r.expected) {
+                std::cout << "  MISS [realword] \"" << NarrowUtf8(r.leftContext) << "[" << NarrowUtf8(r.typed)
+                          << "]" << NarrowUtf8(r.rightContext) << "\" exp=\"" << NarrowUtf8(r.expected)
+                          << "\" recheck=\"" << (rc ? NarrowUtf8(*rc) : "-") << "\"\n";
+            }
+        } else if (showMisses && spaceOut != r.expected) {
+            std::cout << "  MISS [" << r.category << "] \"" << NarrowUtf8(r.typed) << "\" exp=\""
+                      << NarrowUtf8(r.expected) << "\" space=\"" << NarrowUtf8(spaceOut)
+                      << "\" top1=\"" << (res.candidates.empty() ? "" : NarrowUtf8(res.candidates.front().text)) << "\"\n";
+        }
+    }
+
+    const auto pct = [](std::size_t a, std::size_t b) {
+        return b ? (100.0 * static_cast<double>(a) / static_cast<double>(b)) : 0.0;
+    };
+    std::cout << std::fixed << std::setprecision(1);
+    std::cout << "=== TEKITO English Auto 5-Axis Benchmark (" << rows.size() << " cases) ===\n";
+    for (const auto& [cat, s] : byCat) {
+        if (cat == "safety_keep_raw") {
+            std::cout << "  " << std::left << std::setw(20) << cat
+                      << "safe=" << s.autoPass << "/" << s.total << " (" << pct(s.autoPass, s.total) << "%)"
+                      << "  false_fix=" << s.falseFix << "\n";
+        } else if (cat == "realword_context") {
+            std::cout << "  " << std::left << std::setw(20) << cat
+                      << "space=" << s.autoPass << "/" << s.total << " (" << pct(s.autoPass, s.total) << "%)"
+                      << "  recheck=" << s.recheckHit << "/" << s.total << " (" << pct(s.recheckHit, s.total) << "%)"
+                      << "  top3=" << s.top3 << "/" << s.total << " (" << pct(s.top3, s.total) << "%)"
+                      << "  top5=" << s.top5 << "/" << s.total << " (" << pct(s.top5, s.total) << "%)\n";
+        } else if (cat == "completion_context") {
+            std::cout << "  " << std::left << std::setw(20) << cat
+                      << "top1=" << s.top1 << "/" << s.total << " (" << pct(s.top1, s.total) << "%)"
+                      << "  top3=" << s.top3 << "/" << s.total << " (" << pct(s.top3, s.total) << "%)"
+                      << "  top5=" << s.top5 << "/" << s.total << " (" << pct(s.top5, s.total) << "%)\n";
+        } else {
+            std::cout << "  " << std::left << std::setw(20) << cat
+                      << "space=" << s.autoPass << "/" << s.total << " (" << pct(s.autoPass, s.total) << "%)"
+                      << "  top1=" << s.top1 << "/" << s.total << " (" << pct(s.top1, s.total) << "%)"
+                      << "  top3=" << s.top3 << "/" << s.total << " (" << pct(s.top3, s.total) << "%)\n";
+        }
+    }
+    const auto fw = Summarize(fullWordUs);
+    const auto pk = Summarize(perKeyUs);
+    const auto rc = Summarize(recheckUs);
+    std::cout << "  latency full_word:  p50=" << fw.p50 << "us  p95=" << fw.p95 << "us  p99=" << fw.p99 << "us (n=" << fw.samples << ")\n";
+    std::cout << "  latency per_key:    p50=" << pk.p50 << "us  p95=" << pk.p95 << "us  p99=" << pk.p99 << "us (n=" << pk.samples << ")\n";
+    std::cout << "  latency recheck:    p50=" << rc.p50 << "us  p95=" << rc.p95 << "us  p99=" << rc.p99 << "us (n=" << rc.samples << ")\n";
+    return 0;
+}
+
+int RunRecheckClean(const std::filesystem::path& sentencesPath, bool showMisses) {
+    std::ifstream file(sentencesPath, std::ios::binary);
+    if (!file) {
+        std::cerr << "Cannot open sentences file: " << sentencesPath << '\n';
+        return 2;
+    }
+    tekito::CandidateEngine engine;
+    std::size_t totalWords = 0;
+    std::size_t falseOffers = 0;
+    std::vector<double> latUs;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto tab = line.find('\t');
+        const std::wstring sent = Wide(tab == std::string::npos ? line : line.substr(tab + 1));
+        struct Span { std::size_t start; std::size_t len; };
+        std::vector<Span> spans;
+        for (std::size_t i = 0; i < sent.size();) {
+            if (std::iswalpha(sent[i])) {
+                std::size_t j = i;
+                while (j < sent.size() && (std::iswalpha(sent[j]) || sent[j] == L'\'')) ++j;
+                spans.push_back({i, j - i});
+                i = j;
+            } else {
+                ++i;
+            }
+        }
+        for (std::size_t idx = 1; idx < spans.size(); ++idx) {
+            const auto& sp = spans[idx];
+            const std::wstring_view word(sent.data() + sp.start, sp.len);
+            const std::wstring_view left(sent.data(), sp.start);
+            const std::wstring_view right(sent.data() + sp.start + sp.len, sent.size() - (sp.start + sp.len));
+            ++totalWords;
+            const auto t0 = Clock::now();
+            const auto rc = engine.Recheck(word, left, right);
+            latUs.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
+            if (rc && *rc != word) {
+                ++falseOffers;
+                if (showMisses) {
+                    std::cout << "  FALSE_RECHECK: \"" << NarrowUtf8(left) << "[" << NarrowUtf8(word)
+                              << "->" << NarrowUtf8(*rc) << "]" << NarrowUtf8(right) << "\"\n";
+                }
+            }
+        }
+    }
+    const auto st = Summarize(latUs);
+    std::cout << std::fixed << std::setprecision(2);
+    std::cout << "=== Recheck Clean-Text Safety (" << totalWords << " words) ===\n"
+              << "  false_offers=" << falseOffers << "/" << totalWords
+              << " (" << (totalWords ? 100.0 * static_cast<double>(falseOffers) / static_cast<double>(totalWords) : 0.0) << "%)"
+              << "  latency p50=" << st.p50 << "us p95=" << st.p95 << "us\n";
+    return 0;
+}
+
 std::string BucketKey(const Row& row) { return row.source + "/" + row.category; }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     std::filesystem::path corpusPath;
+    std::filesystem::path autoBenchPath;
+    std::filesystem::path recheckCleanPath;
+    bool showBenchMisses = false;
     std::string splitFilter = "test";
     std::size_t latencySampleSize = 200;
     std::size_t maxRows = 0;  // 0 = unlimited
@@ -204,6 +486,12 @@ int main(int argc, char** argv) {
             study.writeWords = argv[++index];
         } else if (arg == "--next-word") {
             study.nextWord = true;
+        } else if (arg == "--auto-bench" && index + 1 < argc) {
+            autoBenchPath = argv[++index];
+        } else if (arg == "--recheck-clean" && index + 1 < argc) {
+            recheckCleanPath = argv[++index];
+        } else if (arg == "--show-misses") {
+            showBenchMisses = true;
         } else if (arg == "--show-examples" && index + 1 < argc) {
             study.showExamples = static_cast<std::size_t>(std::stoul(argv[++index]));
         } else {
@@ -212,7 +500,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (corpusPath.empty() && study.sentences.empty() && study.probe.empty() && study.typed.empty()) {
+    if (corpusPath.empty() && autoBenchPath.empty() && recheckCleanPath.empty() && study.sentences.empty() && study.probe.empty() && study.typed.empty()) {
         usage();
         return 2;
     }
@@ -223,6 +511,12 @@ int main(int argc, char** argv) {
         std::cerr << "TEKITO_DATA_PACK_DIR does not point at a valid data pack directory ("
                   << dataPackRoot << "). Set it to the repository's data/ directory.\n";
         return 2;
+    }
+    if (!autoBenchPath.empty()) {
+        return RunAutoBench(autoBenchPath, showBenchMisses);
+    }
+    if (!recheckCleanPath.empty()) {
+        return RunRecheckClean(recheckCleanPath, showBenchMisses);
     }
     if (!study.sentences.empty() || !study.probe.empty() || !study.typed.empty()) {
         study.corpus = corpusPath;

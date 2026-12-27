@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +28,11 @@ public:
     void Build(std::vector<std::string> words);
 
     [[nodiscard]] bool IsBuilt() const noexcept { return !words_.empty(); }
+
+    // Exact lookup and prefix enumeration against the sorted in-memory word list.
+    [[nodiscard]] bool Contains(std::string_view word) const noexcept;
+    void ForEachPrefix(std::string_view prefix, std::size_t maxResults,
+                       const std::function<void(std::string_view)>& visitor) const;
 
     // Returns indexed words within maxDistance (<= kMaxSupportedDistance) of
     // query, deduplicated, nearest first; the caller ranks results.

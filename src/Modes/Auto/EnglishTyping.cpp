@@ -462,6 +462,24 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
     case Kind::NextCandidate:
     case Kind::PreviousCandidate:
     case Kind::CandidateSelection: {
+        // Clicking an already-highlighted candidate commits it immediately (matching
+        // mouse-only expectations while preserving single-click preview and Esc undo).
+        if (input.kind == Kind::CandidateSelection && machine_.IsCandidateNavigationActive() &&
+            machine_.SelectedIndex() == input.candidateIndex && input.candidateIndex < candidates.size()) {
+            const auto rawBefore = raw_;
+            const std::wstring shownWord = ShownWord();
+            LearnDecision(input.candidateIndex);
+            LearnSocialSelection(candidates[input.candidateIndex]);
+            const auto action = machine_.OnSpace();
+            if (action.kind == ActionKind::CommitAndStartNext) {
+                LearnKept(rawBefore, shownWord, true);
+                LeaveWord(rawBefore, action.text);
+                if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
+                document.HideCandidates();
+                raw_.clear();
+                return EnglishOutcome::Taken;
+            }
+        }
         InputAction action;
         if (input.kind == Kind::CandidateSelection) {
             if (input.candidateIndex < candidates.size()) LearnSocialSelection(candidates[input.candidateIndex]);

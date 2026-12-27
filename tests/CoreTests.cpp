@@ -856,6 +856,19 @@ void TestEnglishTyping() {
                     document.text == L"I have to run the",
                 "and Enter keeps it");
 
+        // Second click on the already-highlighted candidate commits it with space.
+        StringDocument clicked;
+        clicked.text = L"I have to ";
+        type(typing, clicked, L"urn");
+        (void)typing.Handle(clicked, input(Kind::Convert));
+        type(typing, clicked, L"the");
+        Require(typing.Handle(clicked, pick) == tekito::EnglishOutcome::Taken &&
+                    clicked.text == L"I have to run " && clicked.composition == L"the",
+                "first click previews the candidate");
+        Require(typing.Handle(clicked, pick) == tekito::EnglishOutcome::Taken &&
+                    clicked.composition.empty() && clicked.text == L"I have to run the ",
+                "second click on the highlighted candidate commits it with space");
+
         tekito::EnglishTyping off;
         off.SetEngine(&engine);
         tekito::EnglishTypingOptions options;
@@ -3724,6 +3737,82 @@ void TestSettingsCodeDecode() {
             "invalid settings code is rejected");
 }
 
+void TestEnglishAutoBoost() {
+    // Installed-pack integration tests for space-shift, bigram splits,
+    // domain safety, data-driven homophone/PMI Recheck, and context completions.
+    const auto dataRoot = tekito::DataPackRoot();
+    if (dataRoot.empty() ||
+        !std::filesystem::exists(tekito::FindDataPack(dataRoot, L"standard-english") / L"lexicon.txt")) {
+        return;
+    }
+    tekito::CandidateEngine engine;
+    tekito::SpaceBoundaryPolicy spacePolicy;
+
+    const auto spaceResult = [&](std::wstring_view typed, std::wstring_view left = {},
+                                 std::wstring_view right = {}) {
+        tekito::ConversionRequest req;
+        req.rawText = std::wstring(typed);
+        req.context.precedingText = std::wstring(left);
+        req.context.followingText = std::wstring(right);
+        const auto res = engine.Convert(req);
+        const auto pick = spacePolicy.SelectCorrection(typed, res.candidates);
+        return pick ? (res.candidates[*pick].wordBeforeMeant + res.candidates[*pick].text)
+                    : std::wstring(typed);
+    };
+
+    // Space-position shift
+    Require(spaceResult(L"he", L"Saved int ") == L"in the", "space shift fixes int he -> in the");
+    Require(spaceResult(L"dthe", L"Fast an ") == L"and the", "space shift fixes an dthe -> and the");
+    Require(spaceResult(L"dbe", L"That woul ") == L"would be", "space shift fixes woul dbe -> would be");
+    Require(spaceResult(L"efile", L"Open th ") == L"the file", "space shift fixes th efile -> the file");
+
+    // Bigram 2-word and 3-word splits vs technical compound/acronym safety
+    Require(spaceResult(L"thankyou", L"Please say ") == L"thank you", "bigram split fixes thankyou -> thank you");
+    Require(spaceResult(L"aswell", L"We tested release ") == L"as well", "bigram split fixes aswell -> as well");
+    Require(spaceResult(L"asfaras", L"Good ") == L"as far as", "3-word run-together fixes asfaras -> as far as");
+    for (const auto* safe : {L"safetensors", L"dotfiles", L"changelog", L"tokenizer", L"tsf", L"simd", L"wip", L"cannot", L"signup"}) {
+        Require(spaceResult(safe, L"Use ") == safe, "technical term/compound/acronym stays untouched on Space");
+    }
+
+    // Data-driven Homophone + Apostrophe + PMI Recheck
+    Require(engine.Recheck(L"there", L"We visited ", L" office yesterday") == L"their",
+            "Recheck catches there -> their");
+    Require(engine.Recheck(L"its", L"I think ", L" going to rain today") == L"it's",
+            "Recheck catches its -> it's");
+    Require(engine.Recheck(L"it's", L"The dog wagged ", L" tail happily") == L"its",
+            "Recheck catches it's -> its");
+    Require(engine.Recheck(L"then", L"This build is faster ", L" the old one") == L"than",
+            "Recheck catches then -> than");
+    Require(engine.Recheck(L"desert", L"We ordered cake for ", L" tonight") == L"dessert",
+            "Recheck catches desert -> dessert using PMI tie");
+    Require(engine.Recheck(L"break", L"Press the ", L" pedal gently") == L"brake",
+            "Recheck catches break -> brake using homophone + PMI");
+    Require(engine.Recheck(L"weather", L"Tell me ", L" you can attend") == L"whether",
+            "Recheck catches weather -> whether");
+    Require(engine.Recheck(L"cant", L"I ", L" believe how fast it is") == L"can't",
+            "Recheck catches cant -> can't");
+    Require(!engine.Recheck(L"send", L"I will ", L" you the report").has_value(),
+            "Recheck leaves clean English sentence untouched");
+    Require(!engine.Recheck(L"logs", L"Let me check the ", L" and get back to you").has_value(),
+            "Recheck does not rewrite valid noun logs -> legs");
+
+    // Context-ranked completion
+    tekito::ConversionRequest compReq;
+    compReq.rawText = L"vul";
+    compReq.context.precedingText = L"We fixed a critical ";
+    compReq.options.completionEnabled = true;
+    compReq.options.nextWordPrediction = true;
+    const auto compRes = engine.Convert(compReq);
+    bool foundVulTop3 = false;
+    std::size_t rank = 0;
+    for (const auto& c : compRes.candidates) {
+        if (c.isOriginal || c.text == L"vul") continue;
+        if (c.text == L"vulnerability" && rank < 3) foundVulTop3 = true;
+        ++rank;
+    }
+    Require(foundVulTop3, "context completion promotes vulnerability after 'We fixed a critical '");
+}
+
 int main() {
     TestKeymap();
     TestRunTogether();
@@ -3788,6 +3877,7 @@ int main() {
     TestSqliteUserDictionaryRepository();
     TestSqliteUserSettingsRepository();
     TestSettingsCodeDecode();
+    TestEnglishAutoBoost();
     TestRuntimeModeState();
     std::cout << "All TEKITO core tests passed.\n";
     return 0;

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <cwctype>
 #include <fstream>
 #include <string_view>
@@ -119,24 +120,33 @@ struct ContextScoreEntry {
 };
 
 template <typename IndexRow>
-std::vector<ContextScoreEntry> ReadContextBucket(std::ifstream& input,
+std::vector<ContextScoreEntry> ReadContextBucket(const MappedFile& file,
                                                   const std::vector<IndexRow>& index,
                                                   std::string_view context) noexcept {
     std::vector<ContextScoreEntry> entries;
-    if (context.empty() || index.empty() || !input.is_open()) return entries;
+    if (context.empty() || index.empty() || file.Size() == 0) return entries;
     try {
-        input.clear();
-        input.seekg(static_cast<std::streamoff>(StartAt(index, context)->offset), std::ios::beg);
-        std::string line;
-        while (std::getline(input, line)) {
+        const auto* base = reinterpret_cast<const char*>(file.Data());
+        const std::size_t size = file.Size();
+        std::size_t pos = static_cast<std::size_t>(StartAt(index, context)->offset);
+        if (pos >= size) return entries;
+        while (pos < size) {
+            const char* nl = static_cast<const char*>(std::memchr(base + pos, '\n', size - pos));
+            const std::size_t end = nl ? static_cast<std::size_t>(nl - base) : size;
+            std::string_view line(base + pos, end - pos);
+            pos = nl ? end + 1 : size;
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
             const auto firstEnd = line.find('\t');
-            const auto secondEnd = line.find('\t', firstEnd + 1);
-            if (firstEnd == std::string::npos || secondEnd == std::string::npos) continue;
-            const auto rowContext = std::string_view(line).substr(0, firstEnd);
+            if (firstEnd == std::string_view::npos) continue;
+            const auto rowContext = line.substr(0, firstEnd);
             if (rowContext < context) continue;
             if (rowContext > context) break;
-            entries.push_back({line.substr(firstEnd + 1, secondEnd - firstEnd - 1),
-                               std::stod(line.substr(secondEnd + 1))});
+            const auto secondEnd = line.find('\t', firstEnd + 1);
+            if (secondEnd == std::string_view::npos) continue;
+            double score = 0.0;
+            const auto scoreSv = line.substr(secondEnd + 1);
+            std::from_chars(scoreSv.data(), scoreSv.data() + scoreSv.size(), score);
+            entries.push_back({std::string(line.substr(firstEnd + 1, secondEnd - firstEnd - 1)), score});
         }
     } catch (...) {
         entries.clear();
@@ -240,8 +250,7 @@ bool ExternalFrequencyProvider::CommonWordStartsWith(std::wstring_view prefix, d
 ExternalPhraseContextProvider::ExternalPhraseContextProvider(std::filesystem::path path)
     : path_(AbsolutePath(std::move(path), DataPackRoot())), indexPath_(RuntimeIndexPath(path_)) {
     std::vector<std::pair<std::string, std::uint64_t>> rows;
-    dataFile_.open(path_, std::ios::binary);
-    loaded_ = !path_.empty() && static_cast<bool>(dataFile_) &&
+    loaded_ = !path_.empty() && mappedFile_.Open(path_) &&
               LoadIndexFile(indexPath_, kPhraseHeader, rows);
     if (loaded_) index_ = ConvertRows<IndexRow>(rows);
 }
@@ -346,7 +355,7 @@ const std::vector<ExternalPhraseContextProvider::ScoreEntry>& ExternalPhraseCont
         return cached->second.entries;
     }
 
-    auto loaded = ReadContextBucket(dataFile_, index_, asciiContext);
+    auto loaded = ReadContextBucket(mappedFile_, index_, asciiContext);
     const auto bytes = ContextBucketBytes(asciiContext, loaded);
     if (bytes > kContextCacheBudgetBytes) {
         uncachedBucket_.clear();

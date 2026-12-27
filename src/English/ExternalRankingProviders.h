@@ -77,7 +77,7 @@ private:
     std::filesystem::path path_;
     std::filesystem::path indexPath_;
     std::vector<IndexRow> index_;
-    mutable std::ifstream dataFile_;
+    MappedFile mappedFile_;
     mutable std::mutex dataFileMutex_;
     mutable std::list<std::string> contextLru_;
     mutable std::unordered_map<std::string, CachedContextBucket> contextCache_;

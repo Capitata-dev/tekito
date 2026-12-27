@@ -1,11 +1,10 @@
 #pragma once
 
 #include "English/LexiconProvider.h"
+#include "Foundation/MappedFile.h"
 
 #include <filesystem>
 #include <cstdint>
-#include <fstream>
-#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -35,8 +34,7 @@ private:
     std::filesystem::path path_;
     std::filesystem::path indexPath_;
     std::vector<IndexRow> index_;
-    mutable std::ifstream dataFile_;
-    mutable std::mutex dataFileMutex_;
+    MappedFile mappedFile_;
     std::uint32_t sourceFlags_{CandidateSourceTekitoOwnedSlang};
     bool loaded_{false};
 };

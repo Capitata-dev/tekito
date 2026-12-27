@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -107,19 +108,25 @@ ExternalLexiconProvider::ExternalLexiconProvider(std::filesystem::path path)
     : path_(AbsolutePath(std::move(path), DataPackRoot())), indexPath_(IndexPath(path_)) {
     if (path_.empty() || indexPath_.empty()) return;
 
-    dataFile_.open(path_, std::ios::binary);
-    loaded_ = static_cast<bool>(dataFile_) && LoadIndex();
+    loaded_ = mappedFile_.Open(path_) && LoadIndex();
     if (loaded_) BuildSymSpellIndex();
 }
 
 void ExternalLexiconProvider::BuildSymSpellIndex() noexcept {
     try {
-        std::ifstream input(path_, std::ios::binary);
-        if (!input) return;
+        const auto* base = reinterpret_cast<const char*>(mappedFile_.Data());
+        const std::size_t size = mappedFile_.Size();
+        if (!base || size == 0) return;
 
         std::vector<std::string> words;
-        std::string line;
-        while (std::getline(input, line)) {
+        words.reserve(size / 10);
+        std::size_t pos = 0;
+        while (pos < size) {
+            const char* nl = static_cast<const char*>(std::memchr(base + pos, '\n', size - pos));
+            const std::size_t end = nl ? static_cast<std::size_t>(nl - base) : size;
+            std::string_view line(base + pos, end - pos);
+            pos = nl ? end + 1 : size;
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
             const auto token = FirstToken(line);
             if (!IsWord(token)) continue;
             words.push_back(LowerAsciiString(token));
@@ -127,7 +134,7 @@ void ExternalLexiconProvider::BuildSymSpellIndex() noexcept {
         if (!words.empty()) symSpellIndex_.Build(std::move(words));
     } catch (...) {
         // A fuzzy index is an optimization; Kind::Candidate falls back to the
-        // disk-streaming scan below when it is unavailable.
+        // mapped scan below when it is unavailable.
     }
 }
 
@@ -226,26 +233,24 @@ std::span<const LexiconEntry> ExternalLexiconProvider::Entries() const noexcept 
 }
 
 void ExternalLexiconProvider::Visit(const Visitor& visitor) const {
-    // Visit is intentionally retained for import/test tooling. Runtime
-    // candidate generation uses Find(), which requires the local index.
-    try {
-        std::lock_guard lock(dataFileMutex_);
-        if (!dataFile_.is_open()) return;
-        dataFile_.clear();
-        dataFile_.seekg(0);
-        std::string line;
-        while (std::getline(dataFile_, line)) {
-            const auto token = FirstToken(line);
-            if (!IsWord(token)) continue;
-            const auto word = LowerAscii(token);
-            const LexiconEntry entry{word, {}, SemanticLabel::Original,
-                                     SemanticLabel::None, true, true,
-                                     CandidatePolicyNone, CandidatePolicyNone,
-                                     CandidateSourceExternalLexicon};
-            visitor(entry);
-        }
-    } catch (...) {
-        // An unreadable optional pack behaves like an empty import source.
+    if (!loaded_) return;
+    const auto* base = reinterpret_cast<const char*>(mappedFile_.Data());
+    const std::size_t size = mappedFile_.Size();
+    std::size_t pos = 0;
+    while (pos < size) {
+        const char* nl = static_cast<const char*>(std::memchr(base + pos, '\n', size - pos));
+        const std::size_t end = nl ? static_cast<std::size_t>(nl - base) : size;
+        std::string_view line(base + pos, end - pos);
+        pos = nl ? end + 1 : size;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        const auto token = FirstToken(line);
+        if (!IsWord(token)) continue;
+        const auto word = LowerAscii(token);
+        const LexiconEntry entry{word, {}, SemanticLabel::Original,
+                                 SemanticLabel::None, true, true,
+                                 CandidatePolicyNone, CandidatePolicyNone,
+                                 CandidateSourceExternalLexicon};
+        visitor(entry);
     }
 }
 
@@ -254,11 +259,6 @@ void ExternalLexiconProvider::Find(const LexiconQuery& query, const Visitor& vis
     const auto key = ToAscii(query.text);
     if (key.empty()) return;
 
-    // Below 3 characters, a 2-delete SymSpell query collides with a very large
-    // share of the dictionary (most words reduce to some 0-1 character string
-    // within 2 deletions), so the candidate pool it has to verify balloons and
-    // latency with it; at one edit it stays small. A 2-edit query that short
-    // keeps the disk-streaming scan below, bounded by the first character.
     if (query.nearSlip && symSpellIndex_.IsBuilt()) return;
     if (query.kind == LexiconQuery::Kind::Candidate && symSpellIndex_.IsBuilt() &&
         (key.size() > 2 || query.maxDistance < 2)) {
@@ -282,44 +282,43 @@ void ExternalLexiconProvider::Find(const LexiconQuery& query, const Visitor& vis
         [](std::string_view value, const IndexRow& row) { return value < row.firstWord; });
     const auto start = it == index_.begin() ? index_.begin() : std::prev(it);
 
-    try {
-        std::lock_guard lock(dataFileMutex_);
-        if (!dataFile_.is_open()) return;
-        dataFile_.clear();
-        dataFile_.seekg(static_cast<std::streamoff>(start->offset), std::ios::beg);
-        if (!dataFile_) return;
+    const auto* base = reinterpret_cast<const char*>(mappedFile_.Data());
+    const std::size_t size = mappedFile_.Size();
+    std::size_t pos = static_cast<std::size_t>(start->offset);
+    if (pos >= size) return;
 
-        std::size_t resultCount = 0;
-        std::string line;
-        while (std::getline(dataFile_, line)) {
-            const auto token = FirstToken(line);
-            if (!IsWord(token)) continue;
-            const auto word = LowerAsciiString(token);
-            const bool match = query.kind == LexiconQuery::Kind::Exact
-                                   ? word == key
-                                   : query.kind == LexiconQuery::Kind::Candidate
-                                         ? (!key.empty() && word.front() == key.front() && Near(word, key, query.maxDistance))
-                                         : StartsWith(word, key);
-            if (match) {
-                const auto ownedWord = LowerAscii(token);
-                const LexiconEntry entry{ownedWord, {}, SemanticLabel::Original,
-                                         SemanticLabel::None, true, true,
-                                         CandidatePolicyNone, CandidatePolicyNone,
-                                         CandidateSourceExternalLexicon};
-                visitor(entry);
-                ++resultCount;
-                if (query.maxResults != 0 && resultCount >= query.maxResults) return;
-            }
-            if (query.kind == LexiconQuery::Kind::Exact && word > key) return;
-            if (query.kind == LexiconQuery::Kind::Candidate &&
-                (!key.empty() && word.front() > key.front())) return;
-            if (query.kind == LexiconQuery::Kind::Prefix && word > key &&
-                !StartsWith(word, key)) {
-                return;
-            }
+    std::size_t resultCount = 0;
+    while (pos < size) {
+        const char* nl = static_cast<const char*>(std::memchr(base + pos, '\n', size - pos));
+        const std::size_t end = nl ? static_cast<std::size_t>(nl - base) : size;
+        std::string_view line(base + pos, end - pos);
+        pos = nl ? end + 1 : size;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        const auto token = FirstToken(line);
+        if (!IsWord(token)) continue;
+        const auto word = LowerAsciiString(token);
+        const bool match = query.kind == LexiconQuery::Kind::Exact
+                               ? word == key
+                               : query.kind == LexiconQuery::Kind::Candidate
+                                     ? (!key.empty() && word.front() == key.front() && Near(word, key, query.maxDistance))
+                                     : StartsWith(word, key);
+        if (match) {
+            const auto ownedWord = LowerAscii(token);
+            const LexiconEntry entry{ownedWord, {}, SemanticLabel::Original,
+                                     SemanticLabel::None, true, true,
+                                     CandidatePolicyNone, CandidatePolicyNone,
+                                     CandidateSourceExternalLexicon};
+            visitor(entry);
+            ++resultCount;
+            if (query.maxResults != 0 && resultCount >= query.maxResults) return;
         }
-    } catch (...) {
-        // An unreadable optional pack behaves like an empty query result.
+        if (query.kind == LexiconQuery::Kind::Exact && word > key) return;
+        if (query.kind == LexiconQuery::Kind::Candidate &&
+            (!key.empty() && word.front() > key.front())) return;
+        if (query.kind == LexiconQuery::Kind::Prefix && word > key &&
+            !StartsWith(word, key)) {
+            return;
+        }
     }
 }
 

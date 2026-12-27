@@ -6,7 +6,9 @@
 #include "English/ExternalLexiconProvider.h"
 #include "English/ExternalRankingProviders.h"
 #include "English/ExternalSlangProvider.h"
+#include "English/HomophoneIndex.h"
 #include "English/MisspellingProvider.h"
+#include "English/PairContext.h"
 #include "English/RunTogether.h"
 #include "Special/SpecialConversions.h"
 #include "English/UserDictionary.h"
@@ -40,6 +42,8 @@ struct SharedProviders {
     WikipediaCommonMisspellingsProvider wikipediaProvider;
     ExternalFrequencyProvider frequencyProvider;
     ExternalPhraseContextProvider phraseProvider;
+    HomophoneIndex homophoneIndex;
+    PairContext pairContext;
     BuiltinLexiconProvider builtinProvider;
     CompositeLexiconProvider externalWithFallback;
     CompositeLexiconProvider wiktionaryWithSlang;
@@ -67,6 +71,8 @@ struct SharedProviders {
           wikipediaProvider(WikipediaCommonMisspellingsProvider::DefaultPath()),
           frequencyProvider(ExternalFrequencyProvider::DefaultPath()),
           phraseProvider(ExternalPhraseContextProvider::DefaultPath()),
+          homophoneIndex(HomophoneIndex::DefaultPath(), frequencyProvider),
+          pairContext(PairContext::DefaultPath()),
           externalWithFallback(externalProvider, builtinProvider),
           wiktionaryWithSlang(wiktionarySlangProvider, slangProvider),
           emojiWithExpressions(emojiProvider, wiktionaryWithSlang),
@@ -150,7 +156,8 @@ CandidateEngine::CandidateEngine(const UserDictionary* dictionary,
       generator_(std::make_unique<CandidateGenerator>(
           providers_->provider, providers_->shared->supplementaryProvider,
           providers_->shared->wikipediaProvider, providers_->shared->frequencyProvider,
-          providers_->shared->phraseProvider, learningProvider, socialLearningProvider)) {}
+          providers_->shared->phraseProvider, learningProvider, socialLearningProvider,
+          &providers_->shared->homophoneIndex, &providers_->shared->pairContext)) {}
 
 CandidateEngine::~CandidateEngine() = default;
 
@@ -213,11 +220,12 @@ std::optional<std::wstring> CandidateEngine::Revise(std::wstring_view typed, std
 
 void CandidateEngine::AddRunTogether(std::wstring_view rawText, const ConversionOptions& options,
                                      std::vector<Candidate>& candidates) const {
+    (void)options;
     // Long enough to be words; not a word the list has (therapist is not
     // the rapist). Words of three letters or more this well known, shorter
     // ones common; Space puts the spaces in when every word is this well
     // known (tomorrow, not github).
-    constexpr std::size_t kShortest = 8;
+    constexpr std::size_t kShortest = 7;
     constexpr std::size_t kShortWord = 2;
     constexpr double kListed = 0.9;
     constexpr double kKnown = 2.5;
@@ -231,18 +239,39 @@ void CandidateEngine::AddRunTogether(std::wstring_view rawText, const Conversion
     const auto& frequency = providers_->shared->frequencyProvider;
     if (frequency.Score(rawText) >= kListed) return;
     const auto score = [&](std::wstring_view word) { return frequency.Score(word); };
-    // One letter only as common as a and i (engineerss is not engineers s;
-    // the next, x and s, are at 4.3).
+    // One letter only as common as a and i; two-letter words only everyday
+    // English words (so safetensors never splits into "safe ten so rs").
     constexpr double kOneLetterWord = 5.0;
+    constexpr std::wstring_view kEverydayTwo[] = {L"of", L"in", L"on", L"at", L"to", L"is", L"it", L"be", L"by",
+                                                  L"as", L"an", L"or", L"if", L"so", L"no", L"do", L"go", L"he",
+                                                  L"me", L"my", L"we", L"up", L"us", L"am", L"ok"};
     const auto known = [&](std::wstring_view word) {
-        if (word.size() == 1) return score(word) >= kOneLetterWord;
-        return score(word) >= (word.size() <= kShortWord ? kCommon : kKnown);
+        if (word.size() == 1) {
+            const wchar_t ch = word[0];
+            return (ch == L'a' || ch == L'i') && score(word) >= kOneLetterWord;
+        }
+        if (word.size() <= kShortWord) {
+            return std::find(std::begin(kEverydayTwo), std::end(kEverydayTwo), word) != std::end(kEverydayTwo) &&
+                   score(word) >= kCommon;
+        }
+        return score(word) >= kKnown;
     };
     const auto words = SplitRunTogether(rawText, known, score);
     if (!words || words->size() < 2) return;
-    // Two words are only offered (apartmet: apart met is a slip as likely).
+    // Two words are only offered here (ApplyWritingRules handles high-bigram 2-word splits);
+    // 3+ words auto-apply only when every adjacent pair has real phrase support.
     constexpr std::size_t kApplyWords = 3;
-    const bool common = words->size() >= kApplyWords &&
+    const auto& phrases = providers_->shared->phraseProvider;
+    bool pairsCoherent = words->size() >= kApplyWords;
+    if (pairsCoherent) {
+        for (std::size_t i = 0; i + 1 < words->size(); ++i) {
+            if (phrases.Score((*words)[i + 1], (*words)[i]) < 12.0) {
+                pairsCoherent = false;
+                break;
+            }
+        }
+    }
+    const bool common = pairsCoherent &&
                         std::all_of(words->begin(), words->end(), [&](const std::wstring& word) { return score(word) >= kApply; });
     // Each word as Space writes it alone (Monday, I).
     std::wstring text;
