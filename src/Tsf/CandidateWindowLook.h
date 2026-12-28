@@ -104,6 +104,8 @@ constexpr int kVerticalTierMinHeight = 96;
 constexpr int kVerticalTierMaxHeight = 188;
 constexpr int kVerticalTierGap = 4;
 constexpr int kVerticalMinWidth = 64;
+constexpr int kVerticalDetailHeight = 256;
+constexpr int kVerticalDetailMaxWidth = 240;
 // The meaning in a window of its own beside the list: as wide as its text
 // up to kDetailWidth, its headword level with the selected row (up to
 // kDetailMaxHeight, dropping later senses to fit), kNoteGap from the list.
@@ -635,6 +637,7 @@ struct TextFormats {
     winrt::com_ptr<IDWriteTextFormat> tag;
     winrt::com_ptr<IDWriteTextFormat> tagV;
     winrt::com_ptr<IDWriteTextFormat> detail;
+    winrt::com_ptr<IDWriteTextFormat> detailV;
     winrt::com_ptr<IDWriteTextFormat> icon;
     winrt::com_ptr<IDWriteTextFormat> caption;
     winrt::com_ptr<IDWriteTextFormat> page;

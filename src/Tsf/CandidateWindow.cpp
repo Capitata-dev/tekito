@@ -681,18 +681,71 @@ private:
 
     // The meaning's window: as wide as its text (up to kDetailWidth), and
     // `offset` down from the list's top so its headword sits on the
-    // selected row's baseline. No text when the frame has no meaning.
+    // selected row's baseline. In vertical mode, flows top-to-bottom and
+    // right-to-left to match the vertical candidate list.
     Layout ComputeNote(const Frame& frame, const Layout& list, int& offset) const {
         Layout l;
         l.scale = list.scale;
         l.padding = list.padding;
+        l.vertical = list.vertical;
         offset = 0;
-        if (frame.detailSenses.empty() || frame.badge || !formats_.detail || !dwrite_) return l;
+        IDWriteTextFormat* detailFormat = list.vertical ? formats_.detailV.get() : formats_.detail.get();
+        if (frame.detailSenses.empty() || frame.badge || !detailFormat || !dwrite_) return l;
         const float pad = static_cast<float>(ScaleForWindow(panel_, kDetailPadding));
-        const float inner = static_cast<float>(ScaleForWindow(panel_, kDetailWidth)) - 2.0f * pad;
-        const float maxText = static_cast<float>(ScaleForWindow(panel_, kDetailMaxHeight)) - 2.0f * pad;
         static constexpr wchar_t kMarks[] = L"\u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468";  // circled 1 to 9
         winrt::com_ptr<IDWriteTextLayout> text;
+
+        if (list.vertical) {
+            const float maxWidth = static_cast<float>(ScaleForWindow(panel_, kVerticalDetailMaxWidth)) - 2.0f * pad;
+            const float maxHeight = static_cast<float>(ScaleForWindow(panel_, kVerticalDetailHeight)) - 2.0f * pad;
+            float textWidth = 0.0f;
+            for (std::size_t count = frame.detailSenses.size(); count > 0; --count) {
+                std::wstring content = frame.detailHead;
+                if (!frame.detailForm.empty()) content += L"\u3000" + frame.detailForm;
+                for (std::size_t i = 0; i < count; ++i) {
+                    content += L'\n';
+                    if (frame.detailSenses.size() > 1 && i < 9) {
+                        content += kMarks[i];
+                        content += L' ';
+                    }
+                    content += frame.detailSenses[i];
+                }
+                text = nullptr;
+                if (FAILED(dwrite_->CreateTextLayout(content.c_str(), static_cast<UINT32>(content.size()),
+                                                     detailFormat, maxWidth, maxHeight, text.put()))) {
+                    return l;
+                }
+                const DWRITE_TEXT_RANGE head{0, static_cast<UINT32>(frame.detailHead.size())};
+                text->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, head);
+                text->SetFontSize(kFontDetailHead * list.scale, head);
+                DWRITE_TEXT_METRICS metrics{};
+                text->GetMetrics(&metrics);
+                textWidth = metrics.width;
+                if (textWidth <= maxWidth) break;
+            }
+            if (!text) return l;
+            DWRITE_TEXT_METRICS metrics{};
+            text->GetMetrics(&metrics);
+            const float shownW = std::min(std::max(textWidth, metrics.width), maxWidth);
+            const float shownH = std::min(LayoutHeight(text.get()), maxHeight);
+            l.width = static_cast<int>(std::ceil(shownW + 2.0f * pad));
+            l.height = static_cast<int>(std::ceil(shownH + 2.0f * pad));
+            l.radius = std::min(list.radius, std::min(static_cast<float>(l.width), static_cast<float>(l.height)) / 2.0f);
+            l.listWidth = static_cast<float>(l.width);
+            l.listHeight = static_cast<float>(l.height);
+            if (frame.selectedRow < frame.rows.size()) {
+                const D2D1_RECT_F row = list.RowRect(frame.selectedRow);
+                offset = static_cast<int>(std::lround(row.top - list.padding));
+            }
+            text->SetMaxWidth(static_cast<float>(l.width) - 2.0f * pad);
+            text->SetMaxHeight(static_cast<float>(l.height) - 2.0f * pad);
+            l.detail = D2D1::RectF(pad, pad, static_cast<float>(l.width) - pad, static_cast<float>(l.height) - pad);
+            l.detailText = std::move(text);
+            return l;
+        }
+
+        const float inner = static_cast<float>(ScaleForWindow(panel_, kDetailWidth)) - 2.0f * pad;
+        const float maxText = static_cast<float>(ScaleForWindow(panel_, kDetailMaxHeight)) - 2.0f * pad;
         float textHeight = 0.0f;
         // Later senses give way until the text fits.
         for (std::size_t count = frame.detailSenses.size(); count > 0; --count) {
@@ -709,7 +762,7 @@ private:
             }
             text = nullptr;
             if (FAILED(dwrite_->CreateTextLayout(content.c_str(), static_cast<UINT32>(content.size()),
-                                                 formats_.detail.get(), inner, maxText, text.put()))) {
+                                                 detailFormat, inner, maxText, text.put()))) {
                 return l;
             }
             const DWRITE_TEXT_RANGE head{0, static_cast<UINT32>(frame.detailHead.size())};
@@ -729,30 +782,25 @@ private:
         l.radius = std::min(list.radius, static_cast<float>(l.height) / 2.0f);
         l.listWidth = static_cast<float>(l.width);
         l.listHeight = static_cast<float>(l.height);
-        // The headword on the selected row's baseline (or aligned to the tier in vertical mode).
+        // The headword on the selected row's baseline.
         if (frame.selectedRow < frame.rows.size()) {
-            if (list.vertical) {
-                const D2D1_RECT_F row = list.RowRect(frame.selectedRow);
-                offset = static_cast<int>(std::lround(row.top - list.padding));
-            } else {
-                // The first line's metrics (asking for all, as one is too few
-                // for text that wraps).
-                const auto lineOf = [](IDWriteTextLayout* layout) {
-                    UINT32 count = 0;
-                    if (!layout) return DWRITE_LINE_METRICS{};
-                    layout->GetLineMetrics(nullptr, 0, &count);
-                    std::vector<DWRITE_LINE_METRICS> lines(count);
-                    if (count == 0 || FAILED(layout->GetLineMetrics(lines.data(), count, &count))) return DWRITE_LINE_METRICS{};
-                    return lines.front();
-                };
-                winrt::com_ptr<IDWriteTextLayout> sample;
-                dwrite_->CreateTextLayout(L"\x3042", 1, formats_.text.get(), 1000.0f, 1000.0f, sample.put());
-                const auto rowLine = lineOf(sample.get());
-                const auto headLine = lineOf(text.get());
-                const D2D1_RECT_F row = list.RowRect(frame.selectedRow);
-                const float baseline = row.top + (list.rowHeight - rowLine.height) / 2.0f + rowLine.baseline;
-                offset = static_cast<int>(std::lround(baseline - pad - headLine.baseline));
-            }
+            // The first line's metrics (asking for all, as one is too few
+            // for text that wraps).
+            const auto lineOf = [](IDWriteTextLayout* layout) {
+                UINT32 count = 0;
+                if (!layout) return DWRITE_LINE_METRICS{};
+                layout->GetLineMetrics(nullptr, 0, &count);
+                std::vector<DWRITE_LINE_METRICS> lines(count);
+                if (count == 0 || FAILED(layout->GetLineMetrics(lines.data(), count, &count))) return DWRITE_LINE_METRICS{};
+                return lines.front();
+            };
+            winrt::com_ptr<IDWriteTextLayout> sample;
+            dwrite_->CreateTextLayout(L"\x3042", 1, formats_.text.get(), 1000.0f, 1000.0f, sample.put());
+            const auto rowLine = lineOf(sample.get());
+            const auto headLine = lineOf(text.get());
+            const D2D1_RECT_F row = list.RowRect(frame.selectedRow);
+            const float baseline = row.top + (list.rowHeight - rowLine.height) / 2.0f + rowLine.baseline;
+            offset = static_cast<int>(std::lround(baseline - pad - headLine.baseline));
         }
         // Its text set out to the width it takes.
         text->SetMaxWidth(static_cast<float>(l.width) - 2.0f * pad);
@@ -844,6 +892,11 @@ private:
         if (formats_.detail) {
             formats_.detail->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
             formats_.detail->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        formats_.detailV = CreateVerticalFormat(f, brand, kFontDetail * scale, DWRITE_FONT_WEIGHT_NORMAL, false);
+        if (formats_.detailV) {
+            formats_.detailV->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            formats_.detailV->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
         formats_.icon = nullptr;
         if (const wchar_t* family = IconFontFamily(f)) {
