@@ -157,6 +157,7 @@ private:
     // The caret (or the selection) outside a composition, the composition
     // inside one.
     RECT CaretAnchor(ITfContext* context, TfEditCookie editCookie) const;
+    void RefreshVerticalWriting(ITfContext* context, TfEditCookie editCookie);
     // After the user switched modes: the new mode by the caret, if Settings
     // shows it. `context` may be null (the taskbar button).
     void ShowModeIndicator(ITfContext* context);
@@ -466,6 +467,7 @@ private:
     std::size_t japanesePage_{12};
     RECT candidateAnchor_{};
     bool hasCandidateAnchor_{false};
+    bool verticalWriting_{false};
     CandidateWindow candidateWindow_;
     CatSounds catSounds_;
     // The list as a TSF UI element, for applications that draw it themselves.

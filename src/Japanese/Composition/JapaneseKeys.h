@@ -92,6 +92,9 @@ struct KeyOptions {
     std::size_t pageSize{9};
     // Shift+Enter commits up to the focused phrase (CommitToFocus).
     bool shiftEnterToFocus{false};
+    // Vertical writing (tategaki): rotate arrow keys 90 degrees clockwise so
+    // Up/Down move along the vertical text and Left/Right step candidates.
+    bool vertical{false};
     // Which key does what; TEKITO's own for a Japanese keyboard when none.
     const keys::Keymap* keymap{nullptr};
 };

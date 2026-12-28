@@ -246,7 +246,27 @@ private:
     }
 
     [[nodiscard]] std::size_t RowAt(int x, int y) const noexcept {
-        if (!visible_ || frame_.badge || frame_.rows.empty() || layout_.rowPitch <= 0.0f) return frame_.rows.size();
+        if (!visible_ || frame_.badge || frame_.rows.empty()) return frame_.rows.size();
+        if (layout_.vertical) {
+            if (layout_.vColumnPitch <= 0.0f || layout_.vTierHeight <= 0.0f) return frame_.rows.size();
+            const float fy = static_cast<float>(y) - layout_.padding - layout_.captionHeight;
+            const float rowsBottom = layout_.listHeight - layout_.padding - layout_.footerHeight;
+            const float rightEdge = layout_.listWidth - layout_.padding;
+            const float fx = rightEdge - static_cast<float>(x);
+            if (fy < 0.0f || static_cast<float>(y) >= rowsBottom || fx < 0.0f ||
+                static_cast<float>(x) < layout_.padding) {
+                return frame_.rows.size();
+            }
+            const auto col = static_cast<std::size_t>(fx / layout_.vColumnPitch);
+            if (layout_.columnRows > 0 && layout_.vTierPitch > 0.0f) {
+                if (col >= layout_.columnRows) return frame_.rows.size();
+                const auto tier = static_cast<std::size_t>(fy / layout_.vTierPitch);
+                const std::size_t idx = tier * layout_.columnRows + col;
+                return idx < frame_.rows.size() ? idx : frame_.rows.size();
+            }
+            return col < frame_.rows.size() ? col : frame_.rows.size();
+        }
+        if (layout_.rowPitch <= 0.0f) return frame_.rows.size();
         const float fy = static_cast<float>(y) - layout_.padding - layout_.captionHeight;
         const float fx = static_cast<float>(x);
         const float rowsBottom = layout_.listHeight - layout_.padding - layout_.footerHeight;
@@ -289,7 +309,7 @@ private:
 
         const Layout layout = ComputeLayout(frame);
         const POINT position = CandidatePosition(frame.caret, layout.width, layout.height,
-                                                 ScaleForWindow(panel_, kCaretGap));
+                                                 ScaleForWindow(panel_, kCaretGap), frame.vertical);
         const ULONGLONG now = GetTickCount64();
         const bool selectionMoved = visible_ && (frame.selectedRow != frame_.selectedRow ||
                                                  frame.firstIndex != frame_.firstIndex);
@@ -298,6 +318,7 @@ private:
         else if (!visible_) lastMoveTick_ = 0;
 
         const bool samePage = visible_ && !styleChanged && !frame.badge && !frame_.badge && !frame.rainbow &&
+                              frame.vertical == frame_.vertical &&
                               frame.zoom == frame_.zoom && frame.firstIndex == frame_.firstIndex &&
                               frame.page == frame_.page && frame.pages == frame_.pages &&
                               frame.columnRows == frame_.columnRows && frame.caption == frame_.caption &&
@@ -534,6 +555,74 @@ private:
             return l;
         }
 
+        if (frame.vertical && !frame.rows.empty()) {
+            l.vertical = true;
+            l.vColumnWidth = static_cast<float>(ScaleForWindow(panel_, kVerticalColumnWidth));
+            l.vColumnPitch = l.vColumnWidth + static_cast<float>(ScaleForWindow(panel_, kVerticalColumnGap));
+            l.vPadTop = static_cast<float>(ScaleForWindow(panel_, kVerticalPadTop));
+            l.vPadBottom = static_cast<float>(ScaleForWindow(panel_, kVerticalPadBottom));
+            l.vNumberHeight = static_cast<float>(ScaleForWindow(panel_, kVerticalNumberHeight));
+            l.vNumberGap = static_cast<float>(ScaleForWindow(panel_, kVerticalNumberGap));
+            if (composition_ && frame.style != 1) {
+                l.radius = l.vColumnWidth / 2.0f + l.padding;
+            }
+            const bool multiTier = frame.columnRows > 0;
+            if (multiTier) {
+                l.columnRows = frame.columnRows;
+                l.vNumberHeight = 0.0f;
+                l.vNumberGap = frame.style == 1 ? static_cast<float>(ScaleForWindow(panel_, kRailClearance)) : 0.0f;
+            }
+            float tallest = 0.0f;
+            for (const Row& row : frame.rows) {
+                float content = l.vPadTop + l.vNumberHeight + l.vNumberGap +
+                                MeasureVerticalTextHeight(dwrite_.get(), formats_.textSelectedV.get(), row.text) +
+                                l.vPadBottom;
+                if (!row.label.empty() && formats_.tagV) {
+                    const auto tag = VerticalTagLayout(dwrite_.get(), formats_.tagV.get(), row.label, l.tagHeight,
+                                                       l.tagTracking);
+                    content += l.tagGap + LayoutHeight(tag.get()) + 2.0f * l.tagPaddingX;
+                }
+                if (row.meaning && formats_.icon) content += l.iconGap + l.iconWidth;
+                tallest = std::max(tallest, content);
+            }
+            float minInnerWidth = static_cast<float>(ScaleForWindow(panel_, kVerticalMinWidth));
+            if (!frame.caption.empty() && formats_.caption) {
+                l.captionHeight = static_cast<float>(ScaleForWindow(panel_, kCaptionHeight));
+                minInnerWidth = std::max(minInnerWidth,
+                                         MeasureTextWidth(dwrite_.get(), formats_.caption.get(), frame.caption) +
+                                             12.0f * l.scale);
+            }
+            if (l.footerHeight > 0.0f && frame.pages > 1 && formats_.page) {
+                const std::wstring pageText = std::to_wstring(frame.pages) + L" / " + std::to_wstring(frame.pages);
+                minInnerWidth = std::max(minInnerWidth,
+                                         MeasureTextWidth(dwrite_.get(), formats_.page.get(), pageText) +
+                                             12.0f * l.scale);
+            }
+            const std::size_t colsAcross = multiTier ? std::min(frame.rows.size(), l.columnRows) : frame.rows.size();
+            const std::size_t tiersDown =
+                multiTier ? (frame.rows.size() + l.columnRows - 1) / l.columnRows : 1;
+            if (multiTier) {
+                l.vTierHeight = std::clamp(std::ceil(tallest),
+                                           static_cast<float>(ScaleForWindow(panel_, kVerticalTierMinHeight)),
+                                           static_cast<float>(ScaleForWindow(panel_, kVerticalTierMaxHeight)));
+                l.vTierPitch = l.vTierHeight + static_cast<float>(ScaleForWindow(panel_, kVerticalTierGap));
+            } else {
+                l.vTierHeight = std::clamp(std::ceil(tallest),
+                                           static_cast<float>(ScaleForWindow(panel_, kVerticalMinHeight)),
+                                           static_cast<float>(ScaleForWindow(panel_, kVerticalMaxHeight)));
+                l.vTierPitch = l.vTierHeight;
+            }
+            const float across = static_cast<float>(colsAcross) * l.vColumnPitch - (l.vColumnPitch - l.vColumnWidth);
+            l.width = static_cast<int>(std::ceil(std::max(across, minInnerWidth) + 2.0f * l.padding)) + 1;
+            const float down = static_cast<float>(tiersDown) * l.vTierHeight +
+                               static_cast<float>(tiersDown - 1) * (l.vTierPitch - l.vTierHeight);
+            l.height = static_cast<int>(std::lround(2.0f * l.padding + l.captionHeight + down + l.footerHeight));
+            l.rowRight = static_cast<float>(l.width) - l.padding;
+            l.listWidth = static_cast<float>(l.width);
+            l.listHeight = static_cast<float>(l.height);
+            return l;
+        }
+
         // Columns carry no numbers, as digits choose from the first page.
         const bool columns = frame.columnRows > 0 && frame.rows.size() > 0;
         if (columns) {
@@ -640,25 +729,30 @@ private:
         l.radius = std::min(list.radius, static_cast<float>(l.height) / 2.0f);
         l.listWidth = static_cast<float>(l.width);
         l.listHeight = static_cast<float>(l.height);
-        // The headword on the selected row's baseline.
+        // The headword on the selected row's baseline (or aligned to the tier in vertical mode).
         if (frame.selectedRow < frame.rows.size()) {
-            // The first line's metrics (asking for all, as one is too few
-            // for text that wraps).
-            const auto lineOf = [](IDWriteTextLayout* layout) {
-                UINT32 count = 0;
-                if (!layout) return DWRITE_LINE_METRICS{};
-                layout->GetLineMetrics(nullptr, 0, &count);
-                std::vector<DWRITE_LINE_METRICS> lines(count);
-                if (count == 0 || FAILED(layout->GetLineMetrics(lines.data(), count, &count))) return DWRITE_LINE_METRICS{};
-                return lines.front();
-            };
-            winrt::com_ptr<IDWriteTextLayout> sample;
-            dwrite_->CreateTextLayout(L"\x3042", 1, formats_.text.get(), 1000.0f, 1000.0f, sample.put());
-            const auto rowLine = lineOf(sample.get());
-            const auto headLine = lineOf(text.get());
-            const D2D1_RECT_F row = list.RowRect(frame.selectedRow);
-            const float baseline = row.top + (list.rowHeight - rowLine.height) / 2.0f + rowLine.baseline;
-            offset = static_cast<int>(std::lround(baseline - pad - headLine.baseline));
+            if (list.vertical) {
+                const D2D1_RECT_F row = list.RowRect(frame.selectedRow);
+                offset = static_cast<int>(std::lround(row.top - list.padding));
+            } else {
+                // The first line's metrics (asking for all, as one is too few
+                // for text that wraps).
+                const auto lineOf = [](IDWriteTextLayout* layout) {
+                    UINT32 count = 0;
+                    if (!layout) return DWRITE_LINE_METRICS{};
+                    layout->GetLineMetrics(nullptr, 0, &count);
+                    std::vector<DWRITE_LINE_METRICS> lines(count);
+                    if (count == 0 || FAILED(layout->GetLineMetrics(lines.data(), count, &count))) return DWRITE_LINE_METRICS{};
+                    return lines.front();
+                };
+                winrt::com_ptr<IDWriteTextLayout> sample;
+                dwrite_->CreateTextLayout(L"\x3042", 1, formats_.text.get(), 1000.0f, 1000.0f, sample.put());
+                const auto rowLine = lineOf(sample.get());
+                const auto headLine = lineOf(text.get());
+                const D2D1_RECT_F row = list.RowRect(frame.selectedRow);
+                const float baseline = row.top + (list.rowHeight - rowLine.height) / 2.0f + rowLine.baseline;
+                offset = static_cast<int>(std::lround(baseline - pad - headLine.baseline));
+            }
         }
         // Its text set out to the width it takes.
         text->SetMaxWidth(static_cast<float>(l.width) - 2.0f * pad);
@@ -668,10 +762,29 @@ private:
     }
 
     // Beside the list (right, or left where the screen ends), level with
-    // the selected row, within the work area.
+    // the selected row, within the work area. In vertical writing, prefer the
+    // left of the list (or below it) so the vertical text to the right stays clear.
     POINT NotePosition(const RECT& caret, POINT list, int offset) const {
         const RECT work = WorkAreaNear(caret);
         const int gap = ScaleForWindow(panel_, kNoteGap);
+        if (frame_.vertical) {
+            int x = list.x - gap - note_.width;
+            int y = list.y + offset;
+            if (x < work.left) {
+                const int belowY = list.y + layout_.height + gap;
+                if (belowY + note_.height <= work.bottom) {
+                    x = std::clamp<int>(list.x, work.left, std::max<int>(work.left, work.right - note_.width));
+                    y = belowY;
+                } else {
+                    x = std::max<int>(list.x + layout_.width, static_cast<int>(caret.right)) + gap;
+                }
+            }
+            x = std::min<int>(x, work.right - note_.width);
+            x = std::max<int>(x, work.left);
+            y = std::min<int>(y, work.bottom - note_.height);
+            y = std::max<int>(y, work.top);
+            return {x, y};
+        }
         int x = list.x + layout_.width + gap;
         if (x + note_.width > work.right) x = list.x - gap - note_.width;
         x = std::max<int>(x, work.left);
@@ -694,8 +807,13 @@ private:
                                      DWRITE_TEXT_ALIGNMENT_LEADING, true);
         formats_.textSelected = CreateFormat(f, brand, kFontCandidate * scale, DWRITE_FONT_WEIGHT_MEDIUM,
                                              DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        formats_.textV = CreateVerticalFormat(f, brand, kFontCandidate * scale, DWRITE_FONT_WEIGHT_NORMAL, true);
+        formats_.textSelectedV =
+            CreateVerticalFormat(f, brand, kFontCandidate * scale, DWRITE_FONT_WEIGHT_MEDIUM, true);
         formats_.number = CreateFormat(f, brand, kFontNumber * scale, DWRITE_FONT_WEIGHT_NORMAL,
                                        DWRITE_TEXT_ALIGNMENT_TRAILING, false);
+        formats_.numberV = CreateFormat(f, brand, kFontNumber * scale, DWRITE_FONT_WEIGHT_NORMAL,
+                                        DWRITE_TEXT_ALIGNMENT_CENTER, false);
         // The numbers sit on the candidates' baseline, not each centred in
         // the row by its own size.
         formats_.numberShift = 0.0f;
@@ -716,6 +834,7 @@ private:
         }
         formats_.tag = CreateFormat(f, brand, kFontTag * scale, DWRITE_FONT_WEIGHT_BOLD,
                                     DWRITE_TEXT_ALIGNMENT_LEADING, false);
+        formats_.tagV = CreateVerticalFormat(f, brand, kFontTag * scale, DWRITE_FONT_WEIGHT_BOLD, false);
         formats_.page = CreateFormat(f, brand, kFontCaption * scale, DWRITE_FONT_WEIGHT_NORMAL,
                                      DWRITE_TEXT_ALIGNMENT_TRAILING, true);
         formats_.caption = CreateFormat(f, brand, kFontCaption * scale, DWRITE_FONT_WEIGHT_NORMAL,
@@ -1212,9 +1331,10 @@ private:
             });
             if (FAILED(hr)) return hr;
 
+            const float shortSide = std::min(rowWidth, rowHeight);
             const float corner = style_.simple
-                                     ? std::min(static_cast<float>(ScaleForWindow(panel_, kSimpleRowRadius)), rowHeight / 2.0f)
-                                     : rowHeight / 2.0f;
+                                     ? std::min(static_cast<float>(ScaleForWindow(panel_, kSimpleRowRadius)), shortSide / 2.0f)
+                                     : shortSide / 2.0f;
             const float2 pill{corner, corner};
             textWindow_.Size({rowWidth, rowHeight});
             textClip_.Right(rowWidth);
@@ -1623,7 +1743,8 @@ void CandidateWindow::Show(const RECT& caretRect,
         frame.caret = caretRect;
         frame.generation = ++generation_;
         frame.style = style_;
-    frame.zoom = zoom_;
+        frame.zoom = zoom_;
+        frame.vertical = vertical_;
         frame.caption = caption;
         {
             std::lock_guard<std::mutex> lock(channel_->mutex);
@@ -1670,6 +1791,7 @@ void CandidateWindow::Show(const RECT& caretRect,
     frame.style = style_;
     frame.zoom = zoom_;
     frame.rainbow = rainbow_;
+    frame.vertical = vertical_;
     frame.totalCount = candidates_.size();
     frame.columnRows = columnRows;
     frame.page = page;
@@ -1723,6 +1845,7 @@ void CandidateWindow::ShowModeBadge(const RECT& caretRect, InputMode mode) {
     frame.style = style_;
     frame.zoom = zoom_;
     frame.rainbow = rainbow_;
+    frame.vertical = vertical_;
     frame.badge = mode == InputMode::Mixed ? kBadgeMixed
                   : TypesJapanese(mode)    ? kBadgeJapanese
                   : mode == InputMode::Direct ? kBadgeDirect

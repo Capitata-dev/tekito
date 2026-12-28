@@ -264,9 +264,23 @@ std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& com
 std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const KeyPress& key,
                                        const KeyOptions& options) {
     const auto& keymap = options.keymap ? *options.keymap : keys::DefaultKeymap();
+    keys::KeyChord chord = key.chord;
+    // In vertical writing (vertical-rl), rotate arrow navigation 90 degrees
+    // clockwise while composing so Up/Down move caret/phrases along the
+    // vertical line (Shift+Up/Down resize) and Left/Right step candidates
+    // across the right-to-left vertical columns.
+    if (options.vertical && composer.IsComposing() && !chord.IsShortcut()) {
+        switch (chord.key) {
+        case Key::Up: chord.key = Key::Left; break;
+        case Key::Down: chord.key = Key::Right; break;
+        case Key::Left: chord.key = Key::Down; break;
+        case Key::Right: chord.key = Key::Up; break;
+        default: break;
+        }
+    }
     const auto states = KeyStatesNow(composer);
     for (const auto state : states.Span()) {
-        const auto* row = keymap.Find(state, key.chord);
+        const auto* row = keymap.Find(state, chord);
         if (!row) continue;
         // A mode key is the text service's.
         if (keys::IsModeOperation(row->operation)) return std::nullopt;
@@ -274,7 +288,7 @@ std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const K
     }
     const bool composing = composer.IsComposing();
     // Shortcuts act on the committed text.
-    if (key.chord.IsShortcut()) {
+    if (chord.IsShortcut()) {
         if (!composing) return std::nullopt;
         return PassingOn();
     }
@@ -290,7 +304,7 @@ std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const K
             return command;
         }
     }
-    if (IsCaretKey(key.chord.key)) {
+    if (IsCaretKey(chord.key)) {
         if (!composing) return std::nullopt;
         return PassingOn();
     }

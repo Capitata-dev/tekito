@@ -4967,6 +4967,96 @@ void TestJaMixBoost(const RomajiTable& table, const MiniPack& pack) {
     }
 }
 
+void TestVerticalKeys(const RomajiTable& table, const MiniPack& pack) {
+    using tekito::japanese::ApplyKey;
+    using tekito::japanese::KeyCommand;
+    using tekito::japanese::KeyOptions;
+    using tekito::japanese::KeyPress;
+    using tekito::japanese::TranslateKey;
+    using tekito::keys::Key;
+    using Action = KeyCommand::Action;
+
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    JapaneseComposer composer(&table);
+    composer.SetConverter(&converter);
+
+    KeyOptions vertical;
+    vertical.vertical = true;
+    vertical.pageSize = 3;
+
+    // Idle: vertical option does not hijack arrow keys.
+    Require(!TranslateKey(composer, KeyPress::Of(Key::Up), vertical).has_value() &&
+                !TranslateKey(composer, KeyPress::Of(Key::Left), vertical).has_value(),
+            "vertical mode leaves idle arrow keys to the application");
+
+    // Typing: Up/Down move caret along the vertical text line.
+    Type(composer, L"kikaigatomaru");
+    const auto upCmd = TranslateKey(composer, KeyPress::Of(Key::Up), vertical);
+    const auto downCmd = TranslateKey(composer, KeyPress::Of(Key::Down), vertical);
+    Require(upCmd && upCmd->action == Action::MoveCaret && upCmd->delta == -1,
+            "vertical Up moves caret backward while typing");
+    Require(downCmd && downCmd->action == Action::MoveCaret && downCmd->delta == 1,
+            "vertical Down moves caret forward while typing");
+
+    // Predictions while typing: Left/Right step predictions across vertical columns.
+    tekito::japanese::JapaneseLearningStore learning;
+    learning.RecordChoice(L"きかいです", L"機械です", L"機械です");
+    learning.RecordChoice(L"きかいかい", L"機会買い", L"機会買い");
+    composer.SetLearning(&learning);
+    composer.SetPredictionEnabled(true);
+    composer.Clear();
+    Type(composer, L"kikai");
+    Require(!composer.Predictions().empty(), "predictions available for vertical arrow test");
+    const auto predNext = TranslateKey(composer, KeyPress::Of(Key::Left), vertical);
+    Require(predNext && predNext->action == Action::NextPrediction,
+            "vertical Left steps to next prediction");
+    (void)ApplyKey(composer, *predNext);
+    const auto predPrev = TranslateKey(composer, KeyPress::Of(Key::Right), vertical);
+    Require(predPrev && predPrev->action == Action::PreviousPrediction,
+            "vertical Right steps to previous prediction");
+    composer.SetPredictionEnabled(false);
+    composer.SetLearning(nullptr);
+    composer.Clear();
+
+    // Converted (page 1): Up/Down move phrase focus, Shift+Up/Down resize, Left/Right step candidates.
+    Type(composer, L"kikaigatomaru");
+    composer.Convert();
+    Require(composer.Segments().size() >= 2, "converted into multiple phrases");
+    const auto focusNext = TranslateKey(composer, KeyPress::Of(Key::Down), vertical);
+    const auto focusPrev = TranslateKey(composer, KeyPress::Of(Key::Up), vertical);
+    const auto shrink = TranslateKey(composer, KeyPress::Of(Key::Up, tekito::keys::kShift), vertical);
+    const auto grow = TranslateKey(composer, KeyPress::Of(Key::Down, tekito::keys::kShift), vertical);
+    const auto candNext = TranslateKey(composer, KeyPress::Of(Key::Left), vertical);
+    const auto candPrev = TranslateKey(composer, KeyPress::Of(Key::Right), vertical);
+    Require(focusNext && focusNext->action == Action::MoveFocus && focusNext->delta == 1,
+            "vertical Down moves to next phrase");
+    Require(focusPrev && focusPrev->action == Action::MoveFocus && focusPrev->delta == -1,
+            "vertical Up moves to previous phrase");
+    Require(shrink && shrink->action == Action::Resize && shrink->delta == -1,
+            "vertical Shift+Up shrinks focused phrase");
+    Require(grow && grow->action == Action::Resize && grow->delta == 1,
+            "vertical Shift+Down grows focused phrase");
+    Require(candNext && candNext->action == Action::NextCandidate,
+            "vertical Left steps to next candidate");
+    Require(candPrev && candPrev->action == Action::PreviousCandidate,
+            "vertical Right steps to previous candidate");
+
+    // Page 2+ multi-tier grid: Up/Down jump tiers by pageSize, Left/Right step within a tier.
+    composer.ShowCandidates();
+    if (const auto* cands = composer.FocusedCandidates(); cands && cands->size() > vertical.pageSize + 1) {
+        for (std::size_t i = 0; i < vertical.pageSize; ++i) composer.NextCandidate();
+        Require(composer.IsCandidateListOpen() && composer.FocusedSelection() == vertical.pageSize,
+                "stepped onto page 2 with list open");
+        const auto tierUp = TranslateKey(composer, KeyPress::Of(Key::Up), vertical);
+        const auto tierNextCand = TranslateKey(composer, KeyPress::Of(Key::Left), vertical);
+        Require(tierUp && tierUp->action == Action::PreviousCandidate &&
+                    tierUp->delta == static_cast<int>(vertical.pageSize),
+                "vertical Up on page 2+ steps up a tier by pageSize");
+        Require(tierNextCand && tierNextCand->action == Action::NextCandidate,
+                "vertical Left on page 2+ steps to next candidate in tier");
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -5020,6 +5110,7 @@ int main(int argc, char** argv) {
     TestReconstructLearnerAndDictOverhaul(*table, *pack);
     TestChaoticUserJourneys(*table, *pack);
     TestJaMixBoost(*table, *pack);
+    TestVerticalKeys(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

@@ -90,6 +90,20 @@ constexpr int kMaxWidth = 440;
 constexpr int kColumnMinWidth = 96;
 constexpr int kColumnMaxWidth = 220;
 constexpr int kColumnGap = 4;
+// Vertical writing (tategaki): columns flow right-to-left, each candidate
+// runs top-to-bottom.
+constexpr int kVerticalColumnWidth = 30;
+constexpr int kVerticalColumnGap = 2;
+constexpr int kVerticalPadTop = 12;
+constexpr int kVerticalPadBottom = 12;
+constexpr int kVerticalNumberHeight = 16;
+constexpr int kVerticalNumberGap = 6;
+constexpr int kVerticalMinHeight = 136;
+constexpr int kVerticalMaxHeight = 340;
+constexpr int kVerticalTierMinHeight = 96;
+constexpr int kVerticalTierMaxHeight = 188;
+constexpr int kVerticalTierGap = 4;
+constexpr int kVerticalMinWidth = 64;
 // The meaning in a window of its own beside the list: as wide as its text
 // up to kDetailWidth, its headword level with the selected row (up to
 // kDetailMaxHeight, dropping later senses to fit), kNoteGap from the list.
@@ -384,6 +398,7 @@ struct Frame {
     int style{0};  // CandidateWindow::Style
     int zoom{100};  // CandidateWindow::SetZoom, percent
     bool rainbow{false};  // CandidateWindow::SetRainbow
+    bool vertical{false};  // CandidateWindow::SetVertical
     std::wstring detailHead;
     std::wstring detailForm;
     std::vector<std::wstring> detailSenses;
@@ -554,8 +569,22 @@ inline RECT WorkAreaNear(const RECT& rect) {
     return {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
 }
 
-inline POINT CandidatePosition(const RECT& caretRect, int width, int height, int caretGap) {
+inline POINT CandidatePosition(const RECT& caretRect, int width, int height, int caretGap,
+                               bool vertical = false) {
     const RECT work = WorkAreaNear(caretRect);
+
+    if (vertical) {
+        int x = caretRect.left - width - caretGap;
+        if (x < work.left) x = caretRect.right + caretGap;
+        if (x + width > work.right) x = work.right - width;
+        if (x < work.left) x = work.left;
+
+        int y = caretRect.top;
+        if (y + height > work.bottom) y = work.bottom - height;
+        if (y < work.top) y = work.top;
+
+        return {x, y};
+    }
 
     int x = caretRect.left;
     if (x + width > work.right) x = work.right - width;
@@ -599,8 +628,12 @@ struct TextFormats {
     bool simple{false};
     winrt::com_ptr<IDWriteTextFormat> text;
     winrt::com_ptr<IDWriteTextFormat> textSelected;
+    winrt::com_ptr<IDWriteTextFormat> textV;
+    winrt::com_ptr<IDWriteTextFormat> textSelectedV;
     winrt::com_ptr<IDWriteTextFormat> number;
+    winrt::com_ptr<IDWriteTextFormat> numberV;
     winrt::com_ptr<IDWriteTextFormat> tag;
+    winrt::com_ptr<IDWriteTextFormat> tagV;
     winrt::com_ptr<IDWriteTextFormat> detail;
     winrt::com_ptr<IDWriteTextFormat> icon;
     winrt::com_ptr<IDWriteTextFormat> caption;
@@ -641,8 +674,29 @@ struct Layout {
     std::size_t columnRows{0};
     float columnWidth{0.0f};
     float columnPitch{0.0f};
+    // Vertical writing layout (vertical-rl columns flowing right-to-left).
+    bool vertical{false};
+    float vPadTop{0.0f};
+    float vPadBottom{0.0f};
+    float vNumberHeight{0.0f};
+    float vNumberGap{0.0f};
+    float vColumnWidth{0.0f};
+    float vColumnPitch{0.0f};
+    float vTierHeight{0.0f};
+    float vTierPitch{0.0f};
 
     [[nodiscard]] D2D1_RECT_F RowRect(std::size_t row) const {
+        if (vertical) {
+            const float rightEdge = listWidth - padding;
+            if (columnRows > 0) {
+                const float left = rightEdge - vColumnWidth - static_cast<float>(row % columnRows) * vColumnPitch;
+                const float top = padding + captionHeight + static_cast<float>(row / columnRows) * vTierPitch;
+                return D2D1::RectF(left, top, left + vColumnWidth, top + vTierHeight);
+            }
+            const float left = rightEdge - vColumnWidth - static_cast<float>(row) * vColumnPitch;
+            const float top = padding + captionHeight;
+            return D2D1::RectF(left, top, left + vColumnWidth, top + vTierHeight);
+        }
         if (columnRows > 0) {
             const float left = padding + static_cast<float>(row / columnRows) * columnPitch;
             const float top = padding + captionHeight + static_cast<float>(row % columnRows) * rowPitch;
@@ -752,6 +806,27 @@ inline winrt::com_ptr<IDWriteTextFormat> CreateFormat(IDWriteFactory* factory, I
     return format;
 }
 
+inline winrt::com_ptr<IDWriteTextFormat> CreateVerticalFormat(IDWriteFactory* factory, IDWriteFontCollection* brand,
+                                                       float size, DWRITE_FONT_WEIGHT weight, bool ellipsis) {
+    auto format = CreateFormat(factory, brand, size, weight, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+    if (!format) return nullptr;
+    format->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM);
+    format->SetFlowDirection(DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT);
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (const auto format1 = format.try_as<IDWriteTextFormat1>()) {
+        format1->SetVerticalGlyphOrientation(DWRITE_VERTICAL_GLYPH_ORIENTATION_DEFAULT);
+    }
+    if (ellipsis) {
+        winrt::com_ptr<IDWriteInlineObject> sign;
+        if (SUCCEEDED(factory->CreateEllipsisTrimmingSign(format.get(), sign.put()))) {
+            const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            format->SetTrimming(&trimming, sign.get());
+        }
+    }
+    return format;
+}
+
 // The Windows icon font: Segoe Fluent Icons (Windows 11), else Segoe MDL2
 // Assets (Windows 10); nullptr when neither is installed.
 inline const wchar_t* IconFontFamily(IDWriteFactory* factory) {
@@ -799,6 +874,43 @@ inline float LayoutWidth(IDWriteTextLayout* layout) {
     DWRITE_TEXT_METRICS metrics{};
     layout->GetMetrics(&metrics);
     return metrics.widthIncludingTrailingWhitespace;
+}
+
+inline float LayoutHeight(IDWriteTextLayout* layout) {
+    if (!layout) return 0.0f;
+    winrt::com_ptr<IDWriteTextLayout2> layout2;
+    if (SUCCEEDED(layout->QueryInterface(IID_PPV_ARGS(layout2.put())))) {
+        DWRITE_TEXT_METRICS1 metrics{};
+        if (SUCCEEDED(layout2->GetMetrics(&metrics))) return metrics.heightIncludingTrailingWhitespace;
+    }
+    DWRITE_TEXT_METRICS metrics{};
+    layout->GetMetrics(&metrics);
+    return metrics.height;
+}
+
+inline float MeasureVerticalTextHeight(IDWriteFactory* factory, IDWriteTextFormat* format, const std::wstring& text) {
+    if (text.empty() || !factory || !format) return 0.0f;
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format,
+                                         1000.0f, 10000.0f, layout.put()))) {
+        return 0.0f;
+    }
+    return LayoutHeight(layout.get());
+}
+
+inline winrt::com_ptr<IDWriteTextLayout> VerticalTagLayout(IDWriteFactory* factory, IDWriteTextFormat* format,
+                                                    const std::wstring& text, float width, float tracking) {
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    if (!factory || !format ||
+        FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format,
+                                         width, 1000.0f, layout.put()))) {
+        return nullptr;
+    }
+    if (const auto layout1 = layout.try_as<IDWriteTextLayout1>()) {
+        layout1->SetCharacterSpacing(tracking / 2.0f, tracking / 2.0f, 0.0f,
+                                     {0, static_cast<UINT32>(text.size())});
+    }
+    return layout;
 }
 
 // A soft band along the inside of a rounded shape, drawn as concentric 1px
@@ -928,7 +1040,8 @@ inline void DrawChrome(ID2D1RenderTarget* target, const Layout& layout, const St
 inline void DrawLight(ID2D1RenderTarget* target, const D2D1_RECT_F& capsule, float scale, const Style& style) {
     const float peak = style.selection.light;
     if (peak <= 0.0f) return;
-    const float radius = (capsule.bottom - capsule.top) / 2.0f;
+    const float shortSide = std::min(capsule.right - capsule.left, capsule.bottom - capsule.top);
+    const float radius = shortSide / 2.0f;
     auto light = SolidBrush(target, WithAlpha(style.light, 1.0f));
     if (!light) return;
     light->SetOpacity(peak);
@@ -947,21 +1060,32 @@ inline void DrawLight(ID2D1RenderTarget* target, const D2D1_RECT_F& capsule, flo
 inline void DrawSelection(ID2D1RenderTarget* target, const D2D1_RECT_F& capsule, float scale,
                    const Style& style) {
     const SelectionStyle& s = style.selection;
-    const float radius = style.simple ? std::min(kSimpleRowRadius * scale, (capsule.bottom - capsule.top) / 2.0f)
-                                      : (capsule.bottom - capsule.top) / 2.0f;
+    const float width = capsule.right - capsule.left;
+    const float height = capsule.bottom - capsule.top;
+    const float shortSide = std::min(width, height);
+    const float radius = style.simple ? std::min(kSimpleRowRadius * scale, shortSide / 2.0f)
+                                      : shortSide / 2.0f;
 
     auto fill = SolidBrush(target, s.fill);
     target->FillRoundedRectangle(Rounded(capsule, radius), fill.get());
     if (style.simple) {
         const float inset = std::round(2.0f * scale);
         const float rail = std::max(1.0f, std::round(kSimpleRailWidth * scale));
-        const float vertical = std::round(6.0f * scale);
+        const float spanInset = std::round(6.0f * scale);
         auto accent = SolidBrush(target, style.rail);
-        target->FillRoundedRectangle(
-            Rounded(D2D1::RectF(capsule.left + inset, capsule.top + vertical, capsule.left + inset + rail,
-                                capsule.bottom - vertical),
-                    rail / 2.0f),
-            accent.get());
+        if (height > width) {
+            target->FillRoundedRectangle(
+                Rounded(D2D1::RectF(capsule.left + spanInset, capsule.top + inset, capsule.right - spanInset,
+                                    capsule.top + inset + rail),
+                        rail / 2.0f),
+                accent.get());
+        } else {
+            target->FillRoundedRectangle(
+                Rounded(D2D1::RectF(capsule.left + inset, capsule.top + spanInset, capsule.left + inset + rail,
+                                    capsule.bottom - spanInset),
+                        rail / 2.0f),
+                accent.get());
+        }
         return;
     }
     if (!s.glass) return;
@@ -991,6 +1115,61 @@ inline void DrawRows(ID2D1RenderTarget* target, IDWriteFactory* factory, const T
     // The simple style marks the selection with its row and rail only.
     IDWriteTextFormat* textFormat =
         selected && !style.simple ? formats.textSelected.get() : formats.text.get();
+    IDWriteTextFormat* textFormatV =
+        selected && !style.simple ? formats.textSelectedV.get() : formats.textV.get();
+
+    if (layout.vertical) {
+        for (std::size_t i = 0; i < frame.rows.size(); ++i) {
+            if ((onlyRow != kNoRow && i != onlyRow) || i == skipRow) continue;
+            const Row& row = frame.rows[i];
+            const D2D1_RECT_F rect = layout.RowRect(i);
+            if (row.groupStart && !selected && (layout.columnRows == 0 || i % layout.columnRows != 0)) {
+                const float x = std::round(rect.right + (layout.vColumnPitch - layout.vColumnWidth) / 2.0f) + 0.5f;
+                auto line = SolidBrush(target, WithAlpha(p.mutedText, p.mutedText.a * 0.35f));
+                target->DrawLine(D2D1::Point2F(x, rect.top + layout.vPadTop),
+                                 D2D1::Point2F(x, rect.bottom - layout.vPadBottom), line.get(), 1.0f);
+            }
+
+            if (!row.number.empty() && formats.numberV && layout.vNumberHeight > 0.0f) {
+                const D2D1_RECT_F numberRect = D2D1::RectF(rect.left, rect.top + layout.vPadTop, rect.right,
+                                                           rect.top + layout.vPadTop + layout.vNumberHeight);
+                target->DrawText(row.number.c_str(), static_cast<UINT32>(row.number.size()),
+                                 formats.numberV.get(), numberRect, mutedBrush.get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
+
+            float textTop = rect.top + layout.vPadTop + layout.vNumberHeight + layout.vNumberGap;
+            float textBottom = rect.bottom - layout.vPadBottom;
+            if (!row.label.empty() && formats.tagV) {
+                if (auto tag = VerticalTagLayout(factory, formats.tagV.get(), row.label, layout.tagHeight,
+                                                 layout.tagTracking)) {
+                    const float tagH = LayoutHeight(tag.get()) + 2.0f * layout.tagPaddingX;
+                    const float tagW = layout.tagHeight;
+                    const float inset = std::round((layout.vColumnWidth - tagW) / 2.0f);
+                    const float tagBottom = rect.bottom - inset;
+                    const D2D1_RECT_F tagRect =
+                        D2D1::RectF(rect.left + inset, tagBottom - tagH, rect.left + inset + tagW, tagBottom);
+                    target->FillRoundedRectangle(Rounded(tagRect, tagW / 2.0f), tagBrush.get());
+                    target->DrawTextLayout(D2D1::Point2F(tagRect.left, tagRect.top + layout.tagPaddingX),
+                                           tag.get(), mutedBrush.get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    textBottom = tagRect.top - layout.tagGap;
+                }
+            }
+            if (row.meaning && formats.icon) {
+                const D2D1_RECT_F iconRect =
+                    D2D1::RectF(rect.left, textBottom - layout.iconWidth, rect.right, textBottom);
+                target->DrawText(kDictionaryGlyph, 1, formats.icon.get(), iconRect, mutedBrush.get(),
+                                 D2D1_DRAW_TEXT_OPTIONS_NONE);
+                textBottom = iconRect.top - layout.iconGap;
+            }
+            if (textFormatV && textBottom > textTop) {
+                const D2D1_RECT_F textRect = D2D1::RectF(rect.left, textTop, rect.right, textBottom);
+                target->DrawText(row.text.c_str(), static_cast<UINT32>(row.text.size()), textFormatV,
+                                 textRect, textBrush.get(),
+                                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+        return;
+    }
 
     for (std::size_t i = 0; i < frame.rows.size(); ++i) {
         if ((onlyRow != kNoRow && i != onlyRow) || i == skipRow) continue;
@@ -1054,13 +1233,15 @@ inline void DrawPage(ID2D1RenderTarget* target, const TextFormats& formats, cons
     auto muted = SolidBrush(target, style.palette.mutedText);
     const float bottom = layout.listHeight - layout.padding;
     const float gap = kFooterGap * layout.scale;
-    const D2D1_RECT_F rect = D2D1::RectF(layout.padding + layout.rowPaddingLeft, bottom - layout.footerHeight + gap,
-                                         layout.rowRight - layout.rowPaddingRight, bottom);
+    const float padLeft = layout.vertical ? std::round(6.0f * layout.scale) : layout.rowPaddingLeft;
+    const float padRight = layout.vertical ? std::round(6.0f * layout.scale) : layout.rowPaddingRight;
+    const D2D1_RECT_F rect = D2D1::RectF(layout.padding + padLeft, bottom - layout.footerHeight + gap,
+                                         layout.rowRight - padRight, bottom);
     // A faint line across, in the gap, sets it apart from the rows.
     auto line = SolidBrush(target, WithAlpha(style.palette.mutedText, style.palette.mutedText.a * 0.25f));
     const float y = std::round(bottom - layout.footerHeight + gap / 2.0f) + 0.5f;
-    target->DrawLine(D2D1::Point2F(layout.padding + layout.rowPaddingLeft, y),
-                     D2D1::Point2F(layout.rowRight - layout.rowPaddingRight, y), line.get(), std::max(1.0f, std::round(layout.scale)));
+    target->DrawLine(D2D1::Point2F(layout.padding + padLeft, y),
+                     D2D1::Point2F(layout.rowRight - padRight, y), line.get(), std::max(1.0f, std::round(layout.scale)));
     target->DrawText(text.c_str(), static_cast<UINT32>(text.size()), formats.page.get(), rect, muted.get(),
                      D2D1_DRAW_TEXT_OPTIONS_NONE);
 }
@@ -1121,8 +1302,10 @@ inline void DrawCaption(ID2D1RenderTarget* target, const TextFormats& formats, c
                  const Style& style) {
     if (frame.caption.empty() || layout.captionHeight <= 0.0f || !formats.caption) return;
     auto muted = SolidBrush(target, style.palette.mutedText);
-    const D2D1_RECT_F rect = D2D1::RectF(layout.padding + layout.rowPaddingLeft, layout.padding,
-                                         layout.rowRight - layout.rowPaddingRight, layout.padding + layout.captionHeight);
+    const float padLeft = layout.vertical ? std::round(6.0f * layout.scale) : layout.rowPaddingLeft;
+    const float padRight = layout.vertical ? std::round(6.0f * layout.scale) : layout.rowPaddingRight;
+    const D2D1_RECT_F rect = D2D1::RectF(layout.padding + padLeft, layout.padding,
+                                         layout.rowRight - padRight, layout.padding + layout.captionHeight);
     target->DrawText(frame.caption.c_str(), static_cast<UINT32>(frame.caption.size()), formats.caption.get(), rect,
                      muted.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }

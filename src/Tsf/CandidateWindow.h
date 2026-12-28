@@ -72,6 +72,9 @@ public:
     // Japanese tags (そのまま, スラング, 絵文字) instead of English ones.
     // Takes effect from the next Show.
     void SetJapanese(bool japanese) noexcept { japanese_ = japanese; }
+    // Vertical writing (tategaki): candidates arranged as vertical columns
+    // flowing right-to-left beside the caret. Takes effect from the next Show.
+    void SetVertical(bool vertical) noexcept { vertical_ = vertical; }
     // Told about every list before it is drawn, and when it goes, for an
     // application that may show the list itself (a full-screen game: TSF UI
     // elements). `shown` returns false when the application shows it: this
@@ -107,6 +110,7 @@ private:
     std::uint64_t generation_{0};
     bool shown_{false};
     bool japanese_{false};
+    bool vertical_{false};
     int style_{0};
     int zoom_{100};
     bool rainbow_{false};

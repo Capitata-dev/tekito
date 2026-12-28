@@ -132,6 +132,7 @@ bool TextService::TranslateJapaneseKey(WPARAM wParam, LPARAM lParam, KeyInput& i
     }
     japanese::KeyOptions options = userdata::JapaneseKeyOptions(userSettings_, mode_ == InputMode::Mixed);
     options.pageSize = japanesePage_;
+    options.vertical = verticalWriting_;
     options.keymap = &keymap_;
     auto press = JapaneseKeyPressFor(wParam, modeOptions.ignoreCapsLock,
                                      userSettings_.japanese.kanaInput && mode_ == InputMode::Japanese);
@@ -377,6 +378,7 @@ HRESULT TextService::ShowJapanesePreedit(ITfContext* context, TfEditCookie editC
     if (FAILED(hr)) return hr;
     hr = ReplaceJapaneseComposition(context, editCookie);
     if (FAILED(hr)) return hr;
+    RefreshVerticalWriting(context, editCookie);
     ShowJapaneseCandidates(context, editCookie);
     ScheduleJapaneseRedisplay();
     return S_OK;
@@ -570,6 +572,7 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
     if (list.kind == Kind::None) {
         candidateWindow_.SetStyle(userSettings_.candidateWindowStyle);
         candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
+        candidateWindow_.SetVertical(verticalWriting_);
         candidateWindow_.Show(JapaneseCandidateAnchor(context, editCookie), {}, CandidateWindow::kNoSelection, 0, 0, {},
                               caption);
         return;
@@ -624,6 +627,7 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
     candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
     candidateWindow_.SetRainbow(userSettings_.rainbowAccent);
     candidateWindow_.SetJapanese(userdata::UseJapaneseUi(userSettings_.uiLanguage));
+    candidateWindow_.SetVertical(verticalWriting_);
     candidateWindow_.Show(anchor, rows, selected ? *selected : CandidateWindow::kNoSelection, list.pageStart,
                           list.count, detail, caption, list.columnRows, list.page, list.pages);
 }

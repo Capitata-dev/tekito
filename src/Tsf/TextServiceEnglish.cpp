@@ -196,6 +196,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
     const bool privateWindow = ContextIsPrivate(context, editCookie);
     privateField_ = privateWindow || secret;
     if (privateField_) typedTail_.clear();
+    RefreshVerticalWriting(context, editCookie);
     // The mode icon shows a private window where nothing is learned.
     const bool shown = privateWindow && userSettings_.noLearningInPrivate && userSettings_.learningEnabled;
     if (shown != privateWindowShown_) {
@@ -224,6 +225,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         if (resolved && (!hasCandidateAnchor_ || !EqualRect(&anchor, &candidateAnchor_))) {
             candidateAnchor_ = anchor;
             hasCandidateAnchor_ = true;
+            candidateWindow_.SetVertical(verticalWriting_);
             candidateWindow_.Show(anchor, EnglishRows(), english_.Machine().SelectedIndex(), english_.Machine().PageStart(),
                                   english_.Machine().VisibleCount(), SelectedEnglishMeaning(), {}, 0, english_.Machine().PageIndex(),
                                   english_.Machine().PageCount());
