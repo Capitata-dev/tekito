@@ -15,7 +15,10 @@
 #include "Ai/AiJudge.h"
 #include "Attribution/ChunkJudge.h"
 #include "Japanese/Conversion/EnglishTies.h"
+#include "English/CandidateEngine.h"
+#include "English/EnglishSpelling.h"
 #include "English/RankingData.h"
+#include "English/UserDictionary.h"
 #include "Japanese/Text/KanaText.h"
 #include "Japanese/Text/KanjiSets.h"
 #include "Japanese/Dictionary/Meanings.h"
@@ -1824,6 +1827,50 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         std::wstring shown;
         for (const auto& segment : composer.Segments()) shown += segment.text;
         RequireText(shown, L"APIs", "letters that make no syllable stay with the English");
+    }
+    composer.Clear();
+    {
+        // Mix omits IsAddressTyping bypasses and relies on general lexical token
+        // rules: emails and URLs stay lowercase at sentence start while plain
+        // English words capitalize at sentence start.
+        composer.ForgetContext();
+        composer.SetSentenceStart(true);
+        Type(composer, L"kanta@example.com");
+        composer.Convert();
+        RequireText(composer.Commit(), L"kanta@example.com",
+                    "Mix keeps email address lowercase at sentence start without IsAddressTyping bypass");
+
+        composer.ForgetContext();
+        composer.SetSentenceStart(true);
+        Type(composer, L"https://example.com/");
+        composer.Convert();
+        RequireText(composer.Commit(), L"https://example.com/",
+                    "Mix keeps URL lowercase at sentence start without IsAddressTyping bypass");
+
+        // User dictionary casing overrides built-in written-forms in Mix too.
+        tekito::UserDictionary mixUserDict;
+        Require(mixUserDict.Add({1, L"api", L"Api", tekito::CandidatePolicyCorrect}),
+                "Mix user dictionary accepts custom casing override");
+        Require(mixUserDict.Add({2, L"url", L"url", tekito::CandidatePolicyProtect}),
+                "Mix user dictionary accepts protected lowercase override");
+        const tekito::CandidateEngine mixUserEngine(mixUserDict);
+        const tekito::EnglishSpelling mixUserSpelling(mixUserEngine);
+        composer.SetEnglishSpelling(&mixUserSpelling);
+
+        composer.ForgetContext();
+        composer.SetSentenceStart(true);
+        Type(composer, L"api");
+        composer.Convert();
+        RequireText(composer.Commit(), L"Api",
+                    "Mix prefers English user dictionary casing (Api) over built-in written-form (API)");
+
+        composer.ForgetContext();
+        composer.SetSentenceStart(true);
+        Type(composer, L"url");
+        composer.Convert();
+        RequireText(composer.Commit(), L"url",
+                    "Mix respects protected lowercase English user dictionary entry (url) at sentence start");
+        composer.SetEnglishSpelling(nullptr);
     }
     composer.Clear();
     {

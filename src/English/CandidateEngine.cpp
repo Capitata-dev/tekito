@@ -188,18 +188,79 @@ ConversionResult CandidateEngine::Convert(const ConversionRequest& request) cons
                                            request.context.followingText,
                                            request.options);
     if (request.options.spacelessEnglish) AddRunTogether(rawText, request.options, candidates);
+    // A word written with a capital inside it (iPhone, macOS, eBay) keeps
+    // its own first letter: IPhone is never meant.
+    const auto ownCase = [](const std::wstring& text) {
+        return !text.empty() && std::iswlower(text.front()) &&
+               std::any_of(text.begin() + 1, text.end(), [](wchar_t c) { return std::iswupper(c) != 0; });
+    };
     if (engineCapitalized) {
-        // A word written with a capital inside it (iPhone, macOS, eBay) keeps
-        // its own first letter: IPhone is never meant.
-        const auto ownCase = [](const std::wstring& text) {
-            return std::iswlower(text.front()) &&
-                   std::any_of(text.begin() + 1, text.end(), [](wchar_t c) { return std::iswupper(c) != 0; });
-        };
         for (auto& candidate : candidates) {
             if (!candidate.text.empty() && !candidate.isProtected &&
                 candidate.label != SemanticLabel::ProperNoun && !ownCase(candidate.text)) {
                 candidate.text.front() =
                     static_cast<wchar_t>(std::towupper(candidate.text.front()));
+            }
+        }
+    } else if (request.context.sentenceStart && !rawText.empty() && std::iswlower(rawText.front())) {
+        // Sentence-start capitalization is offered as a boundary normalization
+        // rather than mutating the keystroke while typing, so tokens that end
+        // without Space (e.g. kanta@example.com, https://example.com) stay as
+        // typed without any field-type or address detection.
+        const bool plainLower = std::all_of(rawText.begin(), rawText.end(), [](wchar_t c) {
+            return std::iswlower(c) != 0 || c == L'\'' || c == L'\u2019';
+        });
+        const bool originalProtected = std::any_of(candidates.begin(), candidates.end(), [](const Candidate& c) {
+            return c.isOriginal && (c.isProtected || (c.policyFlags & CandidatePolicyProtect) != 0);
+        });
+        const bool userCasingSpecified = std::any_of(candidates.begin(), candidates.end(), [](const Candidate& c) {
+            return (c.sourceFlags & CandidateSourceUserDictionary) != 0 &&
+                   ((c.policyFlags & CandidatePolicyProtect) != 0 ||
+                    (!c.isOriginal && (c.policyFlags & (CandidatePolicyCorrect | CandidatePolicyNormalize)) != 0));
+        });
+        if (plainLower && !originalProtected && !userCasingSpecified && !candidates.empty()) {
+            const auto capitalize = [&](Candidate& candidate) {
+                if (!candidate.text.empty() && !candidate.isProtected &&
+                    candidate.label != SemanticLabel::ProperNoun &&
+                    candidate.label != SemanticLabel::Emoji &&
+                    !ownCase(candidate.text) && std::iswlower(candidate.text.front())) {
+                    candidate.text.front() = static_cast<wchar_t>(std::towupper(candidate.text.front()));
+                }
+            };
+            if (!candidates.front().isOriginal) {
+                for (auto& candidate : candidates) {
+                    if (!candidate.isOriginal) capitalize(candidate);
+                }
+            } else {
+                // Keep rawText as an Original fallback candidate and insert the
+                // sentence-start capitalized form at front so Space/punctuation
+                // applies it (and Backspace restores rawText).
+                for (auto& candidate : candidates) {
+                    if (!candidate.isOriginal) capitalize(candidate);
+                }
+                std::wstring cap = rawText;
+                cap.front() = static_cast<wchar_t>(std::towupper(cap.front()));
+                const auto existing = std::find_if(candidates.begin(), candidates.end(),
+                                                   [&](const Candidate& c) { return c.text == cap; });
+                if (existing != candidates.end()) {
+                    Candidate moved = std::move(*existing);
+                    candidates.erase(existing);
+                    moved.isOriginal = false;
+                    moved.policyFlags = request.options.correctionEnabled ? CandidatePolicyNormalize
+                                                                          : CandidatePolicySuggestOnly;
+                    moved.sourceFlags |= CandidateSourceSingleEdit;
+                    candidates.insert(candidates.begin(), std::move(moved));
+                } else {
+                    Candidate capCand;
+                    capCand.text = std::move(cap);
+                    capCand.label = SemanticLabel::None;
+                    capCand.isOriginal = false;
+                    capCand.score = candidates.front().score + 1.0;
+                    capCand.policyFlags = request.options.correctionEnabled ? CandidatePolicyNormalize
+                                                                            : CandidatePolicySuggestOnly;
+                    capCand.sourceFlags = CandidateSourceSingleEdit;
+                    candidates.insert(candidates.begin(), std::move(capCand));
+                }
             }
         }
     }

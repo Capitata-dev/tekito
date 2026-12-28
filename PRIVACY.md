@@ -61,10 +61,8 @@ reach, and there TEKITO types with the default settings.
 - **Settings → General → Apps where TEKITO is off** makes TEKITO pass
   every key through in the apps you list. It also stays off in terminals,
   apps running as administrator, fields where the app disables input methods
-  (such as browser password fields), and password, PIN, and number fields.
-  In English (Auto), it also passes through email and URL fields; in Japanese
-  and Mix, address bars and email fields remain available for Japanese input
-  and search.
+  (such as browser password fields), and password and PIN fields (plus
+  number, date/time, and phone fields in Japanese and Mix).
 - Uninstalling from Installed apps removes TEKITO with its data, dictionary,
   learning and settings. It can export your dictionary to Documents first.
 

@@ -310,6 +310,61 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
             judgement.english = true;
             judgement.word = true;
             if (keys.starts_with(L"i'")) judgement.written[0] = L'I';
+            return judgement;
+        }
+        // General lexical rule for ASCII tokens combining letters with non-kana
+        // symbols (identifiers, paths, file names, handles, etc.): keep as
+        // literal ASCII when it contains technical separators ('/', '\\', '_')
+        // or mixes ASCII letters with other symbols in a way romaji cannot read
+        // cleanly (while preserving romaji with punctuation like kyouha.ashita
+        // and price tags like ringo@100).
+        const bool printableAscii = !keys.empty() && std::all_of(keys.begin(), keys.end(), [](wchar_t c) {
+            return c >= 0x21 && c <= 0x7E;
+        });
+        if (printableAscii) {
+            bool hasAlpha = false;
+            bool hasTechSep = false;
+            bool hasOtherSymbol = false;
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                const wchar_t c = keys[i];
+                if (c >= L'a' && c <= L'z') {
+                    hasAlpha = true;
+                } else if (c == L'/' || c == L'\\' || c == L'_') {
+                    hasTechSep = true;
+                } else if (c == L'@' && i + 1 < keys.size() && keys[i + 1] >= L'a' && keys[i + 1] <= L'z') {
+                    hasTechSep = true;
+                } else if (!(c >= L'0' && c <= L'9') && c != L'-' && c != L'\'') {
+                    hasOtherSymbol = true;
+                }
+            }
+            if (hasAlpha && hasTechSep) {
+                judgement.english = true;
+                judgement.word = true;
+                return judgement;
+            }
+            if (hasAlpha && hasOtherSymbol) {
+                bool readableParts = true;
+                std::size_t segStart = 0;
+                while (segStart < keys.size() && readableParts) {
+                    while (segStart < keys.size() && !(keys[segStart] >= L'a' && keys[segStart] <= L'z')) ++segStart;
+                    std::size_t segEnd = segStart;
+                    while (segEnd < keys.size() && keys[segEnd] >= L'a' && keys[segEnd] <= L'z') ++segEnd;
+                    if (segEnd > segStart) {
+                        for (const auto& token : ReadRomaji(table_, keys.substr(segStart, segEnd - segStart))) {
+                            if (token.leftover) {
+                                readableParts = false;
+                                break;
+                            }
+                        }
+                    }
+                    segStart = segEnd;
+                }
+                if (!readableParts) {
+                    judgement.english = true;
+                    judgement.word = true;
+                    return judgement;
+                }
+            }
         }
         return judgement;
     }

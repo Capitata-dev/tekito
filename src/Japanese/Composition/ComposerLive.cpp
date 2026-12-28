@@ -171,7 +171,7 @@ void JapaneseComposer::UpdateLive() {
     // after picking, stays as typed (the keys still pending after it too).
     std::erase_if(liveBreaks_, [&](std::size_t at) { return at > reading.size(); });
     if (const std::size_t from = liveBreaks_.empty() ? 0 : liveBreaks_.back();
-        from < reading.size() && readingKeys_[from] != std::wstring::npos && !HasAscii()) {
+        UsesAddressBypass() && from < reading.size() && readingKeys_[from] != std::wstring::npos && !HasAscii()) {
         std::wstring keys = Keys(false).substr(readingKeys_[from]);
         if (IsAddressTyping(keys + pending_)) {
             while (!phrases_.empty() && phrases_.back().begin + phrases_.back().length > from) phrases_.pop_back();

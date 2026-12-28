@@ -199,8 +199,8 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
     focus_ = 0;
     listOpen_ = false;
     if (reading.empty()) return;
-    // A URL, address, path or mention stays as typed.
-    if (convert && !HasAscii()) {
+    // A URL, address, path or mention stays as typed (Japanese mode).
+    if (convert && !HasAscii() && UsesAddressBypass()) {
         const std::wstring keys = Keys(false);
         if (IsAddressTyping(keys)) {
             // Mix: with the capitals typed (C:\Users).

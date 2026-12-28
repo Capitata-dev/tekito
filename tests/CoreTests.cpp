@@ -776,13 +776,75 @@ void TestEnglishTyping() {
         typing.SetEngine(&engine);
         StringDocument document;
         type(typing, document, L"hi");
-        Require(document.composition == L"Hi" && document.listShown, "a word at the start gets its capital, with the list");
-        Require(typing.RawText() == L"Hi", "the word is kept as typed");
+        Require(document.composition == L"hi" && document.listShown,
+                "a word at the start stays as typed while composing, with the list");
+        Require(typing.RawText() == L"hi", "the word is kept as typed");
         Require(typing.Handle(document, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken &&
                     typing.Handle(document, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken,
                 "Backspace takes the letters");
         Require(!document.composing && !document.listShown && !typing.Machine().IsActive(),
                 "and the word ends once it is empty");
+    }
+    {
+        // Sentence-start capitalization applies at Space/punctuation boundaries
+        // rather than on the first keystroke, so emails and URLs at line start
+        // stay lowercase without any field-type or address detection (A3).
+        const tekito::BuiltinLexiconProvider builtin;
+        const tekito::CandidateEngine builtinEngine(builtin);
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&builtinEngine);
+
+        StringDocument sentenceDoc;
+        type(typing, sentenceDoc, L"hello");
+        Require(sentenceDoc.composition == L"hello",
+                "sentence-start word stays lowercase while composing");
+        Require(typing.Handle(sentenceDoc, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    sentenceDoc.composition == L"Hello ",
+                "Space applies sentence-start capitalization");
+        Require(typing.Handle(sentenceDoc, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken &&
+                    sentenceDoc.composition == L"hello",
+                "Backspace restores lowercase after sentence-start capitalization");
+
+        typing.Reset();
+        StringDocument emailDoc;
+        type(typing, emailDoc, L"kanta@example.com");
+        Require(emailDoc.text + emailDoc.composition == L"kanta@example.com",
+                "email address at line start stays lowercase");
+
+        typing.Reset();
+        StringDocument dottedEmailDoc;
+        type(typing, dottedEmailDoc, L"kanta.sekiguchi@example.com");
+        Require(dottedEmailDoc.text + dottedEmailDoc.composition == L"kanta.sekiguchi@example.com",
+                "dotted email address at line start stays lowercase");
+
+        typing.Reset();
+        StringDocument urlDoc;
+        type(typing, urlDoc, L"https://example.com/");
+        Require(urlDoc.text + urlDoc.composition == L"https://example.com/",
+                "URL at line start stays lowercase");
+    }
+    {
+        // User dictionary casing overrides built-in written-forms (e.g. api -> Api,
+        // or protected lowercase api) even over built-in API and at sentence start.
+        tekito::UserDictionary userDict;
+        Require(userDict.Add({1, L"api", L"Api", tekito::CandidatePolicyCorrect}),
+                "user dictionary accepts custom casing override");
+        Require(userDict.Add({2, L"url", L"url", tekito::CandidatePolicyProtect}),
+                "user dictionary accepts protected lowercase word");
+        const tekito::CandidateEngine userEngine(userDict);
+
+        tekito::ConversionRequest req;
+        req.rawText = L"api";
+        req.context.sentenceStart = false;
+        auto res = userEngine.Convert(req);
+        Require(!res.candidates.empty() && res.candidates.front().text == L"Api",
+                "user dictionary casing (Api) takes precedence over built-in written-form (API)");
+
+        req.rawText = L"url";
+        req.context.sentenceStart = true;
+        res = userEngine.Convert(req);
+        Require(!res.candidates.empty() && res.candidates.front().text == L"url",
+                "protected user dictionary word (url) stays lowercase at #1 even at sentence start");
     }
     {
         // Reset() must clear markFixShown_ so switching fields after a
@@ -804,19 +866,25 @@ void TestEnglishTyping() {
                 "Reset clears pending markFixShown_ so unrelated text is never reverted");
     }
     {
+        const tekito::BuiltinLexiconProvider builtin;
+        const tekito::CandidateEngine builtinEngine(builtin);
         tekito::EnglishTyping typing;
-        typing.SetEngine(&engine);
+        typing.SetEngine(&builtinEngine);
         StringDocument document;
         document.unreadable = true;
         document.recent = L"See you. ";
-        type(typing, document, L"t");
-        Require(document.composition == L"T", "what was typed says a sentence starts when nothing can be read");
+        type(typing, document, L"hello");
+        Require(typing.Handle(document, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    document.composition == L"Hello ",
+                "what was typed says a sentence starts when nothing can be read");
         StringDocument unknown;
         unknown.unreadable = true;
         tekito::EnglishTyping other;
-        other.SetEngine(&engine);
-        type(other, unknown, L"t");
-        Require(unknown.composition == L"t", "text that cannot be read is no sentence start");
+        other.SetEngine(&builtinEngine);
+        type(other, unknown, L"hello");
+        Require(other.Handle(unknown, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    unknown.composition == L"hello ",
+                "text that cannot be read is no sentence start");
     }
     {
         tekito::EnglishTyping typing;

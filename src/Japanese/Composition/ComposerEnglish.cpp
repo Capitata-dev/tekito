@@ -160,8 +160,14 @@ void JapaneseComposer::AddEnglishTypedIn(bool slipUndone) {
 }
 
 std::wstring JapaneseComposer::EnglishAsWritten(std::wstring written) const {
-    const bool lower = std::all_of(written.begin(), written.end(), [](wchar_t c) { return !(c >= L'A' && c <= L'Z'); });
-    if (sentenceStart_ && lower && !written.empty() && written.front() >= L'a' && written.front() <= L'z') {
+    // Only plain lowercase English words (letters and contractions) receive
+    // sentence-start capitalization; tokens with digits, symbols, or built-in
+    // capitals stay as written.
+    const bool plainLower = !written.empty() &&
+                            std::all_of(written.begin(), written.end(), [](wchar_t c) {
+                                return (c >= L'a' && c <= L'z') || c == L'\'' || c == L'\u2019';
+                            });
+    if (sentenceStart_ && plainLower && written.front() >= L'a' && written.front() <= L'z') {
         written.front() = static_cast<wchar_t>(written.front() - L'a' + L'A');
     }
     return written;
@@ -177,7 +183,7 @@ bool JapaneseComposer::ChoseEnglish() const noexcept {
 }
 
 std::optional<std::wstring> JapaneseComposer::AddressShown() const {
-    if (!Typing() || IsConverted() || caret_ != units_.size() || HasAscii()) return std::nullopt;
+    if (!UsesAddressBypass() || !Typing() || IsConverted() || caret_ != units_.size() || HasAscii()) return std::nullopt;
     std::wstring keys = Keys(true);
     if (!IsAddressTyping(keys)) return std::nullopt;
     return KeysAsTyped(keys);

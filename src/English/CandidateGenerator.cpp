@@ -722,8 +722,12 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                         policyEngine_.RawFlags(entry), SourceFlagsFor(entry, entry.rawLabel),
                         DictionaryEntryIdFor(entry, entry.rawLabel));
         }
-        AddUnique(output, seen, std::wstring(entry.candidate), entry.candidateLabel, false, 95.0,
-                  false, Offered(lower, entry.candidate, policyEngine_.CandidateFlags(entry)),
+        const auto candidateFlags = Offered(lower, entry.candidate, policyEngine_.CandidateFlags(entry));
+        const bool sameAsRaw = entry.candidate == rawText;
+        const bool userProtect = (candidateFlags & CandidatePolicyProtect) != 0;
+        if (sameAsRaw && userProtect) keptAsTyped = true;
+        AddUnique(output, seen, std::wstring(entry.candidate), entry.candidateLabel, sameAsRaw, 95.0,
+                  sameAsRaw && userProtect, candidateFlags,
                   SourceFlagsFor(entry, entry.candidateLabel),
                   DictionaryEntryIdFor(entry, entry.candidateLabel));
         if (!entry.originalFirst) {
@@ -1494,10 +1498,24 @@ void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::
                                            std::wstring_view rawText, std::wstring_view lower, bool exact,
                                            const ConversionOptions& options) const {
     // A word the user keeps as typed, or a name or code they capitalized,
-    // stays as it is.
+    // stays as it is. Also check if the user registered an explicit spelling
+    // for this word in their own dictionary so built-in written-forms never
+    // override user-chosen casing (e.g. user registered api -> Api or protected api).
     const auto original = std::find_if(output.begin(), output.end(),
                                        [](const Candidate& candidate) { return candidate.isOriginal; });
-    if (original != output.end() && original->isProtected) return;
+    if (original != output.end() &&
+        (original->isProtected || (original->policyFlags & CandidatePolicyProtect) != 0)) {
+        return;
+    }
+    const bool hasUserProtect = std::any_of(output.begin(), output.end(), [](const Candidate& candidate) {
+        return (candidate.sourceFlags & CandidateSourceUserDictionary) != 0 &&
+               (candidate.policyFlags & CandidatePolicyProtect) != 0;
+    });
+    if (hasUserProtect) return;
+    const bool hasUserOverride = std::any_of(output.begin(), output.end(), [](const Candidate& candidate) {
+        return !candidate.isOriginal && (candidate.sourceFlags & CandidateSourceUserDictionary) != 0 &&
+               (candidate.policyFlags & (CandidatePolicyCorrect | CandidatePolicyNormalize)) != 0;
+    });
     if (std::any_of(rawText.begin(), rawText.end(), [](wchar_t ch) { return std::iswdigit(ch) != 0; })) return;
 
     struct Rule {
@@ -1518,7 +1536,7 @@ void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::
         }
     } else if (typedSmall) {
         if (const auto written = WrittenForm(lower)) {
-            if (written->second) {
+            if (written->second && !hasUserOverride) {
                 first = Rule{written->first, true};
             } else {
                 offered.push_back(written->first);

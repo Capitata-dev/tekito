@@ -105,6 +105,7 @@ public:
     // Japanese mode's live conversion is not Mix's: Space judges and
     // converts each chunk (SetMixLiveConversion shows it as typed).
     [[nodiscard]] bool Live() const noexcept override { return live_ && !chunkJudge_; }
+    [[nodiscard]] bool UsesAddressBypass() const noexcept override { return !chunkJudge_; }
     bool RefineLive() override;
     // The chunk being typed, or the sentence's chunks before it.
     [[nodiscard]] bool IsComposing() const noexcept override { return Typing() || !settled_.empty(); }

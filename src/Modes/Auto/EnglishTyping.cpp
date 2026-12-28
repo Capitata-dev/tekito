@@ -367,16 +367,10 @@ EnglishOutcome EnglishTyping::Printable(EnglishDocument& document, wchar_t chara
         // before it, when anything was.
         const std::wstring before = !preceding.empty() ? preceding : !atCaret.empty() ? atCaret : document.RecentlyTyped();
         // Text that could not be read is no sentence start: a capital put in
-        // mid-sentence is worse than one left out.
+        // mid-sentence is worse than one left out. Keep the typed letter as
+        // typed while composing; sentence-start capitalization applies only on
+        // word boundary (Space or punctuation) via the candidate list.
         sentenceStart_ = (read || !before.empty()) && IsSentenceStart(before);
-        capitalization_ = CapitalizationOrigin::UserTyped;
-        if (sentenceStart_ && std::iswlower(character)) {
-            character = static_cast<wchar_t>(std::towupper(character));
-            capitalization_ = CapitalizationOrigin::EngineApplied;
-        }
-    } else if (capitalization_ == CapitalizationOrigin::EngineApplied && raw_.size() == 1 &&
-               std::iswupper(character)) {
-        raw_.front() = static_cast<wchar_t>(std::towlower(raw_.front()));
         capitalization_ = CapitalizationOrigin::UserTyped;
     }
     raw_.push_back(character);
