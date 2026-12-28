@@ -689,7 +689,6 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     keyResent_.reset();
     // Another field: whether it is private is seen as it is typed in.
     if (std::exchange(privateWindowShown_, false) && modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
-    badgeOnNextKey_ = focus != nullptr;
     typedTail_.clear();
     // Light or dark taskbar: the mode icon follows when focus moves.
     if (modeLangBarItem_) modeLangBarItem_->RefreshTheme();
@@ -699,6 +698,7 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     } else {
         UnadviseContextSinks();
     }
+    badgeOnNextKey_ = top && !IsReadOnly(top.Get());
 
     // A word left behind in a document that lost focus is committed as typed.
     if (compositionContext_) {

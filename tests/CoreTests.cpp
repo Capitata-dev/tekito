@@ -216,6 +216,25 @@ void TestSpaceBoundaryAndAutoApplyPolicy() {
     Require(state.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal).text == L"Hello.",
             "punctuation uses the same auto-apply policy");
 
+    // A top-ranked Wikipedia misspelling (e.g. adress -> address) must not be
+    // bypassed on punctuation in favor of a lower-ranked edit neighbor (dress).
+    const std::vector<tekito::Candidate> misspellingWithNeighbor{
+        {L"address", tekito::SemanticLabel::None, false, 100.0, false,
+         tekito::CandidatePolicyCorrect, tekito::CandidateSourceWikipediaMisspelling},
+        {L"dress", tekito::SemanticLabel::None, false, 95.0, false,
+         tekito::CandidatePolicyCorrect, tekito::CandidateSourceExtraCharacter},
+        {L"adress", tekito::SemanticLabel::Original, true},
+    };
+    state.BeginOrUpdate(L"adress", misspellingWithNeighbor);
+    Require(state.OnSpace().text == L"address ",
+            "Space picks top-ranked misspelling correction (adress -> address)");
+    state.BeginOrUpdate(L"adress", misspellingWithNeighbor);
+    Require(state.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal).text == L"address.",
+            "punctuation picks the same top-ranked misspelling correction as Space (adress. -> address.)");
+    state.BeginOrUpdate(L"adress", misspellingWithNeighbor);
+    Require(state.OnPunctuation(L',', tekito::PunctuationRole::ClauseSeparator).text == L"address,",
+            "comma picks the same top-ranked misspelling correction as Space (adress, -> address,)");
+
     state.BeginOrUpdate(L"Hallo", correctionCandidates);
     Require(state.OnEnter().text == L"Hallo", "Enter commits the word as shown and adds nothing");
 
@@ -1875,6 +1894,31 @@ void TestTargetTextCandidateDiagnostics() {
         } else {
             std::cout << "    diagnosis=space_boundary_accepts_target\n";
         }
+
+        // Punctuation must apply the same top-ranked correction as Space (e.g. adress. -> address., not dress.).
+        tekito::InputStateMachine punctState;
+        punctState.BeginOrUpdate(std::wstring(testCase.raw), candidates);
+        const auto periodResult = punctState.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal);
+        Require(periodResult.text == std::wstring(testCase.target) + L".",
+                "punctuation applies the same correction as Space for diagnostic target");
+    }
+
+    // Real-context punctuation cases: "the adress." and "my adress,".
+    {
+        tekito::ConversionRequest req;
+        req.rawText = L"adress";
+        req.context.precedingText = L"the ";
+        auto res = engine.Convert(req);
+        tekito::InputStateMachine st;
+        st.BeginOrUpdate(L"adress", std::move(res.candidates));
+        Require(st.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal).text == L"address.",
+                "the adress. corrects to address., not dress.");
+
+        req.context.precedingText = L"my ";
+        res = engine.Convert(req);
+        st.BeginOrUpdate(L"adress", std::move(res.candidates));
+        Require(st.OnPunctuation(L',', tekito::PunctuationRole::ClauseSeparator).text == L"address,",
+                "my adress, corrects to address,, not dress,");
     }
 
     constexpr std::wstring_view protectedWords[] = {

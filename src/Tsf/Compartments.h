@@ -6,13 +6,17 @@
 
 namespace tekito::tsf {
 
-inline ComPtr<ITfCompartment> ThreadCompartment(ITfThreadMgr* threadManager, REFGUID guid) {
+inline ComPtr<ITfCompartment> CompartmentOn(IUnknown* object, REFGUID guid) {
     ComPtr<ITfCompartmentMgr> manager;
     ComPtr<ITfCompartment> compartment;
-    if (threadManager && SUCCEEDED(threadManager->QueryInterface(IID_PPV_ARGS(manager.Put())))) {
+    if (object && SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(manager.Put())))) {
         (void)manager->GetCompartment(guid, compartment.Put());
     }
     return compartment;
+}
+
+inline ComPtr<ITfCompartment> ThreadCompartment(ITfThreadMgr* threadManager, REFGUID guid) {
+    return CompartmentOn(threadManager, guid);
 }
 
 inline bool ReadCompartment(ITfCompartment* compartment, LONG& value) {
@@ -23,6 +27,11 @@ inline bool ReadCompartment(ITfCompartment* compartment, LONG& value) {
     if (read) value = variant.lVal;
     VariantClear(&variant);
     return read;
+}
+
+inline bool IsCompartmentSet(IUnknown* object, REFGUID guid) {
+    LONG value = 0;
+    return ReadCompartment(CompartmentOn(object, guid).Get(), value) && value != 0;
 }
 
 // Writes the value unless it is already there, so listeners hear only real

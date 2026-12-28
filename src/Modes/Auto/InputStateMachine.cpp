@@ -229,13 +229,12 @@ InputAction InputStateMachine::OnPunctuation(wchar_t punctuation, PunctuationRol
 
     const std::optional<std::size_t> explicitSelection =
         state_ == CompositionState::Cycling ? std::optional(selectedIndex_) : std::nullopt;
-    // Off (SetCorrectAtBoundary): only what was picked.
-    auto selected = correctAtBoundary_ ? autoApplyPolicy_.SelectForBoundary(rawText_, candidates_, explicitSelection)
-                                       : explicitSelection;
-    // As Space does: the first candidate when it is a correction Space would
-    // put in (reoly, is reply, though rely is a candidate too), but never one
-    // that takes the word out (a doubled word), which would leave its space.
+    std::optional<std::size_t> selected = explicitSelection;
     if (!selected && correctAtBoundary_) {
+        // Match Space: apply the top-ranked correction Space would put in
+        // (never removing a doubled word before punctuation, which would leave
+        // a trailing space), so punctuation never skips the #1 candidate for a
+        // lower-ranked single-edit neighbor (e.g. adress. -> address., not dress.).
         selected = spaceBoundaryPolicy_.SelectCorrection(rawText_, candidates_);
         if (selected && candidates_[*selected].text.empty()) selected.reset();
     }

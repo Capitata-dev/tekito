@@ -243,11 +243,28 @@ inline std::optional<japanese::KanaForm> FieldKanaForm(ITfContext* context, TfEd
     return std::nullopt;
 }
 
-// No document, or one the application marks read-only: keys are not ours.
+// No document, one the application marks read-only, or one where the
+// application disabled input methods via standard TSF compartments
+// (GUID_COMPARTMENT_KEYBOARD_DISABLED / GUID_COMPARTMENT_EMPTYCONTEXT, as
+// Chromium/Edge set on password fields): keys are not ours.
 inline bool IsReadOnly(ITfContext* context) {
     if (!context) return true;
     TF_STATUS status{};
-    return SUCCEEDED(context->GetStatus(&status)) && (status.dwDynamicFlags & TF_SD_READONLY) != 0;
+    if (SUCCEEDED(context->GetStatus(&status)) && (status.dwDynamicFlags & TF_SD_READONLY) != 0) {
+        return true;
+    }
+    if (IsCompartmentSet(context, GUID_COMPARTMENT_KEYBOARD_DISABLED) ||
+        IsCompartmentSet(context, GUID_COMPARTMENT_EMPTYCONTEXT)) {
+        return true;
+    }
+    ComPtr<ITfDocumentMgr> docMgr;
+    if (SUCCEEDED(context->GetDocumentMgr(docMgr.Put())) && docMgr) {
+        if (IsCompartmentSet(docMgr.Get(), GUID_COMPARTMENT_KEYBOARD_DISABLED) ||
+            IsCompartmentSet(docMgr.Get(), GUID_COMPARTMENT_EMPTYCONTEXT)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 inline bool FocusIsClassicPasswordEdit() {
