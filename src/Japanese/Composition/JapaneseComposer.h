@@ -625,6 +625,10 @@ protected:
         int letterCase{0};
         // The list has been given what the keys mean with a slip undone.
         bool slipsAdded{false};
+        // Loanwords, long-vowel words, other widths, and special candidates
+        // (dates/emoji/symbols) were added; deferred during live typing until
+        // the user starts picking candidates.
+        bool extrasAdded{true};
         // The sentence check or the AI chose a candidate further down, now
         // first (PutShownFirst): a Mix chunk keeps it on Enter, as one picked.
         bool chosenByCheck{false};
@@ -795,7 +799,7 @@ protected:
     void AddOtherWidth(std::vector<PhraseCandidate>& candidates) const;
     // Pending keys as shown: letters and symbols in their widths.
     [[nodiscard]] std::wstring PendingText() const;
-    void AddPhrases(std::vector<Phrase> phrases, const std::wstring& reading);
+    void AddPhrases(std::vector<Phrase> phrases, const std::wstring& reading, bool livePreview = false);
     void UpdatePredictions();
     // The English word after the first candidate that starts in katakana.
     // `reading`: the phrase's kana, looked up too when the dictionary did

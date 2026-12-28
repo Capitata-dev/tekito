@@ -330,11 +330,12 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
     }
 }
 
-void JapaneseComposer::AddPhrases(std::vector<Phrase> phrases, const std::wstring& reading) {
+void JapaneseComposer::AddPhrases(std::vector<Phrase> phrases, const std::wstring& reading, bool livePreview) {
     for (auto& phrase : phrases) {
         if (phrase.candidates.empty()) continue;
         const auto phraseReading = std::wstring_view(reading).substr(phrase.begin, phrase.length);
-        if (std::none_of(phraseReading.begin(), phraseReading.end(), IsDigit)) PutDigitsAfterWords(phrase.candidates);
+        const bool hasDigits = std::any_of(phraseReading.begin(), phraseReading.end(), IsDigit);
+        if (!hasDigits) PutDigitsAfterWords(phrase.candidates);
         const std::wstring first = phrase.candidates.front().text;
         if (learning_) {
             learning_->Reorder(LearningReading(reading, phrase.begin, phrase.length), phrase.candidates,
@@ -342,12 +343,22 @@ void JapaneseComposer::AddPhrases(std::vector<Phrase> phrases, const std::wstrin
         }
         const bool learned = phrase.candidates.front().text != first;
         if (!learned) PreferWordsWritten(phrase.candidates);
-        AddLoanwords(phrase.candidates, phraseReading);
-        AddLongVowelWords(phrase.candidates, phraseReading);
-        AddOtherWidth(phrase.candidates);
-        AddSpecial(std::wstring_view(reading).substr(phrase.begin, phrase.length), phrase.candidates);
+        bool extrasAdded = true;
+        if (!livePreview) {
+            AddLoanwords(phrase.candidates, phraseReading);
+            AddLongVowelWords(phrase.candidates, phraseReading);
+            AddOtherWidth(phrase.candidates);
+            AddSpecial(phraseReading, phrase.candidates);
+        } else {
+            // Live preview only displays the top choice; defer loanword,
+            // emoji/symbol, and alternate-width expansion until StartPicking.
+            // Keep number forms so ApplyNumberStyle stays exact on digit input.
+            if (hasDigits) AddSpecial(phraseReading, phrase.candidates);
+            extrasAdded = false;
+        }
         phrases_.push_back({phrase.begin, phrase.length, std::move(phrase.candidates)});
         phrases_.back().learned = learned;
+        phrases_.back().extrasAdded = extrasAdded;
     }
 }
 

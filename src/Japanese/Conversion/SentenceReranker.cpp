@@ -715,28 +715,22 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
                         scratch.scores[s] = sc;
                         maxScore = std::max(maxScore, sc);
                     }
-                    float sumExp = 0.0f;
-                    for (std::size_t i = 0; i < activeKeys; ++i) {
-                        const float w = std::exp(scratch.scores[i] - maxScore);
-                        scratch.scores[i] = w;
-                        sumExp += w;
-                    }
-                    const float invSum = 1.0f / sumExp;
+                    SoftmaxInPlace(scratch.scores.data(), activeKeys, maxScore);
                     float* oh = ob + std::size_t{h} * headDim_;
                     std::fill(oh, oh + headDim_, 0.0f);
                     s = 0;
                     if (firstKey < ctxLen) {
                         for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
-                            AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, scratch.scores[s] * invSum, headDim_);
+                            AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, scratch.scores[s], headDim_);
                         }
                     }
                     for (std::size_t i = hkStart; i < hv.size(); ++i, ++s) {
-                        AddScaledFloat(oh, hv[i] + layerOff + kvhOff, scratch.scores[s] * invSum, headDim_);
+                        AddScaledFloat(oh, hv[i] + layerOff + kvhOff, scratch.scores[s], headDim_);
                     }
                     for (std::size_t i = chStart; i < chainExtra; ++i, ++s) {
-                        AddScaledFloat(oh, states[i].v.data() + layerOff + kvhOff, scratch.scores[s] * invSum, headDim_);
+                        AddScaledFloat(oh, states[i].v.data() + layerOff + kvhOff, scratch.scores[s], headDim_);
                     }
-                    AddScaledFloat(oh, states[b].v.data() + layerOff + kvhOff, scratch.scores[s] * invSum, headDim_);
+                    AddScaledFloat(oh, states[b].v.data() + layerOff + kvhOff, scratch.scores[s], headDim_);
                 }
                 scales[b] = quantizeInto(ob, embed_, qEmbed.data() + b * embed_);
             }
@@ -1078,23 +1072,17 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
                     scratch.scores[s] = sc;
                     maxScore = std::max(maxScore, sc);
                 }
-                float sumExp = 0.0f;
-                for (std::size_t i = 0; i < activeKeys; ++i) {
-                    const float w = std::exp(scratch.scores[i] - maxScore);
-                    scratch.scores[i] = w;
-                    sumExp += w;
-                }
-                const float invSum = 1.0f / sumExp;
+                SoftmaxInPlace(scratch.scores.data(), activeKeys, maxScore);
                 float* oh = ob + std::size_t{h} * headDim_;
                 std::fill(oh, oh + headDim_, 0.0f);
                 s = 0;
                 if (firstKey < ctxLen) {
                     for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
-                        AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, scratch.scores[s] * invSum, headDim_);
+                        AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, scratch.scores[s], headDim_);
                     }
                 }
                 for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
-                    AddScaledFloat(oh, ancV[aBegin + i] + layerOff + kvhOff, scratch.scores[s] * invSum, headDim_);
+                    AddScaledFloat(oh, ancV[aBegin + i] + layerOff + kvhOff, scratch.scores[s], headDim_);
                 }
             }
             scales[b] = Quantize(ob, embed_, qEmbed.data() + b * embed_);

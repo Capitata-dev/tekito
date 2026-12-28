@@ -284,6 +284,52 @@ float SumExp(const float* x, std::size_t n, float shift) noexcept {
     return total;
 }
 
+namespace {
+TEKITO_TARGET("avx2")
+void SoftmaxInPlaceAvx2(float* x, std::size_t n, float maxVal) noexcept {
+    const __m256 vMax = _mm256_set1_ps(maxVal);
+    __m256 vSum = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256 w = ExpAvx2(_mm256_sub_ps(_mm256_loadu_ps(x + i), vMax));
+        _mm256_storeu_ps(x + i, w);
+        vSum = _mm256_add_ps(vSum, w);
+    }
+    alignas(32) float lanes[8];
+    _mm256_store_ps(lanes, vSum);
+    float sumExp = 0.0f;
+    for (const float lane : lanes) sumExp += lane;
+    for (; i < n; ++i) {
+        const float w = std::exp(x[i] - maxVal);
+        x[i] = w;
+        sumExp += w;
+    }
+    const float invSum = sumExp > 0.0f ? (1.0f / sumExp) : 0.0f;
+    const __m256 vInv = _mm256_set1_ps(invSum);
+    i = 0;
+    for (; i + 8 <= n; i += 8) {
+        _mm256_storeu_ps(x + i, _mm256_mul_ps(_mm256_loadu_ps(x + i), vInv));
+    }
+    for (; i < n; ++i) x[i] *= invSum;
+}
+}  // namespace
+
+void SoftmaxInPlace(float* x, std::size_t n, float maxVal) noexcept {
+    if (n == 0) return;
+    if (CurrentSimd() >= Simd::Avx2 && n >= 8) {
+        SoftmaxInPlaceAvx2(x, n, maxVal);
+        return;
+    }
+    float sumExp = 0.0f;
+    for (std::size_t i = 0; i < n; ++i) {
+        const float w = std::exp(x[i] - maxVal);
+        x[i] = w;
+        sumExp += w;
+    }
+    const float invSum = sumExp > 0.0f ? (1.0f / sumExp) : 0.0f;
+    for (std::size_t i = 0; i < n; ++i) x[i] *= invSum;
+}
+
 // Each of `rows` rows of `matrix` (n int8 each) dotted with `vector`, into
 // `out`. n is a multiple of 16; |values| <= 127, so a pair of products
 // fits in int16. maddubs multiplies unsigned by signed: |vector| by each
