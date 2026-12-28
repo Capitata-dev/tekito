@@ -755,7 +755,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
         constexpr std::size_t kPairRerankPool = 8;
         constexpr std::size_t kCompletions = 9;
         struct Completion {
-            std::wstring text;
+            std::wstring raw;
             std::wstring lowerRaw;
             std::uint32_t sourceFlags;
             std::wstring dictionaryEntryId;
@@ -763,20 +763,39 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
             double contextBoost{0.0};
         };
         std::vector<Completion> found;
+        found.reserve(64);
         lexiconProvider_.Find({LexiconQuery::Kind::Prefix, rawText, kCompletionPool}, [&](const auto& entry) {
-            const auto comparableRaw = entry.caseSensitive ? std::wstring(entry.raw) : Lower(entry.raw);
-            const auto comparableInput = entry.caseSensitive ? std::wstring(rawText) : lower;
-            if (!entry.spellcheckWord || !comparableRaw.starts_with(comparableInput) ||
-                comparableRaw.size() <= comparableInput.size()) {
-                return;
+            if (!entry.spellcheckWord || entry.raw.size() <= lower.size()) return;
+            const std::wstring_view comparableInput = entry.caseSensitive ? rawText : std::wstring_view(lower);
+            bool allLowerAscii = !entry.caseSensitive;
+            if (allLowerAscii) {
+                for (const wchar_t ch : entry.raw) {
+                    if (ch >= L'A' && ch <= L'Z') {
+                        allLowerAscii = false;
+                        break;
+                    }
+                }
             }
-            const double freq = frequencyProvider_.Score(entry.raw);
-            found.push_back({MatchCase(rawText, std::wstring(entry.raw)),
-                             comparableRaw,
-                             SourceFlagsFor(entry, SemanticLabel::Original) | CandidateSourceCompletion,
-                             DictionaryEntryIdFor(entry, SemanticLabel::Original),
-                             freq,
-                             0.0});
+            if (entry.caseSensitive || allLowerAscii) {
+                if (!entry.raw.starts_with(comparableInput)) return;
+                const double freq = frequencyProvider_.Score(entry.raw);
+                found.push_back({std::wstring(entry.raw),
+                                 {},
+                                 SourceFlagsFor(entry, SemanticLabel::Original) | CandidateSourceCompletion,
+                                 DictionaryEntryIdFor(entry, SemanticLabel::Original),
+                                 freq,
+                                 0.0});
+            } else {
+                auto comparableRaw = Lower(entry.raw);
+                if (!comparableRaw.starts_with(comparableInput)) return;
+                const double freq = frequencyProvider_.Score(entry.raw);
+                found.push_back({std::wstring(entry.raw),
+                                 std::move(comparableRaw),
+                                 SourceFlagsFor(entry, SemanticLabel::Original) | CandidateSourceCompletion,
+                                 DictionaryEntryIdFor(entry, SemanticLabel::Original),
+                                 freq,
+                                 0.0});
+            }
         });
         const std::size_t rerankCount = std::min(found.size(), kContextRerankPool);
         if (rerankCount < found.size()) {
@@ -788,8 +807,9 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
         }
         const bool hasContext = options.contextSuggestionsEnabled && !previousWords.empty();
         for (auto& c : found) {
-            const double ctx = hasContext ? contextScore(c.lowerRaw) : 0.0;
-            const double learn = learningProvider_.Score(lower, c.lowerRaw);
+            const std::wstring_view key = c.lowerRaw.empty() ? std::wstring_view(c.raw) : std::wstring_view(c.lowerRaw);
+            const double ctx = hasContext ? contextScore(key) : 0.0;
+            const double learn = learningProvider_.Score(lower, key);
             c.contextBoost = std::max(0.0, 0.35 * ctx);
             c.rankScore += 0.35 * ctx + learn;
         }
@@ -799,7 +819,10 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
         if (hasContext && pairContext_ && pairContext_->IsLoaded()) {
             const std::size_t pairCount = std::min(found.size(), kPairRerankPool);
             for (std::size_t i = 0; i < pairCount; ++i) {
-                const double tie = pairContext_->ContextTie(found[i].lowerRaw, previousWords, followingWords);
+                const std::wstring_view key = found[i].lowerRaw.empty()
+                                                  ? std::wstring_view(found[i].raw)
+                                                  : std::wstring_view(found[i].lowerRaw);
+                const double tie = pairContext_->ContextTie(key, previousWords, followingWords);
                 found[i].contextBoost += 0.60 * tie;
                 found[i].rankScore += 0.60 * tie;
             }
@@ -823,8 +846,8 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
             if (added >= kCompletions) break;
             const auto sizeBefore = output.size();
             const bool promote = promotePrefix && promoted < 3 && completion.contextBoost > 1.0;
-            AddUnique(output, seen, std::move(completion.text), SemanticLabel::None, false, 80.0, false,
-                      CandidatePolicySuggestOnly, completion.sourceFlags,
+            AddUnique(output, seen, MatchCase(rawText, std::move(completion.raw)), SemanticLabel::None, false, 80.0,
+                      false, CandidatePolicySuggestOnly, completion.sourceFlags,
                       std::move(completion.dictionaryEntryId));
             if (output.size() == sizeBefore) continue;
             if (promote && insertPos < output.size() - 1) {

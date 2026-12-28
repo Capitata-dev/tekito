@@ -20,6 +20,7 @@ public:
                    const IFrequencyProvider& frequencyProvider);
 
     [[nodiscard]] static std::filesystem::path DefaultPath();
+    void Preload() const noexcept { EnsureLoaded(); }
     [[nodiscard]] std::vector<std::wstring> Homophones(std::wstring_view lowerWord) const;
 
 private:

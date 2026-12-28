@@ -362,17 +362,61 @@ def build_phrase(sentence_path: Path) -> dict:
         db.commit()
 
     pack = reset_pack("phrase")
-    with (pack / "context-scores.tsv").open("w", encoding="utf-8", newline="\n") as output:
+    scores_path = pack / "context-scores.tsv"
+    with scores_path.open("w", encoding="utf-8", newline="\n") as output:
         for context, word, count, significance in db.execute(
                 "SELECT context,word,count,score FROM n ORDER BY context,word"):
             score = max(float(significance), 10.0 * math.log10(count + 1))
             output.write(f"{context}\t{word}\t{score:.6f}\n")
     db.close(); database.unlink(missing_ok=True)
+    write_phrase_totals(scores_path, pack / "context-totals.tsv")
     return finish_pack("phrase", "Phrase / N-gram", "eng-news-2025-1M",
                        "ranking-phrase-context", "context-scores.tsv",
                        "TEKITO_PHRASE_INDEX_V1", 2, "CC-BY-4.0",
                        "https://downloads.wortschatz-leipzig.de/corpora/eng_news_2025_1M.tar.gz",
                        leipzig_notice("Adjacent bigram and trigram data"), "2025-1M")
+
+
+def write_phrase_totals(scores_path: Path, totals_path: Path, min_rows: int = 32) -> int:
+    """Write context\\ttotal\\tkinds\\tbegin\\tend for high-fanout phrase contexts."""
+    written = 0
+    with scores_path.open("rb") as src, totals_path.open("w", encoding="utf-8", newline="\n") as dst:
+        cur_ctx = b""
+        cur_begin = 0
+        cur_total = 0.0
+        cur_kinds = 0
+        offset = 0
+        while True:
+            line = src.readline()
+            if not line:
+                break
+            line_start = offset
+            offset += len(line)
+            t1 = line.find(b"\t")
+            if t1 <= 0:
+                continue
+            t2 = line.find(b"\t", t1 + 1)
+            if t2 < 0:
+                continue
+            ctx = line[:t1]
+            if ctx != cur_ctx:
+                if cur_kinds >= min_rows:
+                    dst.write(f"{cur_ctx.decode('utf-8')}\t{cur_total:.6f}\t{cur_kinds}\t{cur_begin}\t{line_start}\n")
+                    written += 1
+                cur_ctx = ctx
+                cur_begin = line_start
+                cur_total = 0.0
+                cur_kinds = 0
+            try:
+                score = float(line[t2 + 1:])
+            except ValueError:
+                continue
+            cur_total += 10.0 ** (score / 10.0)
+            cur_kinds += 1
+        if cur_kinds >= min_rows:
+            dst.write(f"{cur_ctx.decode('utf-8')}\t{cur_total:.6f}\t{cur_kinds}\t{cur_begin}\t{offset}\n")
+            written += 1
+    return written
 
 
 def build_wordnet() -> dict:
@@ -633,11 +677,16 @@ def print_summary() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--only", choices=("wikipedia", "frequency", "phrase", "wordnet",
+    parser.add_argument("--only", choices=("wikipedia", "frequency", "phrase", "phrase-totals", "wordnet",
                                             "pronunciation", "emoji", "proper-nouns", "slang"))
     parser.add_argument("--complete-standard", action="store_true")
     args = parser.parse_args()
     only = args.only
+    if only == "phrase-totals":
+        pack = DATA / "en" / "phrase"
+        count = write_phrase_totals(pack / "context-scores.tsv", pack / "context-totals.tsv")
+        print(f"wrote {count} phrase context totals to {pack / 'context-totals.tsv'}")
+        return 0
     if args.complete_standard and only is None:
         complete_standard_english()
         print_summary()

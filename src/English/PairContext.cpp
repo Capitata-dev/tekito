@@ -50,17 +50,10 @@ double PairContext::Pmi(std::wstring_view a, std::wstring_view b) const noexcept
         key.append(first);
     }
 
+    const auto val = table_.FirstValue(key);
+    if (!val) return 0.0;
     double pmi = 0.0;
-    try {
-        table_.ForEachRow(key, [&](const std::vector<std::string_view>& fields) {
-            if (fields.size() >= 2) {
-                std::from_chars(fields[1].data(), fields[1].data() + fields[1].size(), pmi);
-            }
-            return false;
-        });
-    } catch (...) {
-        return 0.0;
-    }
+    std::from_chars(val->data(), val->data() + val->size(), pmi);
     return pmi;
 }
 

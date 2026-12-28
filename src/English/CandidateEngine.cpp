@@ -79,7 +79,13 @@ struct SharedProviders {
           socialWithExpressions(socialExpressionProvider, emojiWithExpressions),
           phoneticWithExpressions(japanesePhoneticProvider, socialWithExpressions),
           namesWithPhonetic(namesProvider, phoneticWithExpressions),
-          supplementaryProvider(properNounProvider, namesWithPhonetic) {}
+          supplementaryProvider(properNounProvider, namesWithPhonetic) {
+        // Precompute the frequency sum and homophone index on the background
+        // preload thread so the first typed word never pays a cold 150ms stall
+        // on the UI thread.
+        (void)frequencyProvider.TotalCount();
+        homophoneIndex.Preload();
+    }
 };
 
 std::mutex g_sharedProvidersMutex;
