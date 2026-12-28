@@ -769,10 +769,7 @@ void ScoreEdges(Lattice& lattice, std::wstring_view reading, std::uint16_t conte
     if (searched.path.empty()) return;
     std::wstring draft;
     for (const int k : searched.path) draft += NodeText(dictionary, nodes[k], reading);
-    const auto link = [&](int p, int k) {
-        return matrix.Cost(nodes[p].right, nodes[k].left) - PairBonus(model, weights, nodes[p], nodes[k]) -
-               CompoundBonus(lattice, nodes[p], nodes[k]);
-    };
+    const std::int64_t mostBonus = MostBonus(lattice, model, weights);
     std::vector<std::int64_t> to(nodes.size(), kInfinity), from(nodes.size(), kInfinity);
     for (std::size_t i = 0; i < n; ++i) {
         for (const int k : lattice.beginningAt[i]) {
@@ -781,7 +778,12 @@ void ScoreEdges(Lattice& lattice, std::wstring_view reading, std::uint16_t conte
                 continue;
             }
             for (const int p : lattice.endingAt[i]) {
-                if (to[p] < kInfinity) to[k] = std::min(to[k], to[p] + link(p, k) + nodes[k].cost);
+                if (to[p] >= kInfinity) continue;
+                const std::int64_t plain = to[p] + matrix.Cost(nodes[p].right, nodes[k].left) + nodes[k].cost;
+                if (plain - mostBonus >= to[k]) continue;
+                const std::int64_t cost = plain - PairBonus(model, weights, nodes[p], nodes[k]) -
+                                          CompoundBonus(lattice, nodes[p], nodes[k]);
+                if (cost < to[k]) to[k] = cost;
             }
         }
     }
@@ -792,7 +794,12 @@ void ScoreEdges(Lattice& lattice, std::wstring_view reading, std::uint16_t conte
                 continue;
             }
             for (const int r : lattice.beginningAt[i]) {
-                if (from[r] < kInfinity) from[k] = std::min(from[k], link(k, r) + nodes[r].cost + from[r]);
+                if (from[r] >= kInfinity) continue;
+                const std::int64_t plain = matrix.Cost(nodes[k].right, nodes[r].left) + nodes[r].cost + from[r];
+                if (plain - mostBonus >= from[k]) continue;
+                const std::int64_t cost = plain - PairBonus(model, weights, nodes[k], nodes[r]) -
+                                          CompoundBonus(lattice, nodes[k], nodes[r]);
+                if (cost < from[k]) from[k] = cost;
             }
         }
     }
@@ -961,6 +968,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
 
     std::vector<Phrase> phrases;
     std::vector<std::vector<PathEntry>> entries(nodes.size());
+    const std::int64_t mostBonus = MostBonus(lattice, model_, weights_);
     for (std::size_t spanIndex = 0; spanIndex < spans.size(); ++spanIndex) {
         const auto [first, end] = spans[spanIndex];
         const std::uint32_t begin = nodes[path[first]].begin;
@@ -988,9 +996,11 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     std::int64_t cutoff = kInfinity;
                     for (const int p : lattice.endingAt[i]) {
                         if (nodes[p].begin < begin || entries[p].empty()) continue;
+                        const std::int64_t plainBase = matrix_.Cost(nodes[p].right, node.left) + node.cost;
+                        if (entries[p][0].cost + plainBase - mostBonus >= cutoff) continue;
                         const std::int64_t base =
-                            matrix_.Cost(nodes[p].right, node.left) - PairBonus(model_, weights_, nodes[p], node) -
-                            CompoundBonus(lattice, nodes[p], node) + node.cost;
+                            plainBase - PairBonus(model_, weights_, nodes[p], node) -
+                            CompoundBonus(lattice, nodes[p], node);
                         if (entries[p][0].cost + base >= cutoff) continue;
                         for (std::size_t r = 0; r < entries[p].size(); ++r) {
                             const std::int64_t total = entries[p][r].cost + base;
@@ -1846,30 +1856,39 @@ std::vector<Prediction> JapaneseConverter::Predict(std::wstring_view reading, st
             });
         }
     }
-    // Not endings no one types to stop on: one that a ば or う must follow
-    // (よろしけれ, よろしかろ), one before た (よかっ, 行っ) or a word cut
-    // short in speech (わかりゃ).
-    std::erase_if(found, [&](const Found& item) {
-        const std::wstring key = dictionary_.KeyText(item.record);
-        const std::wstring text = dictionary_.Surface(item.word, key);
-        return text.ends_with(L"けれ") || text.ends_with(L"かろ") || text.ends_with(L"っ") || text.ends_with(L"ゃ");
-    });
+    // Sort by cost incrementally before decoding strings so we only materialize
+    // KeyText/Surface for the cheapest candidates instead of all 2,000 hits.
+    // Preserves identical filtering (dropping けれ/かろ/っ/ゃ endings) and order.
     const auto cheaper = [](const Found& a, const Found& b) { return a.cost < b.cost; };
-    // Only the first few are needed; some may be dropped below.
-    const std::size_t sorted = std::min(found.size(), limit * 4);
-    std::partial_sort(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(sorted), found.end(), cheaper);
-    found.resize(sorted);
-    for (const auto& item : found) {
-        std::wstring key = dictionary_.KeyText(item.record);
-        if (key.size() <= reading.size()) continue;
-        std::wstring text = dictionary_.Surface(item.word, key);
-        if (user && user->Suppresses(key, text)) continue;
-        const bool seen = std::any_of(predictions.begin(), predictions.end(),
-                                      [&](const Prediction& p) { return p.text == text; });
-        if (seen) continue;
-        // Twice as many, for the other endings to go after (below).
-        if (predictions.size() >= limit * 2) break;
-        predictions.push_back({std::move(key), std::move(text), item.cost});
+    const auto incompleteEnding = [](std::wstring_view text) {
+        return text.ends_with(L"けれ") || text.ends_with(L"かろ") || text.ends_with(L"っ") || text.ends_with(L"ゃ");
+    };
+    std::size_t cursor = 0;
+    std::size_t batch = std::min(found.size(), std::max<std::size_t>(limit * 8, 32));
+    while (cursor < found.size() && predictions.size() < limit * 2) {
+        const std::size_t nextEnd = std::min(found.size(), cursor + batch);
+        if (nextEnd < found.size()) {
+            std::partial_sort(found.begin() + static_cast<std::ptrdiff_t>(cursor),
+                              found.begin() + static_cast<std::ptrdiff_t>(nextEnd), found.end(), cheaper);
+        } else {
+            std::sort(found.begin() + static_cast<std::ptrdiff_t>(cursor), found.end(), cheaper);
+        }
+        for (std::size_t idx = cursor; idx < nextEnd; ++idx) {
+            const auto& item = found[idx];
+            std::wstring key = dictionary_.KeyText(item.record);
+            if (key.size() <= reading.size()) continue;
+            std::wstring text = dictionary_.Surface(item.word, key);
+            if (incompleteEnding(text)) continue;
+            if (user && user->Suppresses(key, text)) continue;
+            const bool seen = std::any_of(predictions.begin(), predictions.end(),
+                                          [&](const Prediction& p) { return p.text == text; });
+            if (seen) continue;
+            // Twice as many, for the other endings to go after (below).
+            if (predictions.size() >= limit * 2) break;
+            predictions.push_back({std::move(key), std::move(text), item.cost});
+        }
+        cursor = nextEnd;
+        batch *= 2;
     }
     // Other endings of a word already there (借りたかっ, 借りたく after
     // 借りたい) come after the other words.

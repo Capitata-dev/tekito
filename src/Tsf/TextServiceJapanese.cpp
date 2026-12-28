@@ -573,6 +573,10 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
                               caption);
         return;
     }
+    const auto& selected = list.selected;
+    const CandidateDetail detail = selected && *selected < list.rows.size()
+                                       ? MeaningFor(list.rows[*selected].text, list.rows[*selected].reading)
+                                       : CandidateDetail{};
     std::vector<Candidate> rows;
     rows.reserve(list.rows.size());
     for (std::size_t i = 0; i < list.rows.size(); ++i) {
@@ -597,17 +601,16 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
             row.label = list.rows[i].width == Width::Full ? SemanticLabel::FullWidth : SemanticLabel::HalfWidth;
         }
         row.groupStart = list.rows[i].groupStart;
-        // Only the rows on the page shown are looked up.
-        row.hasMeaning = userSettings_.meaningsEnabled && i >= list.pageStart && i < list.pageStart + list.count &&
-                         japanese::ProcessMeanings()
-                             .Lookup(list.rows[i].text, list.rows[i].reading, MeaningLanguage())
-                             .has_value();
+        // Only the rows on the page shown are looked up; reuse `detail` for the selected row.
+        if (userSettings_.meaningsEnabled && i >= list.pageStart && i < list.pageStart + list.count) {
+            row.hasMeaning = (selected && i == *selected)
+                                 ? !detail.senses.empty()
+                                 : japanese::ProcessMeanings()
+                                       .Lookup(list.rows[i].text, list.rows[i].reading, MeaningLanguage())
+                                       .has_value();
+        }
         rows.push_back(std::move(row));
     }
-    const auto& selected = list.selected;
-    const CandidateDetail detail = selected && *selected < list.rows.size()
-                                       ? MeaningFor(list.rows[*selected].text, list.rows[*selected].reading)
-                                       : CandidateDetail{};
     // Predictions follow the caret; candidates go under their phrase.
     const RECT anchor = list.kind == Kind::Predictions ? GetCandidateAnchor(context, editCookie)
                                                        : JapaneseCandidateAnchor(context, editCookie);
