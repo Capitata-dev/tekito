@@ -13,6 +13,7 @@ data, the AI models, and what runs them on a GPU or an NPU.
 | `%LOCALAPPDATA%\TEKITO\user.db` (and `user.db-wal`, `user.db-shm` beside it) | Your settings, your dictionary, what TEKITO has learned from your choices, and your last 30 Japanese conversions while that is on |
 | `%LOCALAPPDATA%\TEKITO\user.key` | Only when you turn on **Encrypt your dictionary and learning**: the key that encrypts `user.db`, protected by Windows for your account and by your recovery code. The recovery code itself is not kept |
 | `%LOCALAPPDATA%\TEKITO\data` | The language data packs, and the AI models when you download them |
+| `%LOCALAPPDATA%\TEKITO\.cache` | Compiled local search cache of the English word list (`symspell.bin`), built on your computer so running apps share memory. Contains no user text or learning data |
 | `%LOCALAPPDATA%\TEKITO\live-words` | Only when you open it from **Words from files**: TSV files you or your scripts put there. TEKITO only reads them |
 | `%LOCALAPPDATA%\TEKITO\settings-webview` | The Settings window's browser cache, and which pages you folded or opened |
 | `HKEY_CURRENT_USER\Software\TEKITO\Companion`, and `TEKITO Companion` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` | Only when you turn on **Desktop companion**: where you put it on the desktop, and that it starts when you sign in |
@@ -59,8 +60,11 @@ reach, and there TEKITO types with the default settings.
   way.
 - **Settings → General → Apps where TEKITO is off** makes TEKITO pass
   every key through in the apps you list. It also stays off in terminals,
-  apps running as administrator, and password, PIN, email, URL and number
-  fields.
+  apps running as administrator, fields where the app disables input methods
+  (such as browser password fields), and password, PIN, and number fields.
+  In English (Auto), it also passes through email and URL fields; in Japanese
+  and Mix, address bars and email fields remain available for Japanese input
+  and search.
 - Uninstalling from Installed apps removes TEKITO with its data, dictionary,
   learning and settings. It can export your dictionary to Documents first.
 
