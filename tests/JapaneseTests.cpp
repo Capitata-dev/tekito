@@ -670,7 +670,21 @@ void TestReadingAlternations() {
 
     tekito::japanese::ReadingAlternationCosts costs;
     Require(costs.Set("long-o=1234") && costs.Cost(ReadingAlternationKind::LongO) == 1234, "a cost set by name");
+    Require(costs.Set("loanword=1500") && costs.Cost(ReadingAlternationKind::Loanword) == 1500, "loanword cost set by name");
     Require(!costs.Set("long-x=1") && !costs.Set("long-o=") && !costs.Set("long-o"), "unknown names and numbers refused");
+
+    const auto hasSpan = [](std::wstring_view reading, std::size_t at, std::size_t consume, std::wstring_view with) {
+        std::vector<tekito::japanese::ReadingSpanAlternation> found;
+        tekito::japanese::ReadingSpanAlternationsAt(reading, at, found);
+        return std::any_of(found.begin(), found.end(), [&](const auto& a) {
+            return a.consume == consume && a.with == with && a.kind == ReadingAlternationKind::Loanword;
+        });
+    };
+    Require(hasSpan(L"うえぶさいと", 0, 2, L"うぇ"), "large-vowel loanword glide (うえ -> うぇ)");
+    Require(hasSpan(L"ちっしゅ", 0, 1, L"てぃ") && hasSpan(L"てぃっしゅ", 0, 2, L"ち"), "variable-length ち <-> てぃ");
+    Require(hasSpan(L"ばいおりん", 0, 1, L"ゔぁ") && hasSpan(L"ゔぁいおりん", 0, 2, L"ば"), "ば行 <-> ゔ行");
+    Require(hasSpan(L"しゅみれーしょん", 0, 3, L"しみゅ"), "palatal-glide metathesis (しゅみ -> しみゅ)");
+    Require(hasSpan(L"さんどいっち", 3, 1, L"うぃ") && !hasSpan(L"あおい", 2, 1, L"うぃ"), "context-gated い -> うぃ");
 }
 
 std::wstring SegmentsText(const JapaneseComposer& composer) {
