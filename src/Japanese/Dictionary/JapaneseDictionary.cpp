@@ -31,6 +31,7 @@ bool JapaneseDictionary::Open(const std::filesystem::path& file) noexcept {
     oneCodeEach_ = false;
     recordsSize_ = surfaceUnits_ = 0;
     added_.reset();
+    addedChain_.clear();
     if (!file_.Open(file)) return false;
     const std::uint8_t* p = file_.Data();
     const std::size_t size = file_.Size();
@@ -78,12 +79,23 @@ bool JapaneseDictionary::Open(const std::filesystem::path& file) noexcept {
     // Without memory for them, the searches narrow all the keys.
     try {
         MakeStartRanges();
+        RebuildChain();
     } catch (...) {
         firstRanges_.clear();
         secondRanges_.clear();
         secondStart_.clear();
+        addedChain_.clear();
     }
     return true;
+}
+
+void JapaneseDictionary::RebuildChain() {
+    addedChain_.clear();
+    std::uint32_t base = keyCount_;
+    for (const JapaneseDictionary* d = added_.get(); d; d = d->added_.get()) {
+        addedChain_.push_back({d, base});
+        base += d->keyCount_;
+    }
 }
 
 void JapaneseDictionary::MakeStartRanges() {
@@ -120,7 +132,11 @@ void JapaneseDictionary::MakeStartRanges() {
 
 bool JapaneseDictionary::AddWords(const std::filesystem::path& file) {
     if (!IsOpen()) return false;
-    if (added_) return added_->AddWords(file);
+    if (added_) {
+        if (!added_->AddWords(file)) return false;
+        RebuildChain();
+        return true;
+    }
     if (depth_ == std::numeric_limits<std::uint8_t>::max()) return false;
     auto added = std::make_unique<JapaneseDictionary>();
     if (!added->Open(file)) return false;
@@ -128,6 +144,7 @@ bool JapaneseDictionary::AddWords(const std::filesystem::path& file) {
     if (added->charCount_ != charCount_ || std::memcmp(added->chars_, chars_, 2ull * charCount_) != 0) return false;
     added->depth_ = static_cast<std::uint8_t>(depth_ + 1);
     added_ = std::move(added);
+    RebuildChain();
     return true;
 }
 
@@ -164,9 +181,10 @@ std::optional<std::uint32_t> JapaneseDictionary::FindKey(ReadingCodesView codes)
 
 std::optional<std::uint32_t> JapaneseDictionary::Find(ReadingCodesView codes) const {
     if (const auto record = FindKey(codes)) return record;
-    if (!added_) return std::nullopt;
-    const auto record = added_->Find(codes);
-    return record ? std::optional<std::uint32_t>(keyCount_ + *record) : std::nullopt;
+    for (const auto& entry : addedChain_) {
+        if (const auto record = entry.dict->FindKey(codes)) return entry.recordBase + *record;
+    }
+    return std::nullopt;
 }
 
 std::vector<std::pair<std::uint32_t, std::uint32_t>> JapaneseDictionary::PrefixRanges(ReadingCodesView codes) const {
@@ -177,10 +195,42 @@ std::vector<std::pair<std::uint32_t, std::uint32_t>> JapaneseDictionary::PrefixR
     return ranges;
 }
 
+bool JapaneseDictionary::HasLongerPrefix(ReadingCodesView codes) const {
+    const auto has = [&](const JapaneseDictionary* dict) {
+        const auto [lo, hi] = dict->PrefixRange(codes);
+        return lo < hi && (hi - lo > 1 || dict->Key(lo).size() > codes.size());
+    };
+    if (has(this)) return true;
+    for (const auto& entry : addedChain_) {
+        if (has(entry.dict)) return true;
+    }
+    return false;
+}
+
 std::pair<std::uint32_t, std::uint32_t> JapaneseDictionary::PrefixRange(ReadingCodesView codes) const {
     std::uint32_t lo = 0;
     std::uint32_t hi = keyCount_;
-    for (std::size_t depth = 0; depth < codes.size() && lo < hi; ++depth) {
+    std::size_t depth = 0;
+    if (!firstRanges_.empty() && !codes.empty()) {
+        if (codes[0] == 0) return {0, 0};
+        std::tie(lo, hi) = firstRanges_[codes[0]];
+        depth = 1;
+        if (lo < hi && codes.size() > 1) {
+            if (codes[1] == 0) return {0, 0};
+            const auto begin = secondRanges_.begin() + secondStart_[codes[0]];
+            const auto end = secondRanges_.begin() + secondStart_[codes[0] + 1u];
+            const auto at = std::lower_bound(begin, end, codes[1],
+                                             [](const SecondRange& range, std::uint8_t code) { return range.code < code; });
+            if (at != end && at->code == codes[1]) {
+                lo = at->first;
+                hi = at->end;
+            } else {
+                return {0, 0};
+            }
+            depth = 2;
+        }
+    }
+    for (; depth < codes.size() && lo < hi; ++depth) {
         const std::uint8_t code = codes[depth];
         if (code == 0) return {0, 0};
         const auto codeAt = [&](std::uint32_t record) -> int {
@@ -214,7 +264,11 @@ std::wstring JapaneseDictionary::KeyText(std::uint32_t record) const {
 }
 
 std::wstring JapaneseDictionary::Surface(const DictionaryWord& word, std::wstring_view reading) const {
-    if (word.added > depth_ && added_) return added_->Surface(word, reading);
+    if (word.added > depth_) {
+        const std::size_t idx = static_cast<std::size_t>(word.added - depth_ - 1);
+        if (idx < addedChain_.size()) return addedChain_[idx].dict->Surface(word, reading);
+        if (added_) return added_->Surface(word, reading);
+    }
     switch (word.surface) {
     case DictionaryWord::Surface::Reading:
         return std::wstring(reading);

@@ -69,7 +69,15 @@ public:
     // found(length, record).
     template <typename Found>
     void CommonPrefixSearch(ReadingCodesView codes, Found&& found) const;
+    // Like CommonPrefixSearch, also passing a callback `visitWords(cb)` that
+    // visits the key's words cheapest first across this file and every added
+    // file without looking the key up again in the added files.
+    template <typename Found>
+    void ForEachCommonPrefix(ReadingCodesView codes, Found&& found) const;
     [[nodiscard]] std::optional<std::uint32_t> Find(ReadingCodesView codes) const;
+    // Whether any key in this file or any added file starts with `codes` and is
+    // strictly longer than `codes`.
+    [[nodiscard]] bool HasLongerPrefix(ReadingCodesView codes) const;
     // The records whose key starts with `codes`, in key order, as ranges
     // [first, end): this file's, then each added file's.
     [[nodiscard]] std::vector<std::pair<std::uint32_t, std::uint32_t>> PrefixRanges(ReadingCodesView codes) const;
@@ -120,8 +128,16 @@ private:
     const std::uint8_t* surfaces_{nullptr};
     std::uint32_t surfaceUnits_{0};
     // The words added after this file's (AddWords), and which they are.
+    // `addedChain_` holds only heap-allocated `added_` children (never `this`),
+    // so moving a JapaneseDictionary keeps every pointer valid.
     std::unique_ptr<JapaneseDictionary> added_;
     std::uint8_t depth_{0};
+    struct ChainEntry {
+        const JapaneseDictionary* dict;
+        std::uint32_t recordBase;
+    };
+    void RebuildChain();
+    std::vector<ChainEntry> addedChain_;
     // The keys starting with each code, and with each two codes, as ranges
     // [first, end): a search starts from them, not from all the keys (the
     // widest searches, a read of the file at each step). Made on opening
@@ -142,27 +158,107 @@ private:
 
 template <typename Found>
 void JapaneseDictionary::CommonPrefixSearch(ReadingCodesView codes, Found&& found) const {
-    if (!added_) {
+    if (addedChain_.empty()) {
         SearchKeys(codes, found);
         return;
     }
-    // The added words' keys, shortest first (a key is at most 255 codes);
-    // one this file has too is its record's.
-    std::array<std::pair<std::uint8_t, std::uint32_t>, 255> others;
-    std::size_t count = 0;
-    // (Through std::function: each added file's search is the same code.)
-    added_->CommonPrefixSearch(codes, std::function<void(std::size_t, std::uint32_t)>(
-                                          [&](std::size_t length, std::uint32_t record) {
-        if (count < others.size()) others[count++] = {static_cast<std::uint8_t>(length), keyCount_ + record};
-    }));
-    std::size_t next = 0;
-    SearchKeys(codes, [&](std::size_t length, std::uint32_t record) {
-        for (; next < count && others[next].first <= length; ++next) {
-            if (others[next].first < length) found(static_cast<std::size_t>(others[next].first), others[next].second);
+    struct Hit {
+        std::uint8_t length;
+        std::uint8_t dictIndex;  // 0 = this, >= 1 = addedChain_[dictIndex - 1]
+        std::uint32_t localRecord;
+    };
+    std::array<Hit, 512> hits;
+    std::size_t hitCount = 0;
+    SearchKeys(codes, [&](std::size_t length, std::uint32_t localRecord) {
+        if (hitCount < hits.size() && length <= 255) {
+            hits[hitCount++] = {static_cast<std::uint8_t>(length), 0, localRecord};
         }
-        found(length, record);
     });
-    for (; next < count; ++next) found(static_cast<std::size_t>(others[next].first), others[next].second);
+    for (std::size_t ai = 0; ai < addedChain_.size(); ++ai) {
+        addedChain_[ai].dict->SearchKeys(codes, [&](std::size_t length, std::uint32_t localRecord) {
+            if (hitCount < hits.size() && length <= 255) {
+                hits[hitCount++] = {static_cast<std::uint8_t>(length), static_cast<std::uint8_t>(ai + 1), localRecord};
+            }
+        });
+    }
+    if (hitCount == 0) return;
+    std::sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(hitCount), [](const Hit& a, const Hit& b) {
+        return a.length != b.length ? a.length < b.length : a.dictIndex < b.dictIndex;
+    });
+    std::uint8_t lastLength = 0;
+    for (std::size_t i = 0; i < hitCount; ++i) {
+        if (hits[i].length == lastLength) continue;
+        lastLength = hits[i].length;
+        const std::uint32_t base = hits[i].dictIndex == 0 ? 0 : addedChain_[hits[i].dictIndex - 1].recordBase;
+        found(static_cast<std::size_t>(hits[i].length), base + hits[i].localRecord);
+    }
+}
+
+template <typename Found>
+void JapaneseDictionary::ForEachCommonPrefix(ReadingCodesView codes, Found&& found) const {
+    if (addedChain_.empty()) {
+        SearchKeys(codes, [&](std::size_t length, std::uint32_t record) {
+            found(length, record, [&](auto&& visit) { (void)VisitWords(record, visit); });
+        });
+        return;
+    }
+    struct Hit {
+        std::uint8_t length;
+        std::uint8_t dictIndex;  // 0 = this, >= 1 = addedChain_[dictIndex - 1]
+        std::uint32_t localRecord;
+    };
+    std::array<Hit, 512> hits;
+    std::size_t hitCount = 0;
+    SearchKeys(codes, [&](std::size_t length, std::uint32_t localRecord) {
+        if (hitCount < hits.size() && length <= 255) {
+            hits[hitCount++] = {static_cast<std::uint8_t>(length), 0, localRecord};
+        }
+    });
+    for (std::size_t ai = 0; ai < addedChain_.size(); ++ai) {
+        addedChain_[ai].dict->SearchKeys(codes, [&](std::size_t length, std::uint32_t localRecord) {
+            if (hitCount < hits.size() && length <= 255) {
+                hits[hitCount++] = {static_cast<std::uint8_t>(length), static_cast<std::uint8_t>(ai + 1), localRecord};
+            }
+        });
+    }
+    if (hitCount == 0) return;
+    std::sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(hitCount), [](const Hit& a, const Hit& b) {
+        return a.length != b.length ? a.length < b.length : a.dictIndex < b.dictIndex;
+    });
+    const auto dictOf = [&](std::uint8_t idx) -> const JapaneseDictionary* {
+        return idx == 0 ? this : addedChain_[idx - 1].dict;
+    };
+    std::vector<DictionaryWord> merged;
+    for (std::size_t g = 0; g < hitCount;) {
+        std::size_t end = g + 1;
+        while (end < hitCount && hits[end].length == hits[g].length) ++end;
+        const std::size_t length = hits[g].length;
+        const std::uint32_t base = hits[g].dictIndex == 0 ? 0 : addedChain_[hits[g].dictIndex - 1].recordBase;
+        const std::uint32_t record = base + hits[g].localRecord;
+        if (end - g == 1) {
+            const JapaneseDictionary* dict = dictOf(hits[g].dictIndex);
+            const std::uint32_t localRecord = hits[g].localRecord;
+            found(length, record, [&](auto&& visit) { (void)dict->VisitWords(localRecord, visit); });
+        } else {
+            found(length, record, [&](auto&& visit) {
+                merged.clear();
+                for (std::size_t j = g; j < end; ++j) {
+                    dictOf(hits[j].dictIndex)
+                        ->VisitWords(hits[j].localRecord, [&](const DictionaryWord& w) { merged.push_back(w); });
+                }
+                std::stable_sort(merged.begin(), merged.end(),
+                                 [](const DictionaryWord& a, const DictionaryWord& b) { return a.cost < b.cost; });
+                for (const auto& entry : merged) {
+                    if constexpr (std::is_same_v<decltype(visit(entry)), bool>) {
+                        if (!visit(entry)) return;
+                    } else {
+                        visit(entry);
+                    }
+                }
+            });
+        }
+        g = end;
+    }
 }
 
 template <typename Found>
@@ -226,20 +322,43 @@ void JapaneseDictionary::ForEachStoredWord(std::uint32_t record, Visit&& word) c
 
 template <typename Visit>
 void JapaneseDictionary::ForEachWord(std::uint32_t record, Visit&& word) const {
-    if (record >= keyCount_) {
-        if (added_) added_->ForEachWord(record - keyCount_, word);
-        return;
-    }
-    const auto other = added_ ? added_->Find(Key(record)) : std::nullopt;
-    if (!other) {
+    if (addedChain_.empty()) {
         (void)VisitWords(record, word);
         return;
     }
-    // Both have the key: their words in one order, cheapest first.
+    const JapaneseDictionary* ownerDict = this;
+    std::uint32_t localRecord = record;
+    std::size_t nextAdded = 0;
+    if (record >= keyCount_) {
+        std::size_t ai = 0;
+        while (ai + 1 < addedChain_.size() && record >= addedChain_[ai + 1].recordBase) ++ai;
+        ownerDict = addedChain_[ai].dict;
+        localRecord = record - addedChain_[ai].recordBase;
+        nextAdded = ai + 1;
+    }
+    if (nextAdded >= addedChain_.size()) {
+        (void)ownerDict->VisitWords(localRecord, word);
+        return;
+    }
+    const ReadingCodesView key = ownerDict->Key(localRecord);
+    std::array<std::pair<std::size_t, std::uint32_t>, 16> extras;
+    std::size_t extraCount = 0;
+    for (std::size_t ai = nextAdded; ai < addedChain_.size(); ++ai) {
+        if (const auto other = addedChain_[ai].dict->FindKey(key)) {
+            if (extraCount < extras.size()) extras[extraCount++] = {ai, *other};
+        }
+    }
+    if (extraCount == 0) {
+        (void)ownerDict->VisitWords(localRecord, word);
+        return;
+    }
+    // Multiple files have the key: their words in one order, cheapest first.
     std::vector<DictionaryWord> words;
     const auto keep = [&](const DictionaryWord& entry) { words.push_back(entry); };
-    (void)VisitWords(record, keep);
-    added_->ForEachWord(*other, std::function<void(const DictionaryWord&)>(keep));
+    (void)ownerDict->VisitWords(localRecord, keep);
+    for (std::size_t e = 0; e < extraCount; ++e) {
+        (void)addedChain_[extras[e].first].dict->VisitWords(extras[e].second, keep);
+    }
     std::stable_sort(words.begin(), words.end(),
                      [](const DictionaryWord& a, const DictionaryWord& b) { return a.cost < b.cost; });
     for (const auto& entry : words) {

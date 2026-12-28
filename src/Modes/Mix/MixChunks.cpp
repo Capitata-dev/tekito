@@ -1,5 +1,6 @@
 #include "Modes/Mix/MixComposer.h"
 #include "Japanese/Composition/ComposerShared.h"
+#include "Japanese/Text/Particles.h"
 
 // Mix: each chunk judged English or Japanese, its candidates, and the
 // chunk settled into the sentence held for Enter.
@@ -123,6 +124,24 @@ void MixComposer::AddEnglishTypedIn(bool slipUndone) {
 
 bool MixComposer::AfterKanaChunk(const std::wstring& reading, const std::optional<std::wstring>& shownLetters) {
     const auto& chunk = judged_;
+    // A standalone 1-kana particle typed right after an English chunk
+    // (upload + ni, install + ni, photo + ga, test + wo): keep the hiragana
+    // particle first and skip CheckSentence() so the Japanese reranker does not
+    // misread it against the dangling pre-English recentText_ as "2", "画", or "ヲ".
+    if (chunk && !chunk->english && spaceAfterEnglish_ && reading.size() == 1 &&
+        IsParticle(reading.front(), ParticleRole::AfterEnglish) && phrases_.size() == 1 &&
+        !phrases_.front().candidates.empty()) {
+        auto& candidates = phrases_.front().candidates;
+        const auto hira = std::find_if(candidates.begin(), candidates.end(),
+                                       [&](const PhraseCandidate& c) { return c.text == reading; });
+        if (hira != candidates.end() && hira != candidates.begin()) {
+            std::rotate(candidates.begin(), hira, hira + 1);
+        }
+        phrases_.front().selected = 0;
+        AddTypedForms();
+        TidyFirstPage(phrases_.front());
+        return true;
+    }
     // Japanese, but it reads as English too: the English for the whole
     // chunk is the next choice.
     if (chunk && chunk->Either() && !phrases_.front().candidates.empty()) {

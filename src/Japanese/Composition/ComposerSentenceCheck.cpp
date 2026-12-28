@@ -164,10 +164,16 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
         for (std::size_t c = 0; c < phrase.candidates.size() && list.size() < kListed; ++c) {
             const auto& candidate = phrase.candidates[c];
             if (!candidate.reading.empty()) continue;
-            // Dates, symbols and emoji by their readings are offered as
-            // they are, not read as the sentence's words: they would take
-            // the place of the words the check reads.
-            if (candidate.kind == PhraseCandidate::Kind::Special && c != phrase.selected) continue;
+            // Dates, symbols, emoji, and English loanword alternates (access,
+            // site/sight/cite offered after アクセス, サイト) are offered in the
+            // candidate list as they are, not read as the sentence's Japanese
+            // words: including them crowds real Japanese homophones out of the
+            // top-K sentence check beam and wastes reranker compute.
+            if ((candidate.kind == PhraseCandidate::Kind::Special ||
+                 candidate.kind == PhraseCandidate::Kind::English) &&
+                c != phrase.selected) {
+                continue;
+            }
             if (typedDigits && c != phrase.selected &&
                 (betweenDigits || numerals(candidate.text) != numerals(shown.text))) {
                 continue;

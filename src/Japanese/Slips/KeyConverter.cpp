@@ -146,43 +146,48 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     const bool byRecord = dictionary_.OneCodeEachCharacter();
     std::unordered_set<Correction, CorrectionHash> correctionRecords;
     std::set<std::tuple<std::size_t, std::size_t, std::wstring>> corrections;
-    const auto addWords = [&](std::size_t i, const std::wstring& kana, const std::vector<std::size_t>& keyAfter,
-                              bool corrected, std::size_t shortest, std::int64_t slipCost = 0) {
-        dictionary_.CommonPrefixSearch(dictionary_.Encode(kana), [&](std::size_t length, std::uint32_t record) {
+    const auto addWords = [&](std::size_t i, std::wstring_view kana, ReadingCodesView codes,
+                              const std::size_t* keyAfter, bool corrected, std::size_t shortest,
+                              std::int64_t slipCost = 0) {
+        dictionary_.ForEachCommonPrefix(codes, [&](std::size_t length, std::uint32_t record, auto&& visitWords) {
             const std::size_t end = keyAfter[length];
             if (end == kNoKey || length < shortest) return;
             if (corrected && (byRecord ? !correctionRecords.insert({i, end, record}).second
-                                       : !corrections.insert({i, end, kana.substr(0, length)}).second)) {
+                                       : !corrections.insert({i, end, std::wstring(kana.substr(0, length))}).second)) {
                 return;
             }
             std::size_t forms = 0;
-            dictionary_.ForEachWord(record, [&](const DictionaryWord& word) {
+            const std::wstring_view piece = kana.substr(0, length);
+            visitWords([&](const DictionaryWord& word) {
                 add({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(end), word.left, word.right,
                      word.cost + (word.spellingCorrection ? kSpellingCorrectionPenalty : 0) + slipCost,
-                     NodeKind::Japanese, kana.substr(0, length), corrected, slipCost});
+                     NodeKind::Japanese, std::wstring(piece), corrected, slipCost});
                 return !corrected || ++forms < kCorrectedForms;
             });
         });
     };
     // The keys from `i` read as romaji, up to the first unit the table
     // cannot read.
+    std::wstring readKana;
+    std::vector<std::size_t> readKeyAfter;
     const auto readWords = [&](std::size_t i) {
-        std::wstring kana;
-        std::vector<std::size_t> keyAfter{i};
+        readKana.clear();
+        readKeyAfter.clear();
+        readKeyAfter.push_back(i);
         std::size_t position = i;
-        for (const auto& token : ReadRomaji(table_, keys.substr(i))) {
-            if (token.leftover) break;
-            position += token.keys;
-            kana += token.kana;
-            for (std::size_t c = 1; c < token.kana.size(); ++c) keyAfter.push_back(kNoKey);
-            keyAfter.push_back(position);
-        }
-        if (kana.empty()) return;
-        addWords(i, kana, keyAfter, false, 1);
+        ReadRomajiReadable(table_, keys.substr(i), [&](std::size_t keyCount, std::wstring_view tokKana) {
+            position += keyCount;
+            readKana += tokKana;
+            for (std::size_t c = 1; c < tokKana.size(); ++c) readKeyAfter.push_back(kNoKey);
+            readKeyAfter.push_back(position);
+        });
+        if (readKana.empty()) return;
+        const ReadingCodes codes = dictionary_.Encode(readKana);
+        addWords(i, readKana, codes, readKeyAfter.data(), false, 1);
         std::size_t first = 1;
-        while (first < keyAfter.size() && keyAfter[first] == kNoKey) ++first;
-        add({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(keyAfter[first]), unknown, unknown,
-             kUnknownKanaCost, NodeKind::UnknownKana, kana.substr(0, first)});
+        while (first < readKeyAfter.size() && readKeyAfter[first] == kNoKey) ++first;
+        add({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(readKeyAfter[first]), unknown, unknown,
+             kUnknownKanaCost, NodeKind::UnknownKana, readKana.substr(0, first)});
     };
 
     for (std::size_t i = 0; i < n; ++i) {
@@ -194,32 +199,102 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
 
     // The likeliest path, and the likeliest with no slip and with one or
     // more: each node's best cost on paths that have (1) or have not (0)
-    // undone a slip up to it.
+    // undone a slip up to it. Collapse endingAt[i] by (layer, rightId) and
+    // cache best incoming cost per (layer, leftId) using generation-stamped
+    // tables (exact Viterbi equivalence in O(uniqueRight * uniqueLeft)).
     std::vector<std::int64_t> best[2];
     std::vector<int> previous[2];
     std::vector<int> paths[2];
+    struct BestRight {
+        std::uint16_t right;
+        std::int64_t cost;
+        int node;
+    };
+    std::vector<BestRight> bestRight[2];
+    const std::size_t matrixSize = std::max<std::size_t>(matrix_.Size(), static_cast<std::size_t>(unknown) + 1);
+    std::vector<std::uint32_t> rightGen(matrixSize, 0), leftGen(matrixSize, 0);
+    std::vector<std::uint32_t> rightSlot(matrixSize, 0);
+    std::vector<std::int64_t> leftBestCost(matrixSize, kInfinity);
+    std::vector<int> leftBestPrev(matrixSize, -1);
+    std::uint32_t gen = 0;
     const auto bestPath = [&]() {
         for (int s = 0; s < 2; ++s) {
             best[s].assign(nodes.size(), kInfinity);
             previous[s].assign(nodes.size(), -1);
         }
         for (std::size_t i = 0; i < n; ++i) {
-            for (const int k : beginningAt[i]) {
-                const Node& node = nodes[k];
-                const int s = node.corrected ? 1 : 0;
-                if (i == 0) {
+            if (i == 0) {
+                for (const int k : beginningAt[0]) {
+                    const Node& node = nodes[k];
+                    const int s = node.corrected ? 1 : 0;
                     best[s][k] = node.cost + matrix_.Cost(context, node.left);
-                    continue;
                 }
+                continue;
+            }
+            for (int from = 0; from < 2; ++from) {
+                auto& br = bestRight[from];
+                br.clear();
+                ++gen;
                 for (const int p : endingAt[i]) {
-                    for (int from = 0; from < 2; ++from) {
-                        if (best[from][p] >= kInfinity) continue;
-                        const int to = from | s;
-                        const std::int64_t cost = best[from][p] + matrix_.Cost(nodes[p].right, node.left) + node.cost;
-                        if (cost < best[to][k]) {
-                            best[to][k] = cost;
-                            previous[to][k] = p * 2 + from;
+                    const std::int64_t bp = best[from][p];
+                    if (bp >= kInfinity) continue;
+                    const std::uint16_t r = nodes[p].right;
+                    if (r < matrixSize) {
+                        if (rightGen[r] == gen) {
+                            auto& entry = br[rightSlot[r]];
+                            if (bp < entry.cost) {
+                                entry.cost = bp;
+                                entry.node = p;
+                            }
+                        } else {
+                            rightGen[r] = gen;
+                            rightSlot[r] = static_cast<std::uint32_t>(br.size());
+                            br.push_back({r, bp, p});
                         }
+                    } else {
+                        bool found = false;
+                        for (auto& entry : br) {
+                            if (entry.right == r) {
+                                if (bp < entry.cost) {
+                                    entry.cost = bp;
+                                    entry.node = p;
+                                }
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) br.push_back({r, bp, p});
+                    }
+                }
+                if (br.empty()) continue;
+                ++gen;
+                for (const int k : beginningAt[i]) {
+                    const Node& node = nodes[k];
+                    const int to = from | (node.corrected ? 1 : 0);
+                    const std::uint16_t left = node.left;
+                    std::int64_t inBest = kInfinity;
+                    int inPrev = -1;
+                    if (left < matrixSize && leftGen[left] == gen) {
+                        inBest = leftBestCost[left];
+                        inPrev = leftBestPrev[left];
+                    } else {
+                        for (const auto& entry : br) {
+                            const std::int64_t c = entry.cost + matrix_.Cost(entry.right, left);
+                            if (c < inBest) {
+                                inBest = c;
+                                inPrev = entry.node * 2 + from;
+                            }
+                        }
+                        if (left < matrixSize) {
+                            leftGen[left] = gen;
+                            leftBestCost[left] = inBest;
+                            leftBestPrev[left] = inPrev;
+                        }
+                    }
+                    const std::int64_t cost = inBest + node.cost;
+                    if (cost < best[to][k]) {
+                        best[to][k] = cost;
+                        previous[to][k] = inPrev;
                     }
                 }
             }
@@ -255,10 +330,19 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     if (!path.empty()) {
         const auto units = ReadRomaji(table_, keys);
         std::vector<std::size_t> bounds{0};
-        for (const auto& unit : units) bounds.push_back(bounds.back() + unit.keys);
+        std::vector<ReadingCodes> unitCodes;
+        unitCodes.reserve(units.size());
+        for (const auto& unit : units) {
+            bounds.push_back(bounds.back() + unit.keys);
+            unitCodes.push_back(dictionary_.Encode(unit.kana));
+        }
 
         std::vector<Slip> slips;
         std::vector<KeySlipEdit> edits;
+        std::wstring tailKana, fullKana;
+        ReadingCodes tailCodes, fullCodes;
+        std::vector<std::size_t> tailKeyAfter, fullKeyAfter, unitOffset;
+        std::vector<std::uint8_t> earlierHasLonger;
         const std::size_t before = nodes.size();
         for (std::size_t g = 0; g <= n && !units.empty(); ++g) {
             // The unit the slip is in, and the one before it.
@@ -268,6 +352,34 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
             const std::size_t from = unit > 0 ? unit - 1 : 0;
             const std::size_t fromKey = bounds[from];
             const std::size_t toKey = std::min(n, g + kTypoWindow);
+            std::size_t earliest = from;
+            while (earliest > 0 && !units[earliest - 1].leftover && g - bounds[earliest - 1] < kTypoWindow) --earliest;
+            // Precompute which earlier unit starts actually have dictionary keys
+            // extending past `from` (independent of all slips at `g`).
+            std::wstring prefixKana;
+            ReadingCodes prefixCodes;
+            std::vector<std::size_t> prefixKeyAfter;
+            unitOffset.clear();
+            earlierHasLonger.clear();
+            bool anyEarlier = false;
+            if (earliest < from) {
+                for (std::size_t u = earliest; u < from; ++u) {
+                    unitOffset.push_back(prefixKana.size());
+                    const std::wstring& uk = units[u].kana;
+                    prefixKana += uk;
+                    prefixCodes += unitCodes[u];
+                    prefixKeyAfter.push_back(bounds[u]);
+                    for (std::size_t c = 1; c < uk.size(); ++c) prefixKeyAfter.push_back(kNoKey);
+                }
+                earlierHasLonger.assign(from - earliest, 0);
+                for (std::size_t earlier = from; earlier-- > earliest;) {
+                    const std::size_t off = unitOffset[earlier - earliest];
+                    if (dictionary_.HasLongerPrefix(ReadingCodesView(prefixCodes).substr(off))) {
+                        earlierHasLonger[earlier - earliest] = 1;
+                        anyEarlier = true;
+                    }
+                }
+            }
             slips.clear();
             SlipsAt(keys.substr(fromKey, toKey - fromKey), g - fromKey, costs_.slips, edits, slips);
             for (const auto& slip : slips) {
@@ -276,35 +388,43 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
                 for (std::size_t start = from; start <= unit; ++start) {
                     const std::size_t skip = bounds[start] - fromKey;
                     if (skip > slip.at) break;
-                    std::wstring kana;
-                    std::vector<std::size_t> keyAfter{bounds[start]};
+                    tailKana.clear();
+                    tailKeyAfter.clear();
+                    tailKeyAfter.push_back(bounds[start]);
                     std::size_t meant = skip;
                     std::size_t shortest = kNoKey;
-                    for (const auto& token : ReadRomaji(table_, std::wstring_view(slip.keys).substr(skip))) {
-                        if (token.leftover) break;
-                        meant += token.keys;
-                        kana += token.kana;
-                        for (std::size_t c = 1; c < token.kana.size(); ++c) keyAfter.push_back(kNoKey);
-                        keyAfter.push_back(fromKey + slip.Typed(meant));
-                        if (shortest == kNoKey && slip.Covered(meant)) shortest = kana.size();
-                    }
+                    ReadRomajiReadable(table_, std::wstring_view(slip.keys).substr(skip),
+                                       [&](std::size_t keyCount, std::wstring_view tokKana) {
+                        meant += keyCount;
+                        tailKana += tokKana;
+                        for (std::size_t c = 1; c < tokKana.size(); ++c) tailKeyAfter.push_back(kNoKey);
+                        tailKeyAfter.push_back(fromKey + slip.Typed(meant));
+                        if (shortest == kNoKey && slip.Covered(meant)) shortest = tailKana.size();
+                    });
                     if (shortest == kNoKey) continue;
+                    tailCodes = dictionary_.Encode(tailKana);
                     const bool firstTwice = doubledFirst && Slip::IsExtraKind(slip.kind) && fromKey + slip.at <= 1;
                     const std::int64_t slipCost =
                         firstTwice ? static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * costs_.doubledFirstNats)
                                    : SlipCost(bounds[start], slip.kind);
-                    addWords(bounds[start], kana, keyAfter, true, shortest, slipCost);
-                    if (start != from) continue;
-                    // Earlier starts: the units before, as typed.
-                    for (std::size_t earlier = from; earlier-- > 0;) {
-                        if (units[earlier].leftover || g - bounds[earlier] >= kTypoWindow) break;
-                        const std::wstring& unitKana = units[earlier].kana;
-                        kana.insert(0, unitKana);
-                        std::vector<std::size_t> front{bounds[earlier]};
-                        for (std::size_t c = 1; c < unitKana.size(); ++c) front.push_back(kNoKey);
-                        keyAfter.insert(keyAfter.begin(), front.begin(), front.end());
-                        shortest += unitKana.size();
-                        addWords(bounds[earlier], kana, keyAfter, true, shortest, SlipCost(bounds[earlier], slip.kind));
+                    addWords(bounds[start], tailKana, tailCodes, tailKeyAfter.data(), true, shortest, slipCost);
+                    if (start != from || !anyEarlier) continue;
+                    // Earlier starts: append slip tail to prebuilt prefix once,
+                    // skipping any earlier unit whose fixed prefix has no longer dictionary key.
+                    const std::size_t fromOff = prefixKana.size();
+                    fullKana.assign(prefixKana);
+                    fullKana += tailKana;
+                    fullCodes.assign(prefixCodes);
+                    fullCodes += tailCodes;
+                    fullKeyAfter.assign(prefixKeyAfter.begin(), prefixKeyAfter.end());
+                    fullKeyAfter.insert(fullKeyAfter.end(), tailKeyAfter.begin(), tailKeyAfter.end());
+                    for (std::size_t earlier = from; earlier-- > earliest;) {
+                        if (!earlierHasLonger[earlier - earliest]) continue;
+                        const std::size_t off = unitOffset[earlier - earliest];
+                        const std::size_t extra = fromOff - off;
+                        addWords(bounds[earlier], std::wstring_view(fullKana).substr(off),
+                                 ReadingCodesView(fullCodes).substr(off), fullKeyAfter.data() + off, true,
+                                 shortest + extra, SlipCost(bounds[earlier], slip.kind));
                     }
                 }
             }
@@ -314,6 +434,7 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
 
     // The keys as typed against the likeliest slip undone, converted with
     // the language model after the text before them.
+    const std::size_t maxSlips = std::max<std::size_t>(1, n / kKeysPerSlip);
     if (costs_.contextDecides && !paths[1].empty()) {
         const auto readingOf = [&](const std::vector<int>& p) {
             std::wstring reading;
@@ -323,20 +444,28 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
         const auto readable = [&](const std::vector<int>& p) {
             return !p.empty() && std::none_of(p.begin(), p.end(), [&](int k) { return nodes[k].kind == NodeKind::UnknownKey; });
         };
-        std::int64_t slipCosts = 0;
-        for (const int k : paths[1]) slipCosts += nodes[k].slip;
-        const auto typed = readable(paths[0]) ? converter_.Cost(readingOf(paths[0]), context, user) : std::nullopt;
-        const auto meant = readable(paths[1]) ? converter_.Cost(readingOf(paths[1]), context, user) : std::nullopt;
-        if (meant && (!typed || *meant + slipCosts + costs_.keepTypedBy < *typed)) {
-            path = paths[1];
-        } else if (typed) {
-            return std::nullopt;
+        const auto slips1 = static_cast<std::size_t>(
+            std::count_if(paths[1].begin(), paths[1].end(), [&](int k) { return nodes[k].corrected; }));
+        const bool readable0 = readable(paths[0]);
+        const bool readable1 = slips1 > 0 && slips1 <= maxSlips && readable(paths[1]);
+        if (!readable1) {
+            if (readable0) return std::nullopt;
+        } else {
+            std::int64_t slipCosts = 0;
+            for (const int k : paths[1]) slipCosts += nodes[k].slip;
+            const auto typed = readable0 ? converter_.Cost(readingOf(paths[0]), context, user) : std::nullopt;
+            const auto meant = converter_.Cost(readingOf(paths[1]), context, user);
+            if (meant && (!typed || *meant + slipCosts + costs_.keepTypedBy < *typed)) {
+                path = paths[1];
+            } else if (typed) {
+                return std::nullopt;
+            }
         }
     }
 
     const auto slips = static_cast<std::size_t>(
         std::count_if(path.begin(), path.end(), [&](int k) { return nodes[k].corrected; }));
-    if (slips > std::max<std::size_t>(1, n / kKeysPerSlip)) return std::nullopt;
+    if (slips > maxSlips) return std::nullopt;
     const bool unreadable = std::any_of(path.begin(), path.end(),
                                         [&](int k) { return nodes[k].kind == NodeKind::UnknownKey; });
     if (path.empty() || slips == 0 || unreadable) return std::nullopt;

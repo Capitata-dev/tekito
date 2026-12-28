@@ -466,9 +466,16 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     // below knownWord like seperate, recieve, serach that are not known names
     // or 2-3 letter acronyms like GCP/TLS, plus ultra-common grammar typos like
     // teh/adn inside an English sentence): as English Auto puts them right.
-    const bool spellCandidate = score < thresholds_.listedWord ||
-                                (score < thresholds_.knownWord &&
-                                 ((keys.size() >= 4 && AsName(std::wstring(keys), true) == keys) || englishSoFar));
+    // Do not let English spell-correction hijack a clean English+Japanese split
+    // (documentni -> document + ni, not documenting; meetingde -> meeting + de),
+    // unless the whole chunk is a 1-edit typo of a common English word inside an
+    // English run (featrue -> feature, not フェアtrue).
+    const bool englishTypoOverSplit = englishSoFar && evidence.spelledAsWord &&
+                                      evidence.spelledScore >= thresholds_.commonWord;
+    const bool spellCandidate = (!evidence.splits || englishTypoOverSplit) &&
+                                (score < thresholds_.listedWord ||
+                                 (score < thresholds_.knownWord &&
+                                  ((keys.size() >= 4 && AsName(std::wstring(keys), true) == keys) || englishSoFar)));
     if (spelling && spellCandidate && !name) {
         if (const auto result = spelling->Spell(keys, before); result.corrected) {
             std::wstring lower = result.word;
@@ -733,10 +740,11 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
     constexpr std::int64_t kEnglishKana = 2;
     constexpr std::int64_t kCommonEnglishTenths = 15;
     constexpr std::size_t kShortestWord = 4;
-    constexpr std::size_t kMostWords = 24;
-    constexpr std::size_t kLongestKeys = 80;
-    // Letters, and - for ー (to-suto).
-    if (keys.size() < kShortestWord + 2 || keys.size() > kLongestKeys ||
+    constexpr std::size_t kMostWords = 64;
+    constexpr std::size_t kLongestKeys = 120;
+    // Letters, and - for ー (to-suto). Minimum length 4 allows 2-letter acronyms
+    // or 3-letter words followed by a 2-letter particle (pcwo, bugha, fixwo).
+    if (keys.size() < 4 || keys.size() > kLongestKeys ||
         !std::all_of(keys.begin(), keys.end(), [](wchar_t c) { return (c >= L'a' && c <= L'z') || c == L'-'; })) {
         return std::nullopt;
     }
@@ -759,6 +767,9 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
             !IsTypedParticle(keys.substr(begin, end - begin), ParticleRole::AfterEnglish)) {
             return std::nullopt;
         }
+        // Romaji spans inside a mixed split never use foreign English letters
+        // (l, q, x, v, c without ch: "mace" in "performace" is not "ませ").
+        if (ForeignLetters(keys.substr(begin, end - begin), false)) return std::nullopt;
         const auto key = std::make_pair(begin, end);
         if (const auto found = costs.find(key); found != costs.end()) return found->second;
         std::optional<std::int64_t> cost;
@@ -788,11 +799,16 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
                 continue;
             }
             // Letters romaji hardly uses make a rarer word (docker, json)
-            // and a shorter one (bug) English enough.
+            // and a shorter one (bug, fix, git, app) English enough.
+            // A 3-letter word that romaji cannot read (ends in a consonant other
+            // than n, e.g. bug, fix, git, web, app) is also an English candidate
+            // when it is a well-known word.
             constexpr double kForeignBy = 0.6;
             const bool foreign = ForeignLetters(word, false);
+            const bool unreadableShort = length == 3 && !kanaOf(word) && english_.Score(word) >= thresholds_.knownWord;
             bool known = (length >= kShortestWord && english_.Score(word) >= thresholds_.knownWord) ||
-                         (foreign && english_.Score(word) >= thresholds_.knownWord - kForeignBy);
+                         (foreign && english_.Score(word) >= thresholds_.knownWord - kForeignBy) ||
+                         unreadableShort;
             // A name written by its own name (Figma, Qiita, JSON).
             if (!known && forms_ && word.size() >= 3 && OwnForm(std::wstring(word))) known = true;
             if (!known && names_) {
@@ -811,51 +827,113 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
         const bool common = english_.Score(word) >= thresholds_.commonWord || (forms_ && OwnForm(std::wstring(word)));
         return common ? thresholds_.costPerKana * kCommonEnglishTenths / 10 : wordCost;
     };
-    std::optional<std::int64_t> best;
-    std::vector<Word> chosen;
-    // One word, or two apart, with natural Japanese around them.
-    const auto tryWords = [&](const std::vector<Word>& pick) {
-        std::int64_t cost = 0;
-        for (const auto& w : pick) cost += costOf(w);
-        std::size_t at = 0;
-        bool japanese = false;
-        for (const auto& word : pick) {
-            const auto gap = japaneseCost(at, word.begin);
-            if (!gap) return;
-            cost += *gap;
-            japanese = japanese || word.begin > at;
-            at = word.end;
-        }
-        const auto tail = japaneseCost(at, keys.size());
-        if (!tail) return;
-        cost += *tail;
-        japanese = japanese || at < keys.size();
-        if (!japanese || (best && *best <= cost)) return;
-        best = cost;
-        chosen = pick;
+    // Optimal sequence of English words separated by natural Japanese spans
+    // via DP (handles arbitrarily many English tokens in a joined sentence
+    // cleanly in O(N*W) instead of capping at 3 words). Consecutive English
+    // words are only allowed when both are 4+ letters (pull+request), never
+    // short 3-letter fragments (preventing "performace" -> "per"+"for").
+    const std::size_t len = keys.size();
+    constexpr std::int64_t kInf = std::numeric_limits<std::int64_t>::max() / 4;
+    // lastEn state: 0 = not English, 1 = short (<4) English word, 2 = 4+ letter English word
+    struct DpCell {
+        std::int64_t cost{std::numeric_limits<std::int64_t>::max() / 4};
+        std::size_t prevPos{0};
+        int prevHasEn{0};
+        int prevHasJa{0};
+        int prevLastEn{0};
+        int wordIdx{-1};  // >=0 if transition used words[wordIdx], -1 if Japanese span
     };
-    for (std::size_t a = 0; a < words.size(); ++a) {
-        tryWords({words[a]});
-        for (std::size_t b = 0; b < words.size(); ++b) {
-            if (words[b].begin < words[a].end) continue;
-            tryWords({words[a], words[b]});
-            for (std::size_t c = 0; c < words.size(); ++c) {
-                if (words[c].begin >= words[b].end) tryWords({words[a], words[b], words[c]});
+    std::vector<std::array<std::array<std::array<DpCell, 3>, 2>, 2>> dp(len + 1);
+    dp[0][0][0][0].cost = 0;
+
+    std::vector<std::vector<std::size_t>> wordsAt(len);
+    for (std::size_t idx = 0; idx < words.size(); ++idx) {
+        wordsAt[words[idx].begin].push_back(idx);
+    }
+
+    for (std::size_t pos = 0; pos < len; ++pos) {
+        for (int hasEn = 0; hasEn < 2; ++hasEn) {
+            for (int hasJa = 0; hasJa < 2; ++hasJa) {
+                for (int lastEn = 0; lastEn < 3; ++lastEn) {
+                    const std::int64_t cur = dp[pos][hasEn][hasJa][lastEn].cost;
+                    if (cur >= kInf) continue;
+                    // Transition 1: take an English word starting at pos.
+                    if (lastEn != 1) {
+                        for (const std::size_t idx : wordsAt[pos]) {
+                            const auto& w = words[idx];
+                            const std::size_t wlen = w.end - w.begin;
+                            if (lastEn == 2 && wlen < 4) continue;
+                            const int nextLastEn = wlen >= 4 ? 2 : 1;
+                            const std::int64_t nextCost = cur + costOf(w);
+                            auto& dst = dp[w.end][1][hasJa][nextLastEn];
+                            if (nextCost < dst.cost) {
+                                dst = {nextCost, pos, hasEn, hasJa, lastEn, static_cast<int>(idx)};
+                            }
+                        }
+                    }
+                    // Transition 2: take a Japanese span [pos, end) ending at len or at an English word start.
+                    if (lastEn == 0 && hasJa == 1) continue;
+                    for (std::size_t end = pos + 1; end <= len; ++end) {
+                        if (end < len && wordsAt[end].empty()) continue;
+                        const auto jp = japaneseCost(pos, end);
+                        if (!jp) continue;
+                        const std::int64_t nextCost = cur + *jp;
+                        auto& dst = dp[end][hasEn][1][0];
+                        if (nextCost < dst.cost) {
+                            dst = {nextCost, pos, hasEn, hasJa, lastEn, -1};
+                        }
+                    }
+                }
             }
         }
+    }
+
+    std::optional<std::int64_t> best;
+    std::vector<Word> chosen;
+    int endLastEn = -1;
+    for (int le = 0; le < 3; ++le) {
+        if (dp[len][1][1][le].cost < kInf && (!best || dp[len][1][1][le].cost < *best)) {
+            best = dp[len][1][1][le].cost;
+            endLastEn = le;
+        }
+    }
+    if (best && endLastEn >= 0) {
+        std::size_t pos = len;
+        int hasEn = 1, hasJa = 1, lastEn = endLastEn;
+        while (pos > 0) {
+            const auto& cell = dp[pos][hasEn][hasJa][lastEn];
+            if (cell.wordIdx >= 0) chosen.push_back(words[static_cast<std::size_t>(cell.wordIdx)]);
+            pos = cell.prevPos;
+            hasEn = cell.prevHasEn;
+            hasJa = cell.prevHasJa;
+            lastEn = cell.prevLastEn;
+        }
+        std::reverse(chosen.begin(), chosen.end());
     }
     // Better than the keys as Japanese by this many kana of it.
     constexpr std::int64_t kBetterByKana = 1;
     if (!best || (whole && *best + thresholds_.costPerKana * kBetterByKana >= *whole)) return std::nullopt;
-    // Nor than the keys read as Japanese with a slip undone, at a slip's
-    // cost (a neighboring key, KeyConverter::SlipCost): Japanese typed with a
-    // slip is not English (jinkennypuraibashi-wo is 人権のプライバシーを, not
-    // JinKenny).
+    // Nor than the keys read as Japanese with a slip undone, scaled by actual
+    // edit count so forced multi-char gibberish ("databaseno" -> "だ田橋の")
+    // does not suppress a clean English+Japanese split.
     const std::int64_t slipCost = slips_ ? slips_->SlipCost(KeySlipKind::NearKey) : 0;
     if (slips_) {
         if (const auto corrected = slips_->Convert(keys, 0, {}, nullptr, false)) {
-            if (const auto cost = converter_.Cost(corrected->reading); cost && *best >= *cost + slipCost) {
-                return std::nullopt;
+            if (const auto cost = converter_.Cost(corrected->reading)) {
+                // Estimate how many key/kana positions were altered by slip recovery.
+                std::wstring rawKana;
+                std::size_t leftovers = 0;
+                for (const auto& tok : ReadRomaji(table_, keys)) {
+                    if (tok.leftover) {
+                        leftovers += tok.kana.size();
+                    } else {
+                        rawKana += tok.kana;
+                    }
+                }
+                const std::size_t edits = std::max<std::size_t>(1, leftovers);
+                if (*best >= *cost + static_cast<std::int64_t>(edits) * slipCost) {
+                    return std::nullopt;
+                }
             }
         }
     }
@@ -1360,7 +1438,13 @@ std::vector<ChunkJudge::Judgement> ChunkJudge::JudgeSentence(const std::vector<s
             if (isLetters(chunks[i])) {
                 const auto spelled = spelling->Spell(chunks[i], before);
                 std::wstring word = spelled.word;
-                if (!spelled.corrected && i + 1 < chunks.size()) {
+                // Only auto-rewrite via Recheck on low-frequency / unlikely words
+                // (e.g. "enough tim to" -> "time"); never silently overwrite ordinary
+                // real English words (cafe, gate, tag, bake, onto, node, late) or
+                // known product/tool names (vim).
+                if (!spelled.corrected && i + 1 < chunks.size() &&
+                    english_.Score(chunks[i]) < thresholds_.knownWord &&
+                    AsName(chunks[i], true) == chunks[i]) {
                     if (const auto meant = spelling->Recheck(chunks[i], before, chunks[i + 1])) word = *meant;
                 }
                 judged[i].written = asEnglish(word);

@@ -59,11 +59,13 @@ private:
         const std::uint16_t* logProb{nullptr};
         const std::uint16_t* logBackoff{nullptr};
         std::size_t count{0};
+        // Contiguous [first, end) range in `codes` for each leading character id (0..127).
+        std::array<std::pair<std::uint32_t, std::uint32_t>, 128> firstRange{};
     };
     [[nodiscard]] std::vector<std::uint8_t> Ids(std::wstring_view kana) const;
     // ln P(ids[at] | the ids before it), at >= 1 (ids[0] is <s>).
     [[nodiscard]] double Contribution(const std::uint8_t* ids, std::size_t at) const;
-    [[nodiscard]] std::size_t Find(const Order& order, std::uint32_t code) const;
+    [[nodiscard]] std::size_t Find(const Order& order, std::uint32_t code, std::uint8_t firstId) const;
 
     MappedFile file_;
     std::uint32_t chars_{0}, order_{0}, embed_{0}, hidden_{0};

@@ -566,11 +566,14 @@ std::optional<std::wstring> CandidateGenerator::Recheck(std::wstring_view word, 
                 // or overwhelming context dominance.
                 margin += (typedBefore > 0.0 && typedAfter > 0.0) ? 20.0 : 10.0;
             }
-            // Avoid stripping/adding plural 's' or past 'd' unless heavily broken.
-            if (cand.size() + 1 == lower.size() && (lower.back() == L's' || lower.back() == L'd') &&
+            // Avoid stripping/adding plural 's', past 'd', or comparative 'r' (late/later)
+            // unless heavily broken.
+            if (cand.size() + 1 == lower.size() &&
+                (lower.back() == L's' || lower.back() == L'd' || lower.back() == L'r') &&
                 lower.starts_with(cand)) {
                 margin += 12.0;
-            } else if (lower.size() + 1 == cand.size() && (cand.back() == L's' || cand.back() == L'd') &&
+            } else if (lower.size() + 1 == cand.size() &&
+                       (cand.back() == L's' || cand.back() == L'd' || cand.back() == L'r') &&
                        cand.starts_with(lower)) {
                 margin += 12.0;
             }
@@ -1029,8 +1032,10 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                     protectUnlisted = true;
                 }
             }
-            // 3. Compound of two 3+ letter words that is NOT a frequent split phrase (dotfiles, changelog, safetensors).
-            if (!protectUnlisted && lower.size() >= 7) {
+            // 3. Compound of two 3+ letter words that is NOT a frequent split phrase (dotfiles, changelog, safetensors),
+            //    unless the token is a 1-edit typo of a very common word (performace -> performance, not perform+ace).
+            if (!protectUnlisted && lower.size() >= 7 &&
+                !(closest.distance == 1 && closest.signals.frequency >= 4.0)) {
                 for (std::size_t at = 3; at + 3 <= lower.size(); ++at) {
                     const auto left = lower.substr(0, at);
                     const auto right = lower.substr(at);
