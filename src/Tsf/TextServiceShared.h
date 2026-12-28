@@ -82,10 +82,24 @@ inline bool IsJapanesePassThroughInputScope(InputScope scope) {
 
 inline std::wstring ReadRangeText(ITfRange* range, TfEditCookie editCookie) {
     if (!range) return {};
-    wchar_t buffer[256]{};
-    ULONG length = 0;
-    if (FAILED(range->GetText(editCookie, 0, buffer, 256, &length))) return {};
-    std::wstring text(buffer, std::min<ULONG>(length, 255));
+    constexpr std::size_t kMaxChars = 512;
+    std::wstring text;
+    ComPtr<ITfRange> cursor;
+    if (SUCCEEDED(range->Clone(cursor.Put())) && cursor) {
+        wchar_t buffer[256]{};
+        while (text.size() < kMaxChars) {
+            const ULONG want =
+                static_cast<ULONG>(std::min<std::size_t>(std::size(buffer), kMaxChars - text.size()));
+            ULONG length = 0;
+            if (FAILED(cursor->GetText(editCookie, TF_TF_MOVESTART, buffer, want, &length)) || length == 0) break;
+            text.append(buffer, std::min(length, want));
+        }
+    } else {
+        wchar_t buffer[kMaxChars]{};
+        ULONG length = 0;
+        if (FAILED(range->GetText(editCookie, 0, buffer, static_cast<ULONG>(std::size(buffer)), &length))) return {};
+        text.assign(buffer, std::min<ULONG>(length, static_cast<ULONG>(std::size(buffer))));
+    }
     // Browsers keep a space typed last as a no-break space; it is a space here.
     std::replace(text.begin(), text.end(), L'\x00A0', L' ');
     return text;
