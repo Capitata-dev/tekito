@@ -15,6 +15,8 @@ public:
     ~MappedFile();
     MappedFile(const MappedFile&) = delete;
     MappedFile& operator=(const MappedFile&) = delete;
+    MappedFile(MappedFile&& other) noexcept;
+    MappedFile& operator=(MappedFile&& other) noexcept;
 
     bool Open(const std::filesystem::path& path) noexcept;
     void Close() noexcept;

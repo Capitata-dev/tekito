@@ -12,6 +12,7 @@ bool SettingsApp::Initialize(HINSTANCE instance) {
     (void)repository_->LoadJapaneseUserWords(japaneseWords_);
     (void)repository_->LoadSettings(settings_);
     (void)repository_->LoadLearning(learning_);
+    (void)tekito::ReloadActiveKeyboardLayout();
     auto startupMode = tekito::userdata::StartMode(settings_, settings_.lastInputMode);
     if (startupMode != tekito::InputMode::Direct) startupMode = tekito::InputMode::Convert;
     runtime_ = std::make_unique<tekito::userdata::RuntimeModeState>(
@@ -330,6 +331,7 @@ void SettingsApp::CheckForExternalChanges() {
     if (now == seenGenerations_) return;
     if (now.settings != seenGenerations_.settings) {
         (void)repository_->LoadSettings(settings_);
+        (void)tekito::ReloadActiveKeyboardLayout();
     }
     if (now.dictionary != seenGenerations_.dictionary) {
         tekito::UserDictionary reloaded;
@@ -407,6 +409,7 @@ void SettingsApp::HandleRequest(std::wstring_view json) {
     if (HandleSettingsRequest(type, requestId, message)) return;
     if (HandleWordsRequest(type, requestId, message)) return;
     if (HandleKeysRequest(type, requestId, message)) return;
+    if (HandleKeyboardLayoutRequest(type, requestId, message)) return;
     (void)HandleDownloadsRequest(type, requestId, message);
 }
 
@@ -445,6 +448,10 @@ LRESULT CALLBACK SettingsApp::WindowProc(HWND hwnd, UINT message, WPARAM wParam,
     }
     if (message == kJapaneseDataInstalled) {
         self->FinishJapaneseDataInstall(static_cast<tekito::userdata::AiModelInstallError>(wParam));
+        return 0;
+    }
+    if (message == kKeyboardLayoutsInstalled) {
+        self->FinishKeyboardLayoutsInstall(static_cast<tekito::userdata::AiModelInstallError>(wParam));
         return 0;
     }
     if (message == kAiNpuPrepared) {

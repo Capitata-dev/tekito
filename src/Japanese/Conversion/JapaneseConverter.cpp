@@ -387,10 +387,10 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
         }
         for (std::size_t v = 1; v < variants.size(); ++v) {
             const auto& variant = variants[v];
-            dictionary.CommonPrefixSearch(variant.codes, [&](std::size_t length, std::uint32_t record) {
+            dictionary.ForEachCommonPrefix(variant.codes, [&](std::size_t length, std::uint32_t, auto&& visitWords) {
                 if (length < variant.after || crosses(i, i + length)) return;
                 const auto part = std::wstring_view(variant.reading).substr(0, length);
-                dictionary.ForEachWord(record, [&](const DictionaryWord& word) {
+                visitWords([&](const DictionaryWord& word) {
                     addWord(i, length, word, part, variant.cost);
                 });
             });
@@ -409,11 +409,12 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
         }
     };
     for (std::size_t i = 0; i < n; ++i) {
-        dictionary.CommonPrefixSearch(ReadingCodesView(codes).substr(i),
-                                      [&](std::size_t length, std::uint32_t record) {
+        dictionary.ForEachCommonPrefix(ReadingCodesView(codes).substr(i),
+                                       [&](std::size_t length, std::uint32_t, auto&& visitWords) {
             if (crosses(i, i + length)) return;
-            dictionary.ForEachWord(record, [&](const DictionaryWord& word) {
-                addWord(i, length, word, reading.substr(i, length), -1);
+            const auto part = reading.substr(i, length);
+            visitWords([&](const DictionaryWord& word) {
+                addWord(i, length, word, part, -1);
             });
         });
         if (alternations) addAlternated(i);
@@ -768,10 +769,7 @@ void ScoreEdges(Lattice& lattice, std::wstring_view reading, std::uint16_t conte
     if (searched.path.empty()) return;
     std::wstring draft;
     for (const int k : searched.path) draft += NodeText(dictionary, nodes[k], reading);
-    const auto link = [&](int p, int k) {
-        return matrix.Cost(nodes[p].right, nodes[k].left) - PairBonus(model, weights, nodes[p], nodes[k]) -
-               CompoundBonus(lattice, nodes[p], nodes[k]);
-    };
+    const std::int64_t mostBonus = MostBonus(lattice, model, weights);
     std::vector<std::int64_t> to(nodes.size(), kInfinity), from(nodes.size(), kInfinity);
     for (std::size_t i = 0; i < n; ++i) {
         for (const int k : lattice.beginningAt[i]) {
@@ -780,7 +778,12 @@ void ScoreEdges(Lattice& lattice, std::wstring_view reading, std::uint16_t conte
                 continue;
             }
             for (const int p : lattice.endingAt[i]) {
-                if (to[p] < kInfinity) to[k] = std::min(to[k], to[p] + link(p, k) + nodes[k].cost);
+                if (to[p] >= kInfinity) continue;
+                const std::int64_t plain = to[p] + matrix.Cost(nodes[p].right, nodes[k].left) + nodes[k].cost;
+                if (plain - mostBonus >= to[k]) continue;
+                const std::int64_t cost = plain - PairBonus(model, weights, nodes[p], nodes[k]) -
+                                          CompoundBonus(lattice, nodes[p], nodes[k]);
+                if (cost < to[k]) to[k] = cost;
             }
         }
     }
@@ -791,7 +794,12 @@ void ScoreEdges(Lattice& lattice, std::wstring_view reading, std::uint16_t conte
                 continue;
             }
             for (const int r : lattice.beginningAt[i]) {
-                if (from[r] < kInfinity) from[k] = std::min(from[k], link(k, r) + nodes[r].cost + from[r]);
+                if (from[r] >= kInfinity) continue;
+                const std::int64_t plain = matrix.Cost(nodes[k].right, nodes[r].left) + nodes[r].cost + from[r];
+                if (plain - mostBonus >= from[k]) continue;
+                const std::int64_t cost = plain - PairBonus(model, weights, nodes[k], nodes[r]) -
+                                          CompoundBonus(lattice, nodes[k], nodes[r]);
+                if (cost < from[k]) from[k] = cost;
             }
         }
     }
@@ -960,6 +968,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
 
     std::vector<Phrase> phrases;
     std::vector<std::vector<PathEntry>> entries(nodes.size());
+    const std::int64_t mostBonus = MostBonus(lattice, model_, weights_);
     for (std::size_t spanIndex = 0; spanIndex < spans.size(); ++spanIndex) {
         const auto [first, end] = spans[spanIndex];
         const std::uint32_t begin = nodes[path[first]].begin;
@@ -984,24 +993,32 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     }
                     list.push_back({node.cost + join, -1, -1});
                 } else {
+                    std::int64_t cutoff = kInfinity;
                     for (const int p : lattice.endingAt[i]) {
-                        if (nodes[p].begin < begin) continue;
-                        const std::int64_t connection =
-                            matrix_.Cost(nodes[p].right, node.left) - PairBonus(model_, weights_, nodes[p], node) -
+                        if (nodes[p].begin < begin || entries[p].empty()) continue;
+                        const std::int64_t plainBase = matrix_.Cost(nodes[p].right, node.left) + node.cost;
+                        if (entries[p][0].cost + plainBase - mostBonus >= cutoff) continue;
+                        const std::int64_t base =
+                            plainBase - PairBonus(model_, weights_, nodes[p], node) -
                             CompoundBonus(lattice, nodes[p], node);
+                        if (entries[p][0].cost + base >= cutoff) continue;
                         for (std::size_t r = 0; r < entries[p].size(); ++r) {
-                            list.push_back({entries[p][r].cost + connection + node.cost, p,
-                                            static_cast<int>(r)});
+                            const std::int64_t total = entries[p][r].cost + base;
+                            if (total >= cutoff) break;
+                            PathEntry entry{total, p, static_cast<int>(r)};
+                            const auto pos = std::upper_bound(
+                                list.begin(), list.end(), total,
+                                [](std::int64_t c, const PathEntry& e) { return c < e.cost; });
+                            if (list.size() < kBestPaths) {
+                                list.insert(pos, entry);
+                                if (list.size() == kBestPaths) cutoff = list.back().cost;
+                            } else if (pos != list.end()) {
+                                list.insert(pos, entry);
+                                list.pop_back();
+                                cutoff = list.back().cost;
+                            }
                         }
                     }
-                }
-                if (list.size() > kBestPaths) {
-                    std::partial_sort(list.begin(), list.begin() + kBestPaths, list.end(),
-                                      [](const PathEntry& a, const PathEntry& b) { return a.cost < b.cost; });
-                    list.resize(kBestPaths);
-                } else {
-                    std::sort(list.begin(), list.end(),
-                              [](const PathEntry& a, const PathEntry& b) { return a.cost < b.cost; });
                 }
             }
         }
@@ -1115,11 +1132,11 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 std::erase(text, L'・');
                 return text;
             };
-            const std::wstring first = undotted(phrase.candidates.front().text);
+            const std::wstring undottedFirst = undotted(phrase.candidates.front().text);
             for (std::size_t c = 1; c < phrase.candidates.size(); ++c) {
                 const auto& candidate = phrase.candidates[c];
                 if (candidate.organization && candidate.text != phrase.candidates.front().text &&
-                    undotted(candidate.text) == first) {
+                    undotted(candidate.text) == undottedFirst) {
                     std::rotate(phrase.candidates.begin(), phrase.candidates.begin() + static_cast<std::ptrdiff_t>(c),
                                 phrase.candidates.begin() + static_cast<std::ptrdiff_t>(c) + 1);
                     std::rotate(heads.begin(), heads.begin() + static_cast<std::ptrdiff_t>(c),
@@ -1132,18 +1149,24 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
         }
 
         // Every word read exactly like the phrase (homophones), by likelihood.
+        // Reuse the lattice's already-built nodes for [begin, finish) so
+        // notation/unusual/archaic costs and kana-number metadata (十時 -> 10時)
+        // stay consistent with BuildLattice without redundant dictionary lookups.
         const auto phraseReading = reading.substr(begin, finish - begin);
-        if (const auto record = dictionary_.Find(ReadingCodesView(codes).substr(begin, finish - begin))) {
+        {
             std::vector<PhraseCandidate> words;
-            dictionary_.ForEachWord(*record, [&](const DictionaryWord& word) {
-                const std::int64_t cost = matrix_.Cost(leftContext, word.left) + word.cost +
-                                          (word.spellingCorrection ? kSpellingCorrectionPenalty : 0) +
-                                          matrix_.Cost(word.right, rightContext);
-                PhraseCandidate candidate{dictionary_.Surface(word, phraseReading), cost,
-                                          PhraseCandidate::Kind::Dictionary, word.spellingCorrection};
-                candidate.rightId = word.right;
+            for (const int k : lattice.beginningAt[begin]) {
+                const Node& node = nodes[k];
+                if (!node.known || node.end != finish || !node.read.empty()) continue;
+                const std::int64_t cost = matrix_.Cost(leftContext, node.left) + node.cost +
+                                          matrix_.Cost(node.right, rightContext);
+                PhraseCandidate candidate{textOf(node), cost, PhraseCandidate::Kind::Dictionary,
+                                          node.word.spellingCorrection};
+                candidate.rightId = node.right;
+                candidate.kanaNumber = node.numeral || node.numberPrefix > 0;
+                candidate.setPhrase = node.word.setPhrase;
                 words.push_back(std::move(candidate));
-            });
+            }
             std::stable_sort(words.begin(), words.end(),
                              [](const PhraseCandidate& a, const PhraseCandidate& b) { return a.cost < b.cost; });
             for (auto& word : words) {
@@ -1171,21 +1194,19 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
             }
             const bool kanaTail = std::all_of(tailText.begin(), tailText.end(), [](wchar_t c) { return c >= 0x3041 && c <= 0x3096; });
             const auto headReading = reading.substr(head.begin, head.end - head.begin);
-            const auto record = head.known && !head.numeral && head.numberPrefix == 0 && kanaTail
-                                    ? dictionary_.Find(ReadingCodesView(codes).substr(head.begin, head.end - head.begin))
-                                    : std::nullopt;
-            if (record) {
+            if (head.known && !head.numeral && head.numberPrefix == 0 && kanaTail) {
                 const std::uint16_t tailLeft = nodes[path[first + 1]].left;
                 std::vector<PhraseCandidate> words;
-                dictionary_.ForEachWord(*record, [&](const DictionaryWord& word) {
-                    if (word.spellingCorrection) return;
-                    const std::int64_t cost = matrix_.Cost(leftContext, word.left) + word.cost +
-                                              matrix_.Cost(word.right, tailLeft) + tailCost;
-                    PhraseCandidate candidate{dictionary_.Surface(word, headReading) + tailText, cost,
-                                              PhraseCandidate::Kind::Dictionary, false};
+                for (const int k : lattice.beginningAt[head.begin]) {
+                    const Node& node = nodes[k];
+                    if (!node.known || node.end != head.end || !node.read.empty() || node.word.spellingCorrection) continue;
+                    const std::int64_t cost = matrix_.Cost(leftContext, node.left) + node.cost +
+                                              matrix_.Cost(node.right, tailLeft) + tailCost;
+                    PhraseCandidate candidate{textOf(node) + tailText, cost, PhraseCandidate::Kind::Dictionary, false};
                     candidate.rightId = nodes[path[end - 1]].right;
+                    candidate.kanaNumber = node.numeral || node.numberPrefix > 0;
                     words.push_back(std::move(candidate));
-                });
+                }
                 std::stable_sort(words.begin(), words.end(),
                                  [](const PhraseCandidate& a, const PhraseCandidate& b) { return a.cost < b.cost; });
                 for (auto& word : words) {
@@ -1258,7 +1279,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                         }
                     }
                     for (const auto& [where, word] : sentenceWords) {
-                        if (where == spanIndex) continue;
+                        if (where == spanIndex || word == head) continue;
                         if (const auto tie = model_->Topic(head, word)) strongest = std::max(strongest, *tie);
                     }
                 }
@@ -1270,7 +1291,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     const auto& mine = englishOf(heads[c]);
                     if (!mine.empty()) {
                         for (const auto& [where, word] : sentenceWords) {
-                            if (where == spanIndex || word.empty()) continue;
+                            if (where == spanIndex || word.empty() || word == heads[c]) continue;
                             const bool latin = std::all_of(word.begin(), word.end(), [](wchar_t ch) {
                                 return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z');
                             });
@@ -1308,13 +1329,13 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     const auto lead = LeadingContent(phrase.candidates[c].text);
                     for (std::size_t length = std::min<std::size_t>(4, lead.size()); length >= 2; --length) {
                         const auto word = lead.substr(0, length);
-                        double strongest = 0.0, second = 0.0;
+                        double topHomophone = 0.0, second = 0.0;
                         const auto weigh = [&](const std::wstring& context) {
                             if (context.find(word) != std::wstring::npos) return;
                             if (const auto w = homophones_->Weight(word, context)) {
-                                if (*w > strongest) {
-                                    second = strongest;
-                                    strongest = *w;
+                                if (*w > topHomophone) {
+                                    second = topHomophone;
+                                    topHomophone = *w;
                                 } else if (*w > second) {
                                     second = *w;
                                 }
@@ -1325,7 +1346,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                             for (const auto& run : spanRuns[s]) weigh(run);
                         }
                         for (const auto& run : beforeRuns) weigh(run);
-                        homophone = std::max(homophone, std::min(8.0, strongest + second));
+                        homophone = std::max(homophone, std::min(8.0, topHomophone + second));
                     }
                 }
                 // A counter after a number, by what else the sentence says
@@ -1357,13 +1378,27 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     }
                 }
                 // Only a clearly better fit than the first choice counts:
-                // small differences are the other models' to settle.
+                // small differences are the other models' to settle. Exclude
+                // self-occurrences of the candidate from `around` so a word
+                // repeated from another phrase never receives a fake self-dot
+                // similarity over a distinct homophone (紹介/照会, 橋/端).
                 double close = 0.0;
                 if (vectors_ && weights_.costPerVector > 0 && around.words >= 2 && c > 0 && !heads[c].empty() &&
                     !heads.front().empty()) {
-                    const auto mine = vectors_->Closeness(around, heads[c]);
-                    const auto first = vectors_->Closeness(around, heads.front());
-                    if (mine && first) close = std::max(0.0, *mine - *first - kTopicMargin);
+                    const auto closenessWithoutSelf = [&](const std::wstring& target) -> std::optional<double> {
+                        const bool selfPresent = std::any_of(sentenceWords.begin(), sentenceWords.end(), [&](const auto& sw) {
+                            return sw.first != spanIndex && sw.second == target;
+                        });
+                        if (!selfPresent) return vectors_->Closeness(around, target);
+                        TopicVectors::Topic without;
+                        for (const auto& [where, word] : sentenceWords) {
+                            if (where != spanIndex && word != target) vectors_->Add(without, word);
+                        }
+                        return without.words >= 2 ? vectors_->Closeness(without, target) : std::nullopt;
+                    };
+                    const auto mine = closenessWithoutSelf(heads[c]);
+                    const auto firstClose = closenessWithoutSelf(heads.front());
+                    if (mine && firstClose) close = std::max(0.0, *mine - *firstClose - kTopicMargin);
                 }
                 phrase.candidates[c].signals = {static_cast<float>(strongest), static_cast<float>(fit),
                                                 static_cast<float>(homophone),
@@ -1486,6 +1521,7 @@ std::vector<SentenceGuess> JapaneseConverter::BestSentences(std::wstring_view re
     const auto& nodes = lattice.nodes;
     // The cheapest few ways to reach each word, as Convert finds a phrase's.
     std::vector<std::vector<PathEntry>> entries(nodes.size());
+    const std::int64_t mostBonus = MostBonus(lattice, model_, weights_);
     for (std::size_t i = 0; i < n; ++i) {
         for (const int k : lattice.beginningAt[i]) {
             const Node& node = nodes[k];
@@ -1493,21 +1529,32 @@ std::vector<SentenceGuess> JapaneseConverter::BestSentences(std::wstring_view re
             if (i == 0) {
                 list.push_back({node.cost + matrix_.Cost(context, node.left), -1, -1});
             } else {
+                list.reserve(kBestPaths + 1);
+                std::int64_t cutoff = kInfinity;
                 for (const int p : lattice.endingAt[i]) {
-                    const std::int64_t connection =
-                        matrix_.Cost(nodes[p].right, node.left) - PairBonus(model_, weights_, nodes[p], node) -
-                            CompoundBonus(lattice, nodes[p], node);
+                    if (entries[p].empty()) continue;
+                    const std::int64_t plainBase = matrix_.Cost(nodes[p].right, node.left) + node.cost;
+                    if (entries[p][0].cost + plainBase - mostBonus >= cutoff) continue;
+                    const std::int64_t base =
+                        plainBase - PairBonus(model_, weights_, nodes[p], node) - CompoundBonus(lattice, nodes[p], node);
+                    if (entries[p][0].cost + base >= cutoff) continue;
                     for (std::size_t r = 0; r < entries[p].size(); ++r) {
-                        list.push_back({entries[p][r].cost + connection + node.cost, p, static_cast<int>(r)});
+                        const std::int64_t total = entries[p][r].cost + base;
+                        if (total >= cutoff) break;
+                        PathEntry entry{total, p, static_cast<int>(r)};
+                        const auto pos = std::upper_bound(
+                            list.begin(), list.end(), total,
+                            [](std::int64_t c, const PathEntry& e) { return c < e.cost; });
+                        if (list.size() < kBestPaths) {
+                            list.insert(pos, entry);
+                            if (list.size() == kBestPaths) cutoff = list.back().cost;
+                        } else if (pos != list.end()) {
+                            list.insert(pos, entry);
+                            list.pop_back();
+                            cutoff = list.back().cost;
+                        }
                     }
                 }
-            }
-            const auto cheaper = [](const PathEntry& a, const PathEntry& b) { return a.cost < b.cost; };
-            if (list.size() > kBestPaths) {
-                std::partial_sort(list.begin(), list.begin() + kBestPaths, list.end(), cheaper);
-                list.resize(kBestPaths);
-            } else {
-                std::sort(list.begin(), list.end(), cheaper);
             }
         }
     }
@@ -1809,30 +1856,39 @@ std::vector<Prediction> JapaneseConverter::Predict(std::wstring_view reading, st
             });
         }
     }
-    // Not endings no one types to stop on: one that a ば or う must follow
-    // (よろしけれ, よろしかろ), one before た (よかっ, 行っ) or a word cut
-    // short in speech (わかりゃ).
-    std::erase_if(found, [&](const Found& item) {
-        const std::wstring key = dictionary_.KeyText(item.record);
-        const std::wstring text = dictionary_.Surface(item.word, key);
-        return text.ends_with(L"けれ") || text.ends_with(L"かろ") || text.ends_with(L"っ") || text.ends_with(L"ゃ");
-    });
+    // Sort by cost incrementally before decoding strings so we only materialize
+    // KeyText/Surface for the cheapest candidates instead of all 2,000 hits.
+    // Preserves identical filtering (dropping けれ/かろ/っ/ゃ endings) and order.
     const auto cheaper = [](const Found& a, const Found& b) { return a.cost < b.cost; };
-    // Only the first few are needed; some may be dropped below.
-    const std::size_t sorted = std::min(found.size(), limit * 4);
-    std::partial_sort(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(sorted), found.end(), cheaper);
-    found.resize(sorted);
-    for (const auto& item : found) {
-        std::wstring key = dictionary_.KeyText(item.record);
-        if (key.size() <= reading.size()) continue;
-        std::wstring text = dictionary_.Surface(item.word, key);
-        if (user && user->Suppresses(key, text)) continue;
-        const bool seen = std::any_of(predictions.begin(), predictions.end(),
-                                      [&](const Prediction& p) { return p.text == text; });
-        if (seen) continue;
-        // Twice as many, for the other endings to go after (below).
-        if (predictions.size() >= limit * 2) break;
-        predictions.push_back({std::move(key), std::move(text), item.cost});
+    const auto incompleteEnding = [](std::wstring_view text) {
+        return text.ends_with(L"けれ") || text.ends_with(L"かろ") || text.ends_with(L"っ") || text.ends_with(L"ゃ");
+    };
+    std::size_t cursor = 0;
+    std::size_t batch = std::min(found.size(), std::max<std::size_t>(limit * 8, 32));
+    while (cursor < found.size() && predictions.size() < limit * 2) {
+        const std::size_t nextEnd = std::min(found.size(), cursor + batch);
+        if (nextEnd < found.size()) {
+            std::partial_sort(found.begin() + static_cast<std::ptrdiff_t>(cursor),
+                              found.begin() + static_cast<std::ptrdiff_t>(nextEnd), found.end(), cheaper);
+        } else {
+            std::sort(found.begin() + static_cast<std::ptrdiff_t>(cursor), found.end(), cheaper);
+        }
+        for (std::size_t idx = cursor; idx < nextEnd; ++idx) {
+            const auto& item = found[idx];
+            std::wstring key = dictionary_.KeyText(item.record);
+            if (key.size() <= reading.size()) continue;
+            std::wstring text = dictionary_.Surface(item.word, key);
+            if (incompleteEnding(text)) continue;
+            if (user && user->Suppresses(key, text)) continue;
+            const bool seen = std::any_of(predictions.begin(), predictions.end(),
+                                          [&](const Prediction& p) { return p.text == text; });
+            if (seen) continue;
+            // Twice as many, for the other endings to go after (below).
+            if (predictions.size() >= limit * 2) break;
+            predictions.push_back({std::move(key), std::move(text), item.cost});
+        }
+        cursor = nextEnd;
+        batch *= 2;
     }
     // Other endings of a word already there (借りたかっ, 借りたく after
     // 借りたい) come after the other words.

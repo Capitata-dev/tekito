@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -129,8 +130,7 @@ ExternalSlangProvider::ExternalSlangProvider(std::filesystem::path path,
     if (path_.empty()) return;
     indexPath_ = path_;
     indexPath_ += L".idx";
-    dataFile_.open(path_, std::ios::binary);
-    loaded_ = static_cast<bool>(dataFile_) && LoadIndex();
+    loaded_ = mappedFile_.Open(path_) && LoadIndex();
 }
 
 std::filesystem::path ExternalSlangProvider::DefaultPath() {
@@ -143,14 +143,17 @@ std::span<const LexiconEntry> ExternalSlangProvider::Entries() const noexcept {
 }
 
 void ExternalSlangProvider::Visit(const Visitor& visitor) const {
-    try {
-        std::lock_guard lock(dataFileMutex_);
-        if (!dataFile_.is_open()) return;
-        dataFile_.clear();
-        dataFile_.seekg(0);
-        std::string line;
-        while (std::getline(dataFile_, line)) Emit(line, sourceFlags_, visitor);
-    } catch (...) {
+    if (!loaded_) return;
+    const auto* base = reinterpret_cast<const char*>(mappedFile_.Data());
+    const std::size_t size = mappedFile_.Size();
+    std::size_t pos = 0;
+    while (pos < size) {
+        const char* nl = static_cast<const char*>(std::memchr(base + pos, '\n', size - pos));
+        const std::size_t end = nl ? static_cast<std::size_t>(nl - base) : size;
+        std::string_view line(base + pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        Emit(line, sourceFlags_, visitor);
+        pos = nl ? end + 1 : size;
     }
 }
 
@@ -182,6 +185,28 @@ bool ExternalSlangProvider::LoadIndex() noexcept {
     }
 }
 
+namespace {
+
+int CompareLowerAscii(std::string_view raw, std::string_view key) noexcept {
+    const std::size_t n = (std::min)(raw.size(), key.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i])));
+        if (c != key[i]) return c < key[i] ? -1 : 1;
+    }
+    if (raw.size() == key.size()) return 0;
+    return raw.size() < key.size() ? -1 : 1;
+}
+
+bool StartsWithLowerAscii(std::string_view raw, std::string_view key) noexcept {
+    if (raw.size() < key.size()) return false;
+    for (std::size_t i = 0; i < key.size(); ++i) {
+        if (static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))) != key[i]) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
 void ExternalSlangProvider::Find(const LexiconQuery& query, const Visitor& visitor) const {
     if (!loaded_ || query.text.empty() || query.kind == LexiconQuery::Kind::Candidate) return;
     const auto key = ToAscii(query.text);
@@ -191,25 +216,38 @@ void ExternalSlangProvider::Find(const LexiconQuery& query, const Visitor& visit
                                          return value < row.raw;
                                      });
     const auto start = it == index_.begin() ? index_.begin() : std::prev(it);
-    std::lock_guard lock(dataFileMutex_);
-    if (!dataFile_.is_open()) return;
-    dataFile_.clear();
-    dataFile_.seekg(static_cast<std::streamoff>(start->offset), std::ios::beg);
-    if (!dataFile_) return;
-    std::string line;
+    const auto* base = reinterpret_cast<const char*>(mappedFile_.Data());
+    const std::size_t size = mappedFile_.Size();
+    std::size_t pos = static_cast<std::size_t>(start->offset);
+    if (pos >= size) return;
+
     std::size_t resultCount = 0;
-    while (std::getline(dataFile_, line)) {
-        std::string_view fields[6];
-        if (!Split(line, fields)) continue;
-        const auto raw = Lower(fields[0]);
-        const bool match = query.kind == LexiconQuery::Kind::Exact ? raw == key
-                                                                     : raw.starts_with(key);
-        if (match) {
+    while (pos < size) {
+        const char* nl = static_cast<const char*>(std::memchr(base + pos, '\n', size - pos));
+        const std::size_t end = nl ? static_cast<std::size_t>(nl - base) : size;
+        std::string_view line(base + pos, end - pos);
+        pos = nl ? end + 1 : size;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.empty() || line.front() == '#') continue;
+
+        const auto tab = line.find('\t');
+        const auto rawField = Trim(tab == std::string_view::npos ? line : line.substr(0, tab));
+        if (rawField.empty() || rawField == "raw") continue;
+
+        if (query.kind == LexiconQuery::Kind::Exact) {
+            const int cmp = CompareLowerAscii(rawField, key);
+            if (cmp < 0) continue;
+            if (cmp > 0) return;
             Emit(line, sourceFlags_, visitor);
             if (query.maxResults != 0 && ++resultCount >= query.maxResults) return;
+        } else {
+            if (StartsWithLowerAscii(rawField, key)) {
+                Emit(line, sourceFlags_, visitor);
+                if (query.maxResults != 0 && ++resultCount >= query.maxResults) return;
+            } else if (CompareLowerAscii(rawField, key) > 0) {
+                return;
+            }
         }
-        if (query.kind == LexiconQuery::Kind::Exact && raw > key) return;
-        if (query.kind == LexiconQuery::Kind::Prefix && !raw.starts_with(key) && raw > key) return;
     }
 }
 

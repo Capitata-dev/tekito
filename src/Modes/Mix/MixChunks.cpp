@@ -1,5 +1,6 @@
 #include "Modes/Mix/MixComposer.h"
 #include "Japanese/Composition/ComposerShared.h"
+#include "Japanese/Text/Particles.h"
 
 // Mix: each chunk judged English or Japanese, its candidates, and the
 // chunk settled into the sentence held for Enter.
@@ -34,6 +35,7 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
             JudgeWholeSentence(chunk, std::wstring_view(keys).substr(0, word));
             // A capital typed in it: English, as typed (I, Have), or as the
             // name is written when only its first letter was (Github: GitHub).
+            bool userFormApplied = false;
             if (const auto typed = TypedWithCapitals(std::wstring_view(keys).substr(0, word))) {
                 const bool firstOnly = std::none_of(typed->begin() + 1, typed->end(),
                                                     [](wchar_t c) { return c >= L'A' && c <= L'Z'; });
@@ -43,6 +45,15 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
                 chunk->english = true;
                 chunk->word = true;
                 chunk->meant.clear();
+            } else if (englishSpelling_) {
+                // User dictionary casing overrides built-in written-forms (e.g. api -> Api or protected api).
+                if (const auto userForm = englishSpelling_->UserForm(std::wstring_view(keys).substr(0, word))) {
+                    chunk->written = *userForm;
+                    chunk->english = true;
+                    chunk->word = true;
+                    chunk->meant.clear();
+                    userFormApplied = true;
+                }
             }
             // A slip of a particle (dr): the particle, then the keys as typed.
             if (!chunk->english && !chunk->meant.empty() && table_ && converter_) {
@@ -74,7 +85,8 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
             if (chunk->english) {
                 // Marks as the sentence now reads (judged again just above).
                 const auto after = MarksAfterEnglish(std::wstring_view(keys).substr(word));
-                auto candidates = EnglishCandidates(EnglishAsWritten(chunk->written) + after, reading);
+                const std::wstring base = userFormApplied ? chunk->written : EnglishAsWritten(chunk->written);
+                auto candidates = EnglishCandidates(base + after, reading);
                 // With its spaces, offered right after it as typed.
                 if (!chunk->spaced.empty()) {
                     PhraseCandidate spaced{chunk->spaced + after, 0, PhraseCandidate::Kind::English, false};
@@ -123,6 +135,24 @@ void MixComposer::AddEnglishTypedIn(bool slipUndone) {
 
 bool MixComposer::AfterKanaChunk(const std::wstring& reading, const std::optional<std::wstring>& shownLetters) {
     const auto& chunk = judged_;
+    // A standalone 1-kana particle typed right after an English chunk
+    // (upload + ni, install + ni, photo + ga, test + wo): keep the hiragana
+    // particle first and skip CheckSentence() so the Japanese reranker does not
+    // misread it against the dangling pre-English recentText_ as "2", "画", or "ヲ".
+    if (chunk && !chunk->english && spaceAfterEnglish_ && reading.size() == 1 &&
+        IsParticle(reading.front(), ParticleRole::AfterEnglish) && phrases_.size() == 1 &&
+        !phrases_.front().candidates.empty()) {
+        auto& candidates = phrases_.front().candidates;
+        const auto hira = std::find_if(candidates.begin(), candidates.end(),
+                                       [&](const PhraseCandidate& c) { return c.text == reading; });
+        if (hira != candidates.end() && hira != candidates.begin()) {
+            std::rotate(candidates.begin(), hira, hira + 1);
+        }
+        phrases_.front().selected = 0;
+        AddTypedForms();
+        TidyFirstPage(phrases_.front());
+        return true;
+    }
     // Japanese, but it reads as English too: the English for the whole
     // chunk is the next choice.
     if (chunk && chunk->Either() && !phrases_.front().candidates.empty()) {
@@ -294,9 +324,14 @@ void MixComposer::SettleChunk() {
     while (!text.empty() && text.back() == L' ') text.pop_back();
     chunk.isEnglish = lastChunkEnglish_;
     lastChunkEnglish_ = false;
-    // Japanese settled as typed (Enter) stays as typed, and an address.
+    // Japanese settled as typed (Enter) stays as typed, as do English tokens
+    // containing non-letter ASCII symbols or digits.
     if (asTyped && !chunk.isEnglish) chunk.locked = chunk.picked = true;
-    if (IsAddressTyping(chunk.keys)) chunk.locked = chunk.picked = true;
+    if (chunk.isEnglish && std::any_of(chunk.keys.begin(), chunk.keys.end(), [](wchar_t c) {
+            return !((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || c == L'\'' || c == L'\u2019');
+        })) {
+        chunk.locked = chunk.picked = true;
+    }
     // A slip put right in its kana: Enter, which reads the chunk's reading
     // again, would take it back.
     if (!chunk.isEnglish && !asTyped && slipUndone_) chunk.locked = true;
@@ -337,18 +372,23 @@ MixComposer::SettledChunk MixComposer::ChunkAsSettled() {
     const std::wstring marks = MarksAfterEnglish(std::wstring_view(keys).substr(word));
     if (word > 0) {
         const auto judged = JudgeChunk(chunk.keys);
+        const auto userForm = (!TypedWithCapitals(chunk.keys) && englishSpelling_)
+                                  ? englishSpelling_->UserForm(chunk.keys)
+                                  : std::nullopt;
         // Taken as Japanese, as English writes it all the same, for when the
         // sentence takes it as English after all (jira: Jira, safati: Safari).
         const std::wstring written = TypedWithCapitals(chunk.keys).value_or(
-            judged.english || !chunkJudge_
-                ? judged.written
-                : chunkJudge_->SpelledEnglish(chunk.keys, englishRun_, japaneseInSentence_,
-                                              englishCorrection_ ? englishSpelling_ : nullptr, englishText_));
-        chunk.named = HasCapital(written);
-        const std::wstring asWritten = EnglishAsWritten(written);
+            userForm.value_or(
+                judged.english || !chunkJudge_
+                    ? judged.written
+                    : chunkJudge_->SpelledEnglish(chunk.keys, englishRun_, japaneseInSentence_,
+                                                  englishCorrection_ ? englishSpelling_ : nullptr, englishText_)));
+        chunk.named = HasCapital(written) || userForm.has_value();
+        const std::wstring asWritten = userForm ? written : EnglishAsWritten(written);
         chunk.capitalized = asWritten != written;
         chunk.english = asWritten + marks;
         chunk.verdict = judged.verdict;
+        if (userForm) chunk.locked = true;
     } else {
         chunk.english = marks;
     }

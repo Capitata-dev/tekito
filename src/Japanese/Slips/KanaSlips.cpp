@@ -90,12 +90,12 @@ std::wstring Applied(std::wstring_view keys, std::vector<const Span*> spans) {
 
 // The kana of `keys` as the models know them: full-width letters, digits
 // and marks half-width (NFKC does that and nothing else to the table's kana).
-std::wstring KanaOf(const RomajiTable& table, std::wstring_view keys) {
-    std::wstring out;
-    for (const auto& token : ReadRomaji(table, keys)) {
-        for (const wchar_t c : token.kana) out += c >= 0xFF01 && c <= 0xFF5E ? static_cast<wchar_t>(c - 0xFEE0) : c;
+void KanaInto(const RomajiTable& table, std::wstring_view keys, std::wstring& out) {
+    out.clear();
+    ReadRomajiKana(table, keys, out);
+    for (wchar_t& c : out) {
+        if (c >= 0xFF01 && c <= 0xFF5E) c = static_cast<wchar_t>(c - 0xFEE0);
     }
-    return out;
 }
 
 }  // namespace
@@ -136,7 +136,8 @@ bool KanaSlips::Open(const std::filesystem::path& packDirectory) {
         return false;
     }
     orders_.assign(order, {});
-    for (auto& o : orders_) {
+    for (std::size_t oi = 0; oi < order; ++oi) {
+        auto& o = orders_[oi];
         std::uint32_t count = 0;
         if (!read(&count, sizeof count)) return false;
         o.count = count;
@@ -144,6 +145,16 @@ bool KanaSlips::Open(const std::filesystem::path& packDirectory) {
         o.logProb = reinterpret_cast<const std::uint16_t*>(section(count * sizeof(std::uint16_t)));
         o.logBackoff = reinterpret_cast<const std::uint16_t*>(section(count * sizeof(std::uint16_t)));
         if (cut || !o.logBackoff) return false;
+        o.firstRange.fill({0, 0});
+        const std::uint32_t shift = static_cast<std::uint32_t>(oi * 7);
+        for (std::uint32_t idx = 0; idx < count; ++idx) {
+            const std::uint32_t lead = o.codes[idx] >> shift;
+            if (lead < 128) {
+                auto& r = o.firstRange[lead];
+                if (r.first == r.second) r.first = idx;
+                r.second = idx + 1;
+            }
+        }
     }
     const std::size_t gates = 4 * std::size_t{hidden};
     embedding_ = reinterpret_cast<const float*>(section(std::size_t{chars} * embed * sizeof(float)));
@@ -181,9 +192,14 @@ std::vector<std::uint8_t> KanaSlips::Ids(std::wstring_view kana) const {
     return ids;
 }
 
-std::size_t KanaSlips::Find(const Order& order, std::uint32_t code) const {
-    const std::uint32_t* end = order.codes + order.count;
-    const std::uint32_t* found = std::lower_bound(order.codes, end, code);
+std::size_t KanaSlips::Find(const Order& order, std::uint32_t code, std::uint8_t firstId) const {
+    if (firstId >= 128) return SIZE_MAX;
+    const auto [lo, hi] = order.firstRange[firstId];
+    if (lo == hi) return SIZE_MAX;
+    if (hi - lo == 1) return order.codes[lo] == code ? lo : SIZE_MAX;
+    const std::uint32_t* begin = order.codes + lo;
+    const std::uint32_t* end = order.codes + hi;
+    const std::uint32_t* found = std::lower_bound(begin, end, code);
     return found != end && *found == code ? static_cast<std::size_t>(found - order.codes) : SIZE_MAX;
 }
 
@@ -191,13 +207,14 @@ double KanaSlips::Contribution(const std::uint8_t* ids, std::size_t at) const {
     double backoff = 0;
     for (std::size_t n = std::min<std::size_t>(order_, at + 1); n >= 1; --n) {
         std::uint32_t code = 0;
+        const std::uint8_t firstId = ids[at + 1 - n];
         for (std::size_t j = at + 1 - n; j <= at; ++j) code = code * 128 + ids[j];
-        if (const std::size_t found = Find(orders_[n - 1], code); found != SIZE_MAX) {
+        if (const std::size_t found = Find(orders_[n - 1], code, firstId); found != SIZE_MAX) {
             return backoff + Half(orders_[n - 1].logProb[found]);
         }
         if (n == 1) break;
         // The history's weight for what it was not seen followed by.
-        if (const std::size_t history = Find(orders_[n - 2], code / 128); history != SIZE_MAX) {
+        if (const std::size_t history = Find(orders_[n - 2], code / 128, firstId); history != SIZE_MAX) {
             backoff += Half(orders_[n - 2].logBackoff[history]);
         }
     }
@@ -244,15 +261,16 @@ std::vector<double> KanaSlips::NeuralLogProbabilities(std::span<const std::wstri
     struct State {
         std::vector<float> h, c;
     };
+    std::vector<float> stepX(embed_);
+    std::vector<std::int8_t> stepQx, stepQh;
+    std::vector<std::int32_t> fromInput(gates), fromHidden(gates);
     const auto step = [&](const State& state, std::uint8_t id) {
         const float* row = embedding_ + std::size_t{id} * embed_;
-        std::vector<float> x(row, row + embed_);
-        std::vector<std::int8_t> qx, qh;
-        const float sx = Quantize(x, qx);
-        const float sh = Quantize(state.h, qh);
-        std::vector<std::int32_t> fromInput(gates), fromHidden(gates);
-        DotRows(inputWeights_, gates, embed_, qx.data(), fromInput.data());
-        DotRows(hiddenWeights_, gates, hidden_, qh.data(), fromHidden.data());
+        std::memcpy(stepX.data(), row, embed_ * sizeof(float));
+        const float sx = Quantize(stepX, stepQx);
+        const float sh = Quantize(state.h, stepQh);
+        DotRows(inputWeights_, gates, embed_, stepQx.data(), fromInput.data());
+        DotRows(hiddenWeights_, gates, hidden_, stepQh.data(), fromHidden.data());
         State next{std::vector<float>(hidden_), std::vector<float>(hidden_)};
         for (std::uint32_t k = 0; k < hidden_; ++k) {
             const auto g = [&](std::size_t j) {
@@ -332,11 +350,16 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
     };
     const std::size_t reach = order_ - 1;
     std::vector<std::uint8_t> local;
+    std::wstring window;
     const auto make = [&](std::vector<const Span*> edits, Change& change) {
         std::sort(edits.begin(), edits.end(), [](const Span* x, const Span* y) { return x->begin < y->begin; });
         const std::size_t begin = edits.front()->begin, end = edits.back()->end;
         std::size_t at = 0;
-        while (at + 1 < units.size() && units[at + 1].keyBegin <= begin) ++at;
+        if (!units.empty()) {
+            const auto it = std::upper_bound(units.begin(), units.end(), begin,
+                                             [](std::size_t b, const Unit& u) { return b < u.keyBegin; });
+            at = it == units.begin() ? 0 : static_cast<std::size_t>(it - units.begin()) - 1;
+        }
         std::size_t from = at > 0 ? at - 1 : 0;
         while (from > 0 && !units[from - 1].vowelLast) --from;
         std::size_t to = at;
@@ -344,7 +367,7 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
         while (to < units.size() && !units[to - 1].vowelLast) ++to;
         const std::size_t keyFrom = units.empty() ? 0 : units[from].keyBegin;
         const std::size_t keyTo = to < units.size() ? units[to].keyBegin : keys.size();
-        std::wstring window;
+        window.clear();
         std::size_t key = keyFrom;
         for (const Span* edit : edits) {
             window.append(keys.substr(key, edit->begin - key));
@@ -354,7 +377,7 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
         window.append(keys.substr(key, keyTo - key));
         change.kanaBegin = units.empty() ? 0 : units[from].kanaBegin;
         change.kanaEnd = to < units.size() ? units[to].kanaBegin : typedKana.size();
-        change.kana = KanaOf(table, window);
+        KanaInto(table, window, change.kana);
         if (std::wstring_view(typedKana).substr(change.kanaBegin, change.kanaEnd - change.kanaBegin) == change.kana) return false;
         // ids: up to `reach` typed ones before, the new ones, then typed ones after.
         const std::size_t first = change.kanaBegin + 1;  // typedIds has <s> first
@@ -388,15 +411,37 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
     for (std::size_t i = 0; i < ranked.size(); ++i) ranked[i] = i;
     std::sort(ranked.begin(), ranked.end(), byScore);
     // Two slips: pairs of the best single edits, apart from each other.
-    std::vector<const Span*> best;
-    for (std::size_t i = 0; i < ranked.size() && best.size() < kPairedSingles; ++i) best.push_back(changes[ranked[i]].spans.front());
+    // When two single edits are separated by at least `reach` kana, their
+    // n-gram log-prob deltas are strictly additive (O(1) exact), avoiding
+    // full-sentence re-tokenization and n-gram binary searches.
+    std::vector<std::size_t> bestIdx;
+    for (std::size_t i = 0; i < ranked.size() && bestIdx.size() < kPairedSingles; ++i) bestIdx.push_back(ranked[i]);
     const std::size_t singles = changes.size();
-    for (std::size_t i = 0; i < best.size(); ++i) {
-        for (std::size_t j = i + 1; j < best.size(); ++j) {
-            const Span *x = best[i], *y = best[j];
+    for (std::size_t i = 0; i < bestIdx.size(); ++i) {
+        for (std::size_t j = i + 1; j < bestIdx.size(); ++j) {
+            const Change& ci = changes[bestIdx[i]];
+            const Change& cj = changes[bestIdx[j]];
+            const Span* x = ci.spans.front();
+            const Span* y = cj.spans.front();
             if (x->begin == y->begin || (x->end > y->begin && y->end > x->begin)) continue;
-            Change change;
-            if (make({x, y}, change)) changes.push_back(std::move(change));
+            const Change* first = ci.kanaBegin <= cj.kanaBegin ? &ci : &cj;
+            const Change* second = ci.kanaBegin <= cj.kanaBegin ? &cj : &ci;
+            if (first->kanaEnd + reach <= second->kanaBegin) {
+                Change combined;
+                combined.spans = {first->spans.front(), second->spans.front()};
+                combined.cost = first->cost + second->cost;
+                combined.ngram = first->ngram + second->ngram - typedNgram;
+                combined.kanaBegin = first->kanaBegin;
+                combined.kanaEnd = second->kanaEnd;
+                combined.kana.reserve(first->kana.size() + (second->kanaBegin - first->kanaEnd) + second->kana.size());
+                combined.kana.append(first->kana);
+                combined.kana.append(typedKana, first->kanaEnd, second->kanaBegin - first->kanaEnd);
+                combined.kana.append(second->kana);
+                changes.push_back(std::move(combined));
+            } else {
+                Change change;
+                if (make({x, y}, change)) changes.push_back(std::move(change));
+            }
         }
     }
     for (std::size_t i = singles; i < changes.size(); ++i) ranked.push_back(i);

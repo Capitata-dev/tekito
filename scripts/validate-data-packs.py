@@ -274,11 +274,73 @@ def validate_japanese_words(pack: Path, manifest: dict) -> list[str]:
     return errors
 
 
+def validate_keyboard_layouts(pack: Path, manifest: dict) -> list[str]:
+    """Optional keyboard-layouts pack (scripts/build-keyboard-layouts-pack.py):
+    presets.tsv lists id<TAB>file for each preset TSV; every file has its
+    SHA-256 in manifest['sha256'] and must place all 26 ASCII letters a..z."""
+    pack_id = pack.name
+    errors = [f"{pack_id}: manifest missing {field}"
+              for field in ("pack_id", "version", "language", "type", "license", "file",
+                            "notice_file", "entry_count", "sha256") if field not in manifest]
+    if errors:
+        return errors
+    if manifest["pack_id"] != pack_id:
+        errors.append(f"{pack_id}: manifest pack_id mismatch")
+    try:
+        data_path = relative_to_pack(pack, manifest["file"])
+        notice_path = relative_to_pack(pack, manifest["notice_file"])
+    except ValueError as error:
+        return [f"{pack_id}: {error}"]
+    if not data_path.is_file() or not notice_path.is_file():
+        return [f"{pack_id}: missing files"]
+    hashes = manifest["sha256"]
+    if digest(data_path) != hashes.get("file"):
+        errors.append(f"{pack_id}: data checksum mismatch")
+    count = 0
+    for number, line in text_lines(data_path):
+        if not line or line.startswith("#"):
+            continue
+        count += 1
+        fields = line.split("\t")
+        if len(fields) != 2 or not all(fields):
+            errors.append(f"{pack_id}:{number}: expected id and file")
+            continue
+        preset_id, filename = fields
+        try:
+            preset_path = relative_to_pack(pack, filename)
+        except ValueError as error:
+            errors.append(f"{pack_id}:{number}: {error}")
+            continue
+        if not preset_path.is_file():
+            errors.append(f"{pack_id}:{number}: missing preset {filename}")
+            continue
+        if digest(preset_path) != hashes.get(filename):
+            errors.append(f"{pack_id}:{number}: checksum mismatch for {filename}")
+        letters: set[str] = set()
+        for pno, pline in text_lines(preset_path):
+            if not pline or pline.startswith("#"):
+                continue
+            pfields = pline.split("\t")
+            if len(pfields) < 3 or len(pfields[0]) != 1:
+                errors.append(f"{pack_id}:{filename}:{pno}: malformed key row")
+                continue
+            ch = pfields[0].lower()
+            if "a" <= ch <= "z":
+                letters.add(ch)
+        if len(letters) != 26:
+            errors.append(f"{pack_id}:{filename}: expected 26 letters, got {len(letters)} ({preset_id})")
+    if count != manifest["entry_count"]:
+        errors.append(f"{pack_id}: manifest count {manifest['entry_count']} != {count}")
+    return errors
+
+
 def validate_pack(pack: Path, manifest: dict) -> list[str]:
     if manifest.get("format") == "sorted-tsv-v1":
         return validate_sorted_tsv(pack, manifest)
     if manifest.get("format") == "rules-tsv-v1":
         return validate_rules(pack, manifest)
+    if manifest.get("format") == "keyboard-layouts-v1":
+        return validate_keyboard_layouts(pack, manifest)
     if str(manifest.get("format", "")).startswith("ja-lm-"):
         return validate_language_model(pack, manifest)
     if manifest.get("format") == "ja-dict-v1":

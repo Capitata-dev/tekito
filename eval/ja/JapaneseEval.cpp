@@ -1892,7 +1892,8 @@ int main(int argc, char** argv) {
     }
     tekito::japanese::EnglishTies englishTies;
     if (!englishTiesRoot.empty() &&
-        !englishTies.Open(englishTiesRoot / L"english-pairs", englishTiesRoot / L"japanese-english-senses")) {
+        !englishTies.Open(tekito::FindDataPack(englishTiesRoot, L"english-pairs"),
+                          tekito::FindDataPack(englishTiesRoot, L"japanese-english-senses"))) {
         std::cerr << "could not open the English ties in " << englishTiesRoot.string() << "\n";
         return 2;
     }

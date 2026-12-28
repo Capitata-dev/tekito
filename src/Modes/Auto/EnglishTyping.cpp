@@ -118,6 +118,8 @@ void EnglishTyping::Reset() noexcept {
     leftShown_.clear();
     beforeShown_.clear();
     beforeMeant_.clear();
+    markFixShown_.clear();
+    markFixTyped_.clear();
 }
 
 bool EnglishTyping::EndComposition(EnglishDocument& document) {
@@ -365,16 +367,10 @@ EnglishOutcome EnglishTyping::Printable(EnglishDocument& document, wchar_t chara
         // before it, when anything was.
         const std::wstring before = !preceding.empty() ? preceding : !atCaret.empty() ? atCaret : document.RecentlyTyped();
         // Text that could not be read is no sentence start: a capital put in
-        // mid-sentence is worse than one left out.
+        // mid-sentence is worse than one left out. Keep the typed letter as
+        // typed while composing; sentence-start capitalization applies only on
+        // word boundary (Space or punctuation) via the candidate list.
         sentenceStart_ = (read || !before.empty()) && IsSentenceStart(before);
-        capitalization_ = CapitalizationOrigin::UserTyped;
-        if (sentenceStart_ && std::iswlower(character)) {
-            character = static_cast<wchar_t>(std::towupper(character));
-            capitalization_ = CapitalizationOrigin::EngineApplied;
-        }
-    } else if (capitalization_ == CapitalizationOrigin::EngineApplied && raw_.size() == 1 &&
-               std::iswupper(character)) {
-        raw_.front() = static_cast<wchar_t>(std::towlower(raw_.front()));
         capitalization_ = CapitalizationOrigin::UserTyped;
     }
     raw_.push_back(character);
@@ -462,6 +458,24 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInp
     case Kind::NextCandidate:
     case Kind::PreviousCandidate:
     case Kind::CandidateSelection: {
+        // Clicking an already-highlighted candidate commits it immediately (matching
+        // mouse-only expectations while preserving single-click preview and Esc undo).
+        if (input.kind == Kind::CandidateSelection && machine_.IsCandidateNavigationActive() &&
+            machine_.SelectedIndex() == input.candidateIndex && input.candidateIndex < candidates.size()) {
+            const auto rawBefore = raw_;
+            const std::wstring shownWord = ShownWord();
+            LearnDecision(input.candidateIndex);
+            LearnSocialSelection(candidates[input.candidateIndex]);
+            const auto action = machine_.OnSpace();
+            if (action.kind == ActionKind::CommitAndStartNext) {
+                LearnKept(rawBefore, shownWord, true);
+                LeaveWord(rawBefore, action.text);
+                if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
+                document.HideCandidates();
+                raw_.clear();
+                return EnglishOutcome::Taken;
+            }
+        }
         InputAction action;
         if (input.kind == Kind::CandidateSelection) {
             if (input.candidateIndex < candidates.size()) LearnSocialSelection(candidates[input.candidateIndex]);

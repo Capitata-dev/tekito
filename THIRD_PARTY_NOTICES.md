@@ -117,7 +117,10 @@ was trained on the zenz-v2.5 dataset (llm-jp-corpus-v3 part, Open Data Commons
 Attribution License 1.0), ABEJA-CC-JA (PDDL 1.0), YODAS's Japanese captions
 (CC BY 3.0), ASDC (Megagon Labs, CC BY 4.0), the Rosebleu dataset
 (Apache-2.0), Tatoeba (CC BY 2.0 FR), Common Voice's text sentences (CC0) and
-the Leipzig Corpora Collection's Japanese news. It holds no text from them.
+the Leipzig Corpora Collection's Japanese news, with offline ranking
+distillation from `llm-jp/llm-jp-3-440m` (Apache-2.0) and
+`sbintuitions/sarashina2.2-0.5b` (SB Intuitions Corp., MIT License). It holds
+no text from them.
 
 ## The optional AI models
 

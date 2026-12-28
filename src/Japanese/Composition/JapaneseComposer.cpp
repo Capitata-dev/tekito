@@ -177,8 +177,9 @@ std::wstring JapaneseComposer::CommitChunk() {
     // Live: Enter commits the conversion as it shows; only the keys still
     // pending are read too.
     if (Live() && preview_ && !LiveRefined()) UpdateLive();
-    // A URL, address, path or mention is committed as typed on Enter too.
-    if (Typing() && !IsConverted() && !HasAscii() && !chosenPrediction_ && IsAddressTyping(Keys(false))) {
+    // A URL, address, path or mention is committed as typed on Enter too (Japanese mode).
+    if (UsesAddressBypass() && Typing() && !IsConverted() && !HasAscii() && !chosenPrediction_ &&
+        IsAddressTyping(Keys(false))) {
         BuildPhrases(true);
     }
     // Mix: the chunk taken as English.

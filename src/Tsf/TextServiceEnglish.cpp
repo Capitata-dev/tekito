@@ -258,8 +258,8 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
     if ((TypesJapanese(mode_) && !englishSegment_) ||
         input.type == KeyInput::Type::JapaneseCommit || Composer().IsComposing()) {
         if (input.type != KeyInput::Type::JapaneseCommit &&
-            (ContextHasJapanesePassThroughInputScope(context, editCookie) || FocusIsClassicPasswordEdit() ||
-             ProcessPassesThrough())) {
+            (IsReadOnly(context) || ContextHasJapanesePassThroughInputScope(context, editCookie) ||
+             FocusIsClassicPasswordEdit() || ProcessPassesThrough())) {
             const HRESULT hr = CommitJapanese(context, editCookie);
             return SUCCEEDED(hr) ? S_FALSE : hr;
         }
@@ -281,8 +281,8 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         const HRESULT hr = EndComposition(editCookie);
         return SUCCEEDED(hr) ? S_FALSE : hr;
     }
-    if (ContextHasPassThroughInputScope(context, editCookie) || FocusIsClassicPasswordEdit() ||
-        ProcessPassesThrough()) {
+    if (IsReadOnly(context) || ContextHasPassThroughInputScope(context, editCookie) ||
+        FocusIsClassicPasswordEdit() || ProcessPassesThrough()) {
         candidateWindow_.Hide();
         english_.Reset();
         HRESULT hr = EndComposition(editCookie);

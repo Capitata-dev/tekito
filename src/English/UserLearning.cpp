@@ -79,15 +79,24 @@ UserLearningEntry& UserLearningStore::FindOrAdd(std::wstring_view word) {
 }
 
 void UserLearningStore::RecordCandidateSelection(std::wstring_view word) {
-    if (!word.empty()) ++FindOrAdd(word).candidateSelections;
+    if (!word.empty()) {
+        ++FindOrAdd(word).candidateSelections;
+        dirty_ = true;
+    }
 }
 
 void UserLearningStore::RecordRawKeep(std::wstring_view word) {
-    if (!word.empty()) ++FindOrAdd(word).rawKeeps;
+    if (!word.empty()) {
+        ++FindOrAdd(word).rawKeeps;
+        dirty_ = true;
+    }
 }
 
 void UserLearningStore::RecordUndo(std::wstring_view word) {
-    if (!word.empty()) ++FindOrAdd(word).undoCount;
+    if (!word.empty()) {
+        ++FindOrAdd(word).undoCount;
+        dirty_ = true;
+    }
 }
 
 double UserLearningStore::Score(std::wstring_view word) const noexcept {
@@ -163,6 +172,7 @@ void UserLearningStore::RecordExposure(std::wstring_view rawText,
                                        std::wstring_view candidate) {
     if (!rawText.empty() && !candidate.empty()) {
         AddCount(FindOrAddPreference(rawText, candidate).exposure);
+        dirty_ = true;
     }
 }
 
@@ -173,6 +183,7 @@ void UserLearningStore::RecordSelection(std::wstring_view rawText,
     Fold(preference);
     AddMass(preference.alpha, 1.0);
     AddMass(preference.directEventMass, 1.0);
+    dirty_ = true;
 }
 
 void UserLearningStore::RecordNonSelection(std::wstring_view rawText,
@@ -182,6 +193,7 @@ void UserLearningStore::RecordNonSelection(std::wstring_view rawText,
     Fold(preference);
     AddMass(preference.beta, 0.12);
     AddMass(preference.directEventMass, 0.12);
+    dirty_ = true;
 }
 
 void UserLearningStore::RecordUndo(std::wstring_view rawText,
@@ -191,6 +203,7 @@ void UserLearningStore::RecordUndo(std::wstring_view rawText,
     Fold(preference);
     AddMass(preference.beta, kUndoMass);
     AddMass(preference.directEventMass, kUndoMass);
+    dirty_ = true;
 }
 
 double UserLearningStore::Score(std::wstring_view rawText,
@@ -215,6 +228,7 @@ bool UserLearningStore::Undone(std::wstring_view rawText,
 }
 
 void UserLearningStore::Reset() noexcept {
+    if (!entries_.empty() || !preferences_.empty()) dirty_ = true;
     entries_.clear();
     preferences_.clear();
 }
@@ -222,13 +236,18 @@ void UserLearningStore::Reset() noexcept {
 bool UserLearningStore::Forget(std::wstring_view rawText, std::wstring_view candidate) {
     const auto raw = LearningKey(rawText);
     const auto chosen = LearningKey(candidate);
-    return std::erase_if(preferences_, [&](const UserLearningPreference& preference) {
-               return preference.rawText == raw && preference.candidate == chosen;
-           }) > 0;
+    const bool erased = std::erase_if(preferences_, [&](const UserLearningPreference& preference) {
+                            return preference.rawText == raw && preference.candidate == chosen;
+                        }) > 0;
+    if (erased) dirty_ = true;
+    return erased;
 }
 
 bool UserLearningStore::ForgetWord(std::wstring_view word) {
-    return std::erase_if(entries_, [&](const UserLearningEntry& entry) { return entry.word == word; }) > 0;
+    const bool erased =
+        std::erase_if(entries_, [&](const UserLearningEntry& entry) { return entry.word == word; }) > 0;
+    if (erased) dirty_ = true;
+    return erased;
 }
 
 std::span<const UserLearningEntry> UserLearningStore::Entries() const noexcept {
@@ -282,7 +301,10 @@ const SocialLearningEntry* SocialLearningStore::Find(std::wstring_view trigger,
 
 void SocialLearningStore::RecordExposure(std::wstring_view trigger,
                                          std::wstring_view candidate) {
-    if (!trigger.empty() && !candidate.empty()) ++FindOrAdd(trigger, candidate).exposure;
+    if (!trigger.empty() && !candidate.empty()) {
+        ++FindOrAdd(trigger, candidate).exposure;
+        dirty_ = true;
+    }
 }
 
 void SocialLearningStore::RecordSelection(std::wstring_view trigger,
@@ -292,6 +314,7 @@ void SocialLearningStore::RecordSelection(std::wstring_view trigger,
     Fold(entry);
     entry.alpha += 1.0;
     entry.directEventMass += 1.0;
+    dirty_ = true;
 }
 
 void SocialLearningStore::RecordNonSelection(std::wstring_view trigger,
@@ -300,6 +323,7 @@ void SocialLearningStore::RecordNonSelection(std::wstring_view trigger,
     auto& entry = FindOrAdd(trigger, candidate);
     Fold(entry);
     entry.beta += 0.12;
+    dirty_ = true;
 }
 
 void SocialLearningStore::RecordUndo(std::wstring_view trigger,
@@ -309,6 +333,7 @@ void SocialLearningStore::RecordUndo(std::wstring_view trigger,
     Fold(entry);
     entry.beta += 1.5;
     entry.directEventMass += 1.5;
+    dirty_ = true;
 }
 
 double SocialLearningStore::Score(std::wstring_view trigger,
@@ -326,7 +351,10 @@ double SocialLearningStore::Score(std::wstring_view trigger,
     return confidence * (mean - 0.5) + exploration;
 }
 
-void SocialLearningStore::Reset() noexcept { entries_.clear(); }
+void SocialLearningStore::Reset() noexcept {
+    if (!entries_.empty()) dirty_ = true;
+    entries_.clear();
+}
 
 std::span<const SocialLearningEntry> SocialLearningStore::Entries() const noexcept {
     return entries_;

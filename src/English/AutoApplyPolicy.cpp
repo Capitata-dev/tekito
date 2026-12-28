@@ -54,7 +54,8 @@ bool AutoApplyPolicy::IsSafeAutomaticCandidate(std::wstring_view rawText,
     constexpr std::uint32_t highConfidenceSourceFlags =
         CandidateSourceSingleEdit | CandidateSourceRepeatedKey |
         CandidateSourceTransposition | CandidateSourceMissingCharacter |
-        CandidateSourceExtraCharacter;
+        CandidateSourceExtraCharacter | CandidateSourceWikipediaMisspelling |
+        CandidateSourceQwertyTypoCatalog | CandidateSourceUserDictionary;
     return (candidate.sourceFlags & highConfidenceSourceFlags) != 0 && IsLikelyMeant(rawText, candidate);
 }
 

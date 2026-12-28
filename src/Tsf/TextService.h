@@ -447,6 +447,10 @@ private:
     japanese::JapaneseLearningStore japaneseLearning_;
     japanese::ReconstructLearner reconstructLearner_;
     std::wstring peakJapaneseReading_;
+    // Recent conversions buffered in memory on Enter commit and flushed on
+    // focus loss / deactivation so Enter never blocks the UI thread on SQLite.
+    std::vector<userdata::RecentConversion> pendingRecentConversions_;
+    void FlushPendingConversions();
     // The words the user added for Japanese, as stored and as looked up.
     std::vector<japanese::UserWord> japaneseUserWords_;
     japanese::JapaneseUserDictionary japaneseUserDictionary_;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(TEKITO VERSION 1.3.0 LANGUAGES C CXX)
+project(TEKITO VERSION 1.3.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,6 +53,7 @@ add_executable(TEKITO WIN32
     apps/tekito-settings/SettingsRequests.cpp
     apps/tekito-settings/SettingsWords.cpp
     apps/tekito-settings/SettingsKeys.cpp
+    apps/tekito-settings/SettingsKeyboardLayout.cpp
     apps/tekito-settings/SettingsDownloads.cpp
     apps/tekito-settings/SettingsFiles.cpp
     apps/tekito-settings/Companion.cpp

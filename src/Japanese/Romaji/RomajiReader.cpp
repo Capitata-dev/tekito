@@ -41,17 +41,15 @@ void ReadRomajiKey(const RomajiTable* table, std::wstring& pending, wchar_t key,
     // Each pass either settles the key or shortens the pending keys, so this
     // ends; the bound only guards against a malformed table.
     for (int guard = 0; guard < 64; ++guard) {
-        std::wstring keys = pending + key;
-        if (table->HasLongerInput(keys)) {
-            pending = std::move(keys);
-            return;
-        }
-        if (const RomajiRule* rule = table->Find(keys)) {
-            const std::size_t kept = keys.ends_with(rule->pending) ? rule->pending.size() : 0;
-            Emit(out, keys.substr(0, keys.size() - kept), rule->output);
+        pending.push_back(key);
+        if (table->HasLongerInput(pending)) return;
+        if (const RomajiRule* rule = table->Find(pending)) {
+            const std::size_t kept = pending.ends_with(rule->pending) ? rule->pending.size() : 0;
+            Emit(out, pending.substr(0, pending.size() - kept), rule->output);
             pending = rule->pending;
             return;
         }
+        pending.pop_back();
         if (pending.empty()) {
             // Not in the table at all (a capital letter, say): as typed.
             Emit(out, std::wstring(1, key), std::wstring(1, key));
@@ -72,16 +70,132 @@ void FlushRomaji(const RomajiTable* table, std::wstring& pending, std::vector<Ro
 
 std::vector<RomajiToken> ReadRomaji(const RomajiTable& table, std::wstring_view keys) {
     std::vector<RomajiUnit> units;
+    units.reserve(keys.size());
     std::wstring pending;
     for (const wchar_t key : keys) ReadRomajiKey(&table, pending, key, units);
     FlushRomaji(&table, pending, units);
     std::vector<RomajiToken> tokens;
     tokens.reserve(units.size());
     for (auto& unit : units) {
-        const bool leftover = LeftoverLetters(ToFullWidthAscii(unit.kana)) > 0;
+        const bool leftover = std::any_of(unit.kana.begin(), unit.kana.end(), [](wchar_t c) {
+            return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
+                   (c >= L'\xFF21' && c <= L'\xFF3A') || (c >= L'\xFF41' && c <= L'\xFF5A');
+        });
         tokens.push_back({unit.keys.size(), std::move(unit.kana), leftover});
     }
     return tokens;
+}
+
+void ReadRomajiKana(const RomajiTable& table, std::wstring_view keys, std::wstring& out) {
+    std::wstring pending;
+    const auto flushOnce = [&](auto&& self, auto&& readKey) -> void {
+        if (pending.empty()) return;
+        const std::wstring kept = std::move(pending);
+        pending.clear();
+        for (std::size_t length = kept.size(); length > 0; --length) {
+            const std::wstring_view head(kept.data(), length);
+            const RomajiRule* rule = table.Find(head);
+            if (!rule || !rule->pending.empty()) continue;
+            out += rule->output;
+            for (const wchar_t rest : std::wstring_view(kept).substr(length)) readKey(readKey, self, rest);
+            return;
+        }
+        out.push_back(kept[0]);
+        for (const wchar_t rest : std::wstring_view(kept).substr(1)) readKey(readKey, self, rest);
+    };
+    const auto readKey = [&](auto&& self, auto&& flush, wchar_t key) -> void {
+        for (int guard = 0; guard < 64; ++guard) {
+            pending.push_back(key);
+            if (table.HasLongerInput(pending)) return;
+            if (const RomajiRule* rule = table.Find(pending)) {
+                out += rule->output;
+                pending = rule->pending;
+                return;
+            }
+            pending.pop_back();
+            if (pending.empty()) {
+                out.push_back(key);
+                return;
+            }
+            flush(flush, self);
+        }
+        out.push_back(key);
+    };
+    for (const wchar_t key : keys) readKey(readKey, flushOnce, key);
+    for (int guard = 0; guard < 64 && !pending.empty(); ++guard) flushOnce(flushOnce, readKey);
+    if (!pending.empty()) out += pending;
+}
+
+void ReadRomajiReadable(const RomajiTable& table, std::wstring_view keys,
+                        const std::function<void(std::size_t, std::wstring_view)>& onToken) {
+    const auto isLeftover = [](std::wstring_view s) noexcept {
+        for (const wchar_t c : s) {
+            if ((c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
+                (c >= L'\xFF21' && c <= L'\xFF3A') || (c >= L'\xFF41' && c <= L'\xFF5A')) {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::wstring pending;
+    bool stopped = false;
+    const auto emit = [&](std::size_t keyCount, std::wstring_view kana) {
+        if (stopped) return;
+        if (isLeftover(kana)) {
+            stopped = true;
+            return;
+        }
+        onToken(keyCount, kana);
+    };
+    const auto flushOnce = [&](auto&& self, auto&& readKey) -> void {
+        if (stopped || pending.empty()) return;
+        const std::wstring kept = std::move(pending);
+        pending.clear();
+        for (std::size_t length = kept.size(); length > 0; --length) {
+            const std::wstring_view head(kept.data(), length);
+            const RomajiRule* rule = table.Find(head);
+            if (!rule || !rule->pending.empty()) continue;
+            emit(length, rule->output);
+            for (const wchar_t rest : std::wstring_view(kept).substr(length)) {
+                if (stopped) return;
+                readKey(readKey, self, rest);
+            }
+            return;
+        }
+        emit(1, std::wstring_view(kept.data(), 1));
+        for (const wchar_t rest : std::wstring_view(kept).substr(1)) {
+            if (stopped) return;
+            readKey(readKey, self, rest);
+        }
+    };
+    const auto readKey = [&](auto&& self, auto&& flush, wchar_t key) -> void {
+        if (stopped) return;
+        for (int guard = 0; guard < 64; ++guard) {
+            pending.push_back(key);
+            if (table.HasLongerInput(pending)) return;
+            if (const RomajiRule* rule = table.Find(pending)) {
+                const std::size_t kept = pending.ends_with(rule->pending) ? rule->pending.size() : 0;
+                const std::size_t used = pending.size() - kept;
+                pending = rule->pending;
+                emit(used, rule->output);
+                return;
+            }
+            pending.pop_back();
+            if (pending.empty()) {
+                emit(1, std::wstring_view(&key, 1));
+                return;
+            }
+            flush(flush, self);
+            if (stopped) return;
+        }
+        emit(1, std::wstring_view(&key, 1));
+    };
+    for (const wchar_t key : keys) {
+        readKey(readKey, flushOnce, key);
+        if (stopped) return;
+    }
+    for (int guard = 0; guard < 64 && !stopped && !pending.empty(); ++guard) flushOnce(flushOnce, readKey);
+    if (!stopped && !pending.empty()) emit(pending.size(), pending);
 }
 
 }  // namespace tekito::japanese

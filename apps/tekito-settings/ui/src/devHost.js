@@ -221,7 +221,7 @@ function initialState() {
       excludedApps: ["Code.exe"],
       builtInExcludedApps: ["WindowsTerminal.exe", "OpenConsole.exe", "conhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe"],
     },
-    version: "1.3.0",
+    version: "1.3.1",
     mode: japaneseInstalled ? "japanese" : "auto",
     runtime: { tsf: "Loaded", dataPacks: "12 / 13", japaneseData: japaneseInstalled ? "6 / 6" : "0 / 6", japanese: japaneseInstalled,
       // "?keyboard=us": Windows reports a US keyboard.
@@ -237,6 +237,31 @@ function initialState() {
       { kind: "mix", key: "sake", value: "", how: "english", count: 2 },
     ],
     keys: { rows: devPresetKeys.map((row) => ({ ...row, own: false })), removed: [] },
+    keyboardLayout: {
+      installed: new URLSearchParams(window.location.search).get("kblayout") === "1",
+      downloading: false,
+      error: "",
+      bytes: 5408,
+      isDefault: true,
+      active: {
+        id: "qwerty",
+        name: "QWERTY",
+        form: "staggered",
+        keys: [
+          ..."qwertyuiop".split("").map((key, i) => ({ key, x: i, y: 0, hand: i < 5 ? 1 : 2, neighbors: [] })),
+          ..."asdfghjkl;".split("").map((key, i) => ({ key, x: i + 0.25, y: 1, hand: i < 5 ? 1 : 2, neighbors: [] })),
+          ..."zxcvbnm,./".split("").map((key, i) => ({ key, x: i + 0.75, y: 2, hand: i < 5 ? 1 : 2, neighbors: [] })),
+        ],
+      },
+      presets: [
+        { id: "qwerty", name: "QWERTY", form: "staggered" },
+        { id: "oonishi", name: "大西配列 (Oonishi)", form: "staggered" },
+        { id: "astarte", name: "Astarte (アスタルテ)", form: "staggered" },
+        { id: "colemak", name: "Colemak", form: "staggered" },
+        { id: "colemak-dh", name: "Colemak-DH (Matrix / Split)", form: "ortho" },
+        { id: "dvorak", name: "Dvorak", form: "staggered" },
+      ],
+    },
     romaji: [
       { input: "la", output: "ら", pending: "", standard: "ぁ" },
       { input: "nn", output: "", pending: "", standard: "ん" },
@@ -317,6 +342,27 @@ export function installMockHost() {
         return;
       } else if (type.startsWith("keys.")) {
         devKeys(state.keys, type, message);
+      } else if (type === "keyboardLayout.install" || type === "keyboardLayout.installLocal") {
+        state.keyboardLayout.installed = true;
+      } else if (type === "keyboardLayout.remove") {
+        state.keyboardLayout.installed = false;
+        state.keyboardLayout.isDefault = true;
+      } else if (type === "keyboardLayout.reset") {
+        state.keyboardLayout.isDefault = true;
+        state.keyboardLayout.active.id = "qwerty";
+        state.keyboardLayout.active.name = "QWERTY";
+        state.keyboardLayout.active.form = "staggered";
+      } else if (type === "keyboardLayout.setForm") {
+        state.keyboardLayout.active.form = message.form;
+        state.keyboardLayout.isDefault = state.keyboardLayout.active.id === "qwerty" && message.form === "staggered";
+      } else if (type === "keyboardLayout.selectPreset") {
+        const preset = state.keyboardLayout.presets.find((p) => p.id === message.id);
+        if (preset) {
+          state.keyboardLayout.active.id = preset.id;
+          state.keyboardLayout.active.name = preset.name;
+          state.keyboardLayout.active.form = preset.form;
+          state.keyboardLayout.isDefault = preset.id === "qwerty" && preset.form === "staggered";
+        }
       } else if (type === "romaji.save") {
         const standard = { la: "ぁ", nn: "ん", ka: "か" }[message.input] || "";
         state.romaji = [...state.romaji.filter((row) => row.input !== message.input),

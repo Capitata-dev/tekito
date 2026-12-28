@@ -1,0 +1,230 @@
+category	typed	expected	left_context	right_context
+nonword_typo	definately	definitely	I will 	 finish the report
+nonword_typo	recieved	received	We 	 your email yesterday
+nonword_typo	seperate	separate	Keep them in 	 folders
+nonword_typo	tommorow	tomorrow	See you 	 morning
+nonword_typo	occured	occurred	The error 	 during startup
+nonword_typo	accomodate	accommodate	The hotel can 	 everyone
+nonword_typo	becuase	because	We stopped 	 it rained
+nonword_typo	teh	the	Open 	 settings window
+nonword_typo	quivk	quick	Thanks for the 	 reply
+nonword_typo	reoly	reply	Thanks for the quick 	
+nonword_typo	flie	file	I received the 	 today
+nonword_typo	thier	their	They finished 	 project early
+nonword_typo	wiht	with	Come 	 us to lunch
+nonword_typo	adn	and	Fast 	 reliable software
+nonword_typo	taht	that	I think 	 works well
+nonword_typo	tpying	typing	Smooth 	 experience
+nonword_typo	probelm	problem	We solved the 	 quickly
+nonword_typo	mesage	message	Send me a 	 later
+nonword_typo	enviroment	environment	Set up the build 	 first
+nonword_typo	goverment	government	The local 	 announced it
+nonword_typo	untill	until	Wait 	 the tests pass
+nonword_typo	writting	writing	She is 	 documentation
+nonword_typo	arguement	argument	Pass the first 	 here
+nonword_typo	calender	calendar	Check the team 	 today
+nonword_typo	necesary	necessary	Only install 	 files
+nonword_typo	begining	beginning	Start from the 	 again
+nonword_typo	diffrent	different	Try a 	 approach
+nonword_typo	immediatly	immediately	Fix the bug 	 please
+nonword_typo	knowlege	knowledge	Share your 	 with others
+nonword_typo	maintenence	maintenance	Scheduled server 	 tonight
+nonword_typo	occassion	occasion	Save it for a special 	
+nonword_typo	persistant	persistent	It uses 	 storage
+nonword_typo	priviledge	privilege	Administrator 	 is required
+nonword_typo	recomend	recommend	I strongly 	 this tool
+nonword_typo	refered	referred	She 	 to the manual
+nonword_typo	rythm	rhythm	Keep a steady 	 while typing
+nonword_typo	succesful	successful	The build was 	 today
+nonword_typo	suprise	surprise	That was a nice 	
+nonword_typo	truely	truly	It is 	 fast and clean
+nonword_typo	wierd	weird	That looks a bit 	
+nonword_typo	freind	friend	Ask a good 	 for advice
+nonword_typo	beleive	believe	I 	 this will work
+nonword_typo	acheive	achieve	We can 	 higher accuracy
+nonword_typo	foriegn	foreign	Support 	 languages well
+nonword_typo	hieght	height	Adjust the window 	 slightly
+nonword_typo	peice	piece	Grab a 	 of paper
+nonword_typo	embarass	embarrass	Do not 	 yourself there
+nonword_typo	existance	existence	Check the 	 of the file
+nonword_typo	garantee	guarantee	We cannot 	 zero latency
+nonword_typo	independant	independent	Run an 	 verification
+nonword_typo	noticable	noticeable	A 	 speed improvement
+nonword_typo	ocurence	occurrence	Count each 	 in the log
+nonword_typo	recive	receive	Did you 	 the update
+nonword_typo	langauge	language	Switch the input 	 now
+nonword_typo	keybaord	keyboard	Use your favorite 	
+nonword_typo	compuetr	computer	Everything runs on your 	
+nonword_typo	perfomance	performance	Measure the 	 carefully
+nonword_typo	developement	development	Active 	 continues daily
+nonword_typo	algoritm	algorithm	Optimize the search 	 first
+nonword_typo	documentaion	documentation	Update the user 	 too
+realword_context	form	from	I got a message 	 my manager today
+realword_context	their	there	Put the box over 	 please
+realword_context	there	their	We visited 	 office yesterday
+realword_context	its	it's	I think 	 going to rain today
+realword_context	it's	its	The dog wagged 	 tail happily
+realword_context	your	you're	Let me know if 	 free tomorrow
+realword_context	you're	your	Please check 	 email inbox
+realword_context	then	than	This build is faster 	 the old one
+realword_context	than	then	Build the app and 	 run the tests
+realword_context	quite	quiet	The library was 	 and peaceful
+realword_context	quiet	quite	The result was 	 impressive
+realword_context	effect	affect	This change will 	 performance directly
+realword_context	affect	effect	The fix had a big 	 on speed
+realword_context	loose	lose	Do not 	 your recovery code
+realword_context	lose	loose	The screw feels 	 right now
+realword_context	sing	sign	Please 	 the document below
+realword_context	manger	manager	Ask the project 	 before merging
+realword_context	pubic	public	The repository is open to the 	 now
+realword_context	trail	trial	Start a free 	 version today
+realword_context	angel	angle	Look at it from another 	 please
+realword_context	dairy	diary	She writes in her 	 every night
+realword_context	desert	dessert	We ordered cake for 	 tonight
+realword_context	weather	whether	Tell me 	 you can attend
+realword_context	accept	except	Everyone joined the call 	 Tom
+realword_context	except	accept	Please 	 our sincere apology
+realword_context	brake	break	Let us take a short 	 now
+realword_context	break	brake	Press the 	 pedal gently
+realword_context	hear	here	Come over 	 when ready
+realword_context	here	hear	Can you 	 me clearly now
+realword_context	no	know	I 	 what you mean
+realword_context	know	no	There is 	 reason to wait
+realword_context	peace	piece	Take a 	 of paper
+realword_context	plain	plane	Our 	 lands at noon
+realword_context	right	write	Please 	 down the steps
+realword_context	roll	role	It plays a key 	 in ranking
+realword_context	threw	through	Walk 	 the main entrance
+realword_context	weak	week	See you next 	 on Monday
+realword_context	wood	would	I 	 love to help
+realword_context	to	too	It is 	 late to cancel
+realword_context	cant	can't	I 	 believe how fast it is
+realword_context	wont	won't	It 	 take very long
+realword_context	were	we're	I think 	 ready to ship
+realword_context	well	we'll	Wait and 	 check the logs
+realword_context	of	off	Please turn 	 the lights now
+realword_context	and	an	Send me 	 email later
+realword_context	has	was	The server 	 down yesterday
+realword_context	our	out	Let us figure 	 the root cause
+realword_context	far	for	Thanks 	 the quick review
+realword_context	word	work	Great 	 on the new release
+realword_context	feel	fell	He 	 asleep on the train
+space_split	thankyou	thank you	Please say 	 to the team
+space_split	aswell	as well	We tested release 	 today
+space_split	atleast	at least	Wait 	 five seconds
+space_split	infront	in front	Stand 	 of the screen
+space_split	noone	no one	Almost 	 noticed the bug
+space_split	eachother	each other	They help 	 every day
+space_split	ofthe	of the	Part 	 main package
+space_split	inthe	in the	Look 	 settings menu
+space_split	tothe	to the	Push changes 	 branch
+space_split	forthe	for the	Thanks 	 feedback
+space_split	onthe	on the	Click 	 candidate row
+space_split	atthe	at the	Start 	 top line
+space_split	letme	let me	Please 	 know soon
+space_split	donot	do not	Please 	 skip verification
+space_split	highschool	high school	Since my 	 days
+space_split	icecream	ice cream	Let us get 	 later
+space_split	bestfriend	best friend	My 	 recommended it
+space_split	nextweek	next week	We will meet 	 on Tuesday
+space_split	lastnight	last night	It rained heavily 	 here
+space_split	asfaras	as far as	Good 	 I can tell
+space_split	letmeknow	let me know	Please 	 when ready
+space_split	howareyou	how are you	Hello 	 doing today
+space_split	thankyousomuch	thank you so much	Really 	 for helping
+space_split	bytheway	by the way	Oh 	 check this out
+space_shift	he	in the	Saved int 	 folder
+space_shift	dthe	and the	Fast an 	 reliable
+space_shift	he	for the	Thanks fort 	 review
+space_shift	hthe	with the	Works wit 	 app
+space_shift	efile	the file	Open th 	 now
+space_shift	dbe	would be	That woul 	 great
+space_shift	dbe	should be	It shoul 	 faster
+space_shift	dnot	could not	We coul 	 reproduce it
+space_shift	eto	have to	You hav 	 restart
+space_shift	dto	need to	We nee 	 test this
+space_shift	tto	want to	I wan 	 try it
+space_shift	gto	going to	It is goin 	 work
+space_shift	tit	about it	Think abou 	 carefully
+space_shift	he	from the	Loaded fromt 	 disk
+space_shift	he	on the	Runs ont 	 CPU
+safety_keep_raw	kubectl	kubectl	Run 	 apply now
+safety_keep_raw	webpack	webpack	Configure 	 bundle size
+safety_keep_raw	oauth	oauth	Enable 	 login flow
+safety_keep_raw	graphql	graphql	Query the 	 endpoint
+safety_keep_raw	postgresql	postgresql	Connect to 	 locally
+safety_keep_raw	sqlite	sqlite	Stored in 	 database
+safety_keep_raw	webview	webview	Hosted inside 	 control
+safety_keep_raw	simd	simd	Accelerated with 	 kernels
+safety_keep_raw	avx2	avx2	Uses 	 instructions
+safety_keep_raw	vulkan	vulkan	Render via 	 backend
+safety_keep_raw	rocm	rocm	Trained with 	 locally
+safety_keep_raw	pytorch	pytorch	Export from 	 weights
+safety_keep_raw	numpy	numpy	Compute using 	 arrays
+safety_keep_raw	cmake	cmake	Build with 	 preset
+safety_keep_raw	powershell	powershell	Run in 	 terminal
+safety_keep_raw	tsf	tsf	Native 	 text service
+safety_keep_raw	localhost	localhost	Open 	 port 5173
+safety_keep_raw	dotfiles	dotfiles	Sync your 	 repo
+safety_keep_raw	monorepo	monorepo	Inside the 	 workspace
+safety_keep_raw	changelog	changelog	Read the 	 first
+safety_keep_raw	onboarding	onboarding	Smooth user 	 flow
+safety_keep_raw	backend	backend	Check the 	 service
+safety_keep_raw	frontend	frontend	Build the 	 bundle
+safety_keep_raw	fullstack	fullstack	A 	 web engineer
+safety_keep_raw	devops	devops	Automate 	 pipelines
+safety_keep_raw	refactor	refactor	Small 	 before release
+safety_keep_raw	linter	linter	Run the 	 check
+safety_keep_raw	formatter	formatter	Apply the 	 rules
+safety_keep_raw	tokenizer	tokenizer	Train a 	 first
+safety_keep_raw	reranker	reranker	Load the 	 pack
+safety_keep_raw	quantized	quantized	Use 	 int8 weights
+safety_keep_raw	safetensors	safetensors	Export as 	 format
+safety_keep_raw	onnx	onnx	Run with 	 runtime
+safety_keep_raw	wayland	wayland	Running on 	 session
+safety_keep_raw	systemd	systemd	Restart the 	 unit
+safety_keep_raw	neovim	neovim	Edit in 	 quickly
+safety_keep_raw	tmux	tmux	Attach to 	 session
+safety_keep_raw	ripgrep	ripgrep	Search with 	 fast
+safety_keep_raw	fzf	fzf	Filter using 	 menu
+safety_keep_raw	brb	brb	One sec 	 soon
+safety_keep_raw	omw	omw	Just left 	 now
+safety_keep_raw	tbh	tbh	Looks good 	 to me
+safety_keep_raw	imo	imo	Better 	 this way
+safety_keep_raw	lgtm	lgtm	Nice patch 	 merge it
+safety_keep_raw	wip	wip	Still a 	 draft
+safety_keep_raw	afaik	afaik	Works offline 	 right
+safety_keep_raw	fyi	fyi	Just an 	 update
+safety_keep_raw	asap	asap	Fix it 	 please
+safety_keep_raw	eta	eta	Any 	 on release
+safety_keep_raw	gpu	gpu	Needs no 	 at all
+safety_keep_raw	npu	npu	Optional 	 acceleration
+safety_keep_raw	api	api	Clean public 	 design
+safety_keep_raw	sdk	sdk	Install the 	 package
+safety_keep_raw	cli	cli	Run the 	 tool
+safety_keep_raw	ide	ide	Open the 	 window
+safety_keep_raw	cannot	cannot	It 	 be undone
+safety_keep_raw	signup	signup	Complete the 	 form
+safety_keep_raw	followup	followup	Send a 	 note
+safety_keep_raw	wellbeing	wellbeing	Focus on 	 daily
+safety_keep_raw	offseason	offseason	During the 	 break
+completion_context	pat	patience	Thank you for your 	
+completion_context	att	attachment	Please check the 	
+completion_context	que	questions	Let me know if you have any 	
+completion_context	comp	compilation	The build failed during 	
+completion_context	bir	birthday	Happy 	
+completion_context	tom	tomorrow	See you 	
+completion_context	doc	document	Could you send the 	
+completion_context	dep	dependencies	We need to update the 	
+completion_context	inc	inconvenience	Sorry for the 	
+completion_context	hea	hearing	I look forward to 	
+completion_context	mee	meeting	Let us schedule a 	
+completion_context	unav	unavailable	The server is currently 	
+completion_context	req	request	Please review the pull 	
+completion_context	vul	vulnerability	We fixed a critical 	
+completion_context	res	response	Thanks for the quick 	
+completion_context	req	requirements	Check the system 	
+completion_context	off	offline	It runs completely 	
+completion_context	set	settings	Open the app 	
+completion_context	dic	dictionary	Save the user 	
+completion_context	tes	tests	Run the unit 	

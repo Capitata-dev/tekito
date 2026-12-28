@@ -85,6 +85,17 @@ void MixComposer::ConvertJapaneseRuns() {
             ++first;
             continue;
         }
+        // A standalone particle chunk right after English (upload + ni + jikan ga,
+        // install + ni + shippai, photo + ga + akaruku, test + wo + mouichido) was
+        // already converted in post-English noun context as a particle; merging it
+        // into the following Japanese run lets the lattice misread "ni jikan" as "2時間".
+        if (first > 0 && settled_[first - 1].isEnglish && !settled_[first - 1].marksOnly &&
+            settled_[first].reading.size() <= 2 &&
+            IsParticle(settled_[first].reading.front(), ParticleRole::AfterEnglish) &&
+            settled_[first].japanese == settled_[first].reading) {
+            ++first;
+            continue;
+        }
         std::size_t end = first;
         std::wstring reading;
         std::vector<std::size_t> breaks;
@@ -273,9 +284,18 @@ void MixComposer::CheckMixedSentence() {
     // model knows little English: an English chunk is read as a common
     // loanword or それ (EnglishForModel).
     std::vector<std::vector<std::wstring>> parts;
-    for (const auto& chunk : settled_) {
+    for (std::size_t i = 0; i < settled_.size(); ++i) {
+        const auto& chunk = settled_[i];
         if (chunk.isEnglish && !chunk.marksOnly) {
             parts.push_back({EnglishForModel(chunk.english, chunk.named)});
+        } else if (i > 0 && settled_[i - 1].isEnglish && !settled_[i - 1].marksOnly &&
+                   !chunk.marksOnly && !chunk.locked && chunk.reading.size() == 1 &&
+                   IsParticle(chunk.reading.front(), ParticleRole::AfterEnglish)) {
+            // A standalone 1-kana particle right after an English chunk
+            // (upload + ni, install + ni, photo + ga, test + wo) stays a
+            // hiragana particle rather than turning into "2", "画", or "ヲ".
+            settled_[i].japanese = chunk.reading;
+            parts.push_back({chunk.reading});
         } else if (chunk.marksOnly || chunk.locked || chunk.japaneseChoices.empty()) {
             parts.push_back({chunk.japanese});
         } else {
@@ -370,35 +390,91 @@ void MixComposer::CheckMixedSentence() {
             if (!japanese) read[i] = EnglishForModel(chunk.english, chunk.named);
         }
     }
-    // The other way: a chunk taken as English, the Japanese offered, that
-    // is a common loanword becomes Japanese when the sentence reads clearly
-    // better with its Japanese than with the loanword (demo sore ha
-    // chigau: でもそれは, not デモそれは). Not beside English (the phrase
-    // it is part of), nor typed with capitals or picked.
+    // The other way: a chunk taken as English that is readable romaji (not
+    // typed with capitals, not a proper name/acronym, and not locked) becomes
+    // Japanese when the surrounding Japanese sentence reads clearly better with
+    // its Japanese reading (demo sore ha -> でもそれは, same ga umi -> 鮫が海,
+    // eki made -> 駅まで, due date made ni -> due dateまでに).
+    const bool hasJapaneseInSentence = std::any_of(settled_.begin(), settled_.end(), [](const SettledChunk& c) {
+        return !c.isEnglish && !c.marksOnly;
+    });
+    bool flippedAnyToJapanese = false;
     for (std::size_t i = 0; i < settled_.size(); ++i) {
         auto& chunk = settled_[i];
-        if (!(chunk.isEnglish || chunk.japaneseBySentence) || !chunk.Either() || chunk.locked || chunk.marksOnly ||
-            chunk.japanese.empty() ||
-            TypedWithCapitals(chunk.keys)) {
+        if (!hasJapaneseInSentence) break;
+        if (!(chunk.isEnglish || chunk.japaneseBySentence) || chunk.locked || chunk.marksOnly ||
+            chunk.japanese.empty() || chunk.named || TypedWithCapitals(chunk.keys)) {
             continue;
         }
+        // Only romaji-readable chunks (no leftover Latin letters in reading).
+        if (chunk.reading.empty() || LeftoverLetters(ToFullWidthAscii(chunk.reading)) > 0) continue;
         const auto besideEnglish = [&](std::size_t k) { return settled_[k].isEnglish && !settled_[k].marksOnly; };
-        if ((i > 0 && besideEnglish(i - 1)) || (i + 1 < settled_.size() && besideEnglish(i + 1))) continue;
+        const bool leftEn = i > 0 && besideEnglish(i - 1);
+        const bool rightEn = i + 1 < settled_.size() && besideEnglish(i + 1);
+        // Never flip a chunk sandwiched between two English chunks.
+        if (leftEn && rightEn) continue;
+        // If English is right before this chunk (e.g. "due date made ni"), only
+        // test flipping when Japanese immediately follows (a particle/clause).
+        if (leftEn && (i + 1 >= settled_.size() || settled_[i + 1].isEnglish || settled_[i + 1].marksOnly)) continue;
+        // If English is right after this chunk (e.g. "server no", "client karano"),
+        // skip unless this chunk is already Undecided.
+        if (rightEn && !chunk.Either()) continue;
+
         const auto katakana = loanwords_->ForEnglish(chunk.keys, 1);
-        if (katakana.empty() || katakana.front().katakana.empty()) continue;
-        auto asJapanese = read;
-        asJapanese[i] = chunk.japanese;
-        auto asEnglish = read;
-        asEnglish[i] = katakana.front().katakana;
-        const std::wstring both[] = {join(asEnglish), join(asJapanese)};
-        const auto scores = reranker_->LogProbabilities(both, RerankerContext(), &rerankerMemory_);
-        // The model reads a loanword less known than a common one worse,
-        // so the Japanese takes more over it (as above).
-        const double margin = kLanguageMargin + kPerKnown * std::max(0.0, kCommonLoanword - katakana.front().score);
-        const bool japanese = scores.size() == 2 && scores[1] - scores[0] > margin;
+        const bool hasKatakana = !katakana.empty() && !katakana.front().katakana.empty();
+        // If the chunk has a strong katakana loanword (score >= 6.0, e.g. data/server/cache),
+        // compare against that katakana; otherwise compare against EnglishForModel ("それ").
+        const bool strongLoanword = hasKatakana && katakana.front().score >= kCommonLoanword;
+        const std::wstring asEnglishPiece = strongLoanword ? katakana.front().katakana
+                                                           : EnglishForModel(chunk.english, chunk.named);
+        std::vector<std::wstring> jpOptions;
+        for (const auto& c : chunk.japaneseChoices) {
+            if (!c.empty() && std::find(jpOptions.begin(), jpOptions.end(), c) == jpOptions.end()) {
+                jpOptions.push_back(c);
+            }
+        }
+        if (jpOptions.empty()) jpOptions.push_back(chunk.japanese);
+        // Always include pure hiragana reading (crucial for function words like "まで", "よう").
+        if (!chunk.reading.empty() && std::find(jpOptions.begin(), jpOptions.end(), chunk.reading) == jpOptions.end()) {
+            jpOptions.push_back(chunk.reading);
+        }
+
+        std::vector<std::wstring> evalSents;
+        evalSents.reserve(1 + jpOptions.size());
+        auto asEngSent = read;
+        asEngSent[i] = asEnglishPiece;
+        evalSents.push_back(join(asEngSent));
+        for (const auto& opt : jpOptions) {
+            auto candSent = read;
+            candSent[i] = opt;
+            evalSents.push_back(join(candSent));
+        }
+        const auto scores = reranker_->LogProbabilities(evalSents, RerankerContext(), &rerankerMemory_);
+        if (scores.size() != evalSents.size()) continue;
+        std::size_t bestIdx = 0;
+        double bestJpScore = -1e30;
+        for (std::size_t j = 0; j < jpOptions.size(); ++j) {
+            if (scores[1 + j] > bestJpScore) {
+                bestJpScore = scores[1 + j];
+                bestIdx = j;
+            }
+        }
+        // Require a clean margin over English: stricter when chunk was confident
+        // English or when comparing against "それ" (which is generic).
+        double margin = kLanguageMargin;
+        if (!strongLoanword) margin = 7.5;
+        if (!chunk.Either()) margin += 1.5;
+        if (leftEn) margin += 1.5;
+        const bool japanese = (bestJpScore - scores[0]) > margin;
+        if (japanese && chunk.isEnglish) flippedAnyToJapanese = true;
         chunk.japaneseBySentence = japanese;
         chunk.isEnglish = !japanese;
+        if (japanese) chunk.japanese = jpOptions[bestIdx];
         read[i] = japanese ? chunk.japanese : EnglishForModel(chunk.english, chunk.named);
+    }
+    if (flippedAnyToJapanese) {
+        lastRead_.reset();
+        ConvertJapaneseRuns();
     }
 }
 
@@ -490,7 +566,16 @@ void MixComposer::ReadRunAgain() {
         return;
     }
     const auto& last = settled_.back();
-    if (last.isEnglish || last.marksOnly || last.locked) return;
+    if (last.marksOnly || last.locked) return;
+    // Allow re-reading when the previous chunk is a lowercase, non-named,
+    // romaji-readable English chunk (e.g. "ちょっと mate よ", "due date made に")
+    // so CheckMixedSentence can flip it to Japanese as soon as Japanese follows.
+    if (last.isEnglish) {
+        if (last.named || last.reading.empty() || TypedWithCapitals(last.keys) ||
+            LeftoverLetters(ToFullWidthAscii(last.reading)) > 0) {
+            return;
+        }
+    }
     // The chunks before it converted together with it and checked as a
     // sentence, as Japanese mode reads the keys as one (kinou sake: 昨日酒,
     // not 機能 read alone); the chunk being converted stays as its own
@@ -511,6 +596,11 @@ void MixComposer::ReadRunAgain() {
         if (kept.locked || chunks[k].japaneseBySentence == kept.japaneseBySentence) continue;
         kept.japaneseBySentence = chunks[k].japaneseBySentence;
         kept.isEnglish = chunks[k].isEnglish;
+        if (!kept.isEnglish && !chunks[k].japanese.empty()) {
+            kept.japanese = chunks[k].japanese;
+            kept.japaneseChoices = chunks[k].japaneseChoices;
+            kept.japaneseWholes = chunks[k].japaneseWholes;
+        }
     }
     // The chunk being converted first as the run reads it (memowo
     // doukisuru: 同期する, not 動悸する read alone), where its phrases have

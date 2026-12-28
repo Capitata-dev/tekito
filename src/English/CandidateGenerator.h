@@ -16,6 +16,8 @@
 
 namespace tekito {
 
+class HomophoneIndex;
+class PairContext;
 class SocialLearningProvider;
 
 class CandidateGenerator final {
@@ -43,7 +45,9 @@ public:
                        const IFrequencyProvider& frequencyProvider,
                        const IPhraseContextProvider& phraseProvider,
                        const IUserLearningProvider& learningProvider,
-                       const SocialLearningProvider& socialLearningProvider);
+                       const SocialLearningProvider& socialLearningProvider,
+                       const HomophoneIndex* homophoneIndex = nullptr,
+                       const PairContext* pairContext = nullptr);
 
     [[nodiscard]] std::vector<Candidate> Generate(
         std::wstring_view rawText, std::wstring_view context = {},
@@ -70,6 +74,10 @@ private:
     void ApplyWritingRules(std::vector<Candidate>& output, std::unordered_set<std::wstring>& seen,
                            std::wstring_view rawText, std::wstring_view lower, bool exact,
                            const ConversionOptions& options) const;
+    // Space pressed one letter too early or too late ("int he" -> "in the",
+    // "an dthe" -> "and the", "woul dbe" -> "would be").
+    void ApplySpaceShift(std::vector<Candidate>& output, std::wstring_view rawText, std::wstring_view lower,
+                         std::wstring_view context, const ConversionOptions& options) const;
     // "the the": the second one taken out, or offered to be.
     // A capitalized word no list knows (Cjicago, Sunddays) one slip from
     // the only known capitalized word that close (Chicago, Sundays): that
@@ -98,6 +106,8 @@ private:
     const IPhraseContextProvider& phraseProvider_;
     const IUserLearningProvider& learningProvider_;
     const SocialLearningProvider* socialLearningProvider_{nullptr};
+    const HomophoneIndex* homophoneIndex_{nullptr};
+    const PairContext* pairContext_{nullptr};
     // The phrase pack as probabilities: the context's part in ranking.
     PhraseModel phraseModel_{phraseProvider_, frequencyProvider_};
     PolicyEngine policyEngine_;

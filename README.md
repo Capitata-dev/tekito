@@ -96,7 +96,7 @@ list of choices appears under it.
 
 TEKITO leaves alone words it knows, chat abbreviations like “brb”, anything
 you capitalize yourself, anything that looks like code, URLs and addresses,
-and fields marked as passwords, numbers or email.
+and password or PIN fields.
 
 Space also writes English the usual way: “i” becomes “I”, “dont” gets its
 apostrophe, and days, months and names like “iPhone” get their capitals.
@@ -246,7 +246,7 @@ NPU. See [the privacy notice](PRIVACY.md).
 
 ## Install
 
-Download `TEKITO-1.3.0-full-installer.exe` from
+Download `TEKITO-1.3.1-full-installer.exe` from
 [Releases](https://github.com/Capitata-dev/tekito/releases/latest) and run it.
 
 - **Add Japanese input** (on when Windows shows Japanese) downloads the

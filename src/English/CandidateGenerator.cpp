@@ -1,11 +1,14 @@
 #include "English/CandidateGenerator.h"
 
+#include "English/HomophoneIndex.h"
+#include "English/PairContext.h"
 #include "Foundation/KeyboardGeometry.h"
 #include "English/SpellingVariants.h"
 
 #include "English/UserLearning.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 #include <iterator>
 #include <string>
@@ -358,14 +361,18 @@ CandidateGenerator::CandidateGenerator(const ILexiconProvider& lexiconProvider,
                                        const IFrequencyProvider& frequencyProvider,
                                        const IPhraseContextProvider& phraseProvider,
                                        const IUserLearningProvider& learningProvider,
-                                       const SocialLearningProvider& socialLearningProvider)
+                                       const SocialLearningProvider& socialLearningProvider,
+                                       const HomophoneIndex* homophoneIndex,
+                                       const PairContext* pairContext)
     : lexiconProvider_(lexiconProvider),
       supplementaryProvider_(&supplementaryProvider),
       misspellingProvider_(misspellingProvider),
       frequencyProvider_(frequencyProvider),
       phraseProvider_(phraseProvider),
       learningProvider_(learningProvider),
-      socialLearningProvider_(&socialLearningProvider) {}
+      socialLearningProvider_(&socialLearningProvider),
+      homophoneIndex_(homophoneIndex),
+      pairContext_(pairContext) {}
 
 const TypoChannel* CandidateGenerator::ChannelFor(const IFrequencyProvider& frequencyProvider) {
     return &frequencyProvider == &DefaultFrequencyProvider() ? nullptr : TypoChannel::Default();
@@ -392,86 +399,221 @@ bool CapitalMidSentence(std::wstring_view word, std::wstring_view context) {
 
 std::optional<std::wstring> CandidateGenerator::Recheck(std::wstring_view word, std::wstring_view context,
                                                        std::wstring_view followingContext) const {
-    // The meant word must fit both sides this much better (the phrase
-    // pack's scores: ten times log10 of how often), be this common and this
-    // much commoner than the word typed; and the word typed must hardly go
-    // with either side (seen together fewer than ten times).
-    constexpr double kBetterBy = 25.0;
-    constexpr double kCommonWord = 3.0;
-    constexpr double kCommonerBy = 1.0;
-    constexpr double kTypedFitsAt = 10.0;
     // Written with capitals inside (API, iOS), or with one mid-sentence (a
     // name): as meant.
     if (word.size() < 2 || std::any_of(word.begin() + 1, word.end(), [](wchar_t c) { return std::iswupper(c) != 0; }) ||
         CapitalMidSentence(word, context)) {
         return std::nullopt;
     }
-    const auto lower = Lower(word);
-    if (!std::all_of(lower.begin(), lower.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; })) {
+    std::wstring lower = Lower(word);
+    for (auto& ch : lower) {
+        if (ch == L'\u2019') ch = L'\'';
+    }
+    if (!std::all_of(lower.begin(), lower.end(),
+                     [](wchar_t c) { return (c >= L'a' && c <= L'z') || c == L'\''; })) {
         return std::nullopt;
     }
     const auto previousWords = ContextWords(context);
     const auto followingWords = ContextWords(followingContext);
-    // The last word of a sentence (what follows starts with . ! or ?) goes
-    // by the word before alone, counted twice to weigh as two sides do.
     const auto mark = followingContext.find_first_not_of(L' ');
     const bool sentenceEnd = followingWords.empty() && mark != std::wstring_view::npos &&
                              std::wstring_view(L".!?").find(followingContext[mark]) != std::wstring_view::npos;
     if (previousWords.empty() || (followingWords.empty() && !sentenceEnd)) return std::nullopt;
-    // How well a word goes with the word before and the one after; both
-    // must know it.
-    const auto fit = [&](const std::wstring& candidate) -> std::optional<double> {
-        const double before = phraseProvider_.Score(candidate, previousWords.back());
-        if (sentenceEnd) return before > 0.0 ? std::optional<double>(2.0 * before) : std::nullopt;
-        const double after = phraseProvider_.Score(followingWords.front(), candidate);
-        if (before <= 0.0 || after <= 0.0) return std::nullopt;
-        return before + after;
+
+    // Fallback path for minimal/mock providers without TotalCount() frequency table.
+    const bool hasProbModel = frequencyProvider_.TotalCount() > 0.0;
+    if (!hasProbModel) {
+        constexpr double kBetterBy = 25.0;
+        constexpr double kCommonWord = 3.0;
+        constexpr double kCommonerBy = 1.0;
+        constexpr double kTypedFitsAt = 10.0;
+        if (lower.find(L'\'') != std::wstring::npos) return std::nullopt;
+        const auto fit = [&](const std::wstring& candidate) -> std::optional<double> {
+            const double before = phraseProvider_.Score(candidate, previousWords.back());
+            if (sentenceEnd) return before > 0.0 ? std::optional<double>(2.0 * before) : std::nullopt;
+            const double after = phraseProvider_.Score(followingWords.front(), candidate);
+            if (before <= 0.0 || after <= 0.0) return std::nullopt;
+            return before + after;
+        };
+        if (phraseProvider_.Score(lower, previousWords.back()) >= kTypedFitsAt ||
+            (!sentenceEnd && phraseProvider_.Score(followingWords.front(), lower) >= kTypedFitsAt)) {
+            return std::nullopt;
+        }
+        const double typed = fit(lower).value_or(0.0);
+        const double typedFrequency = frequencyProvider_.Score(lower);
+        constexpr std::size_t kShortWord = 3;
+        const std::size_t last = lower.size() <= kShortWord ? lower.size() : lower.size() - 1;
+        std::vector<std::wstring> near;
+        for (std::size_t i = 0; i < lower.size(); ++i) {
+            for (wchar_t c = L'a'; c <= L'z' && i < last; ++c) {
+                if (AreQwertyNeighbors(lower[i], c)) near.push_back(lower.substr(0, i) + c + lower.substr(i + 1));
+            }
+            if (lower.size() > 2 && i < last) near.push_back(lower.substr(0, i) + lower.substr(i + 1));
+            if (i + 1 < lower.size() && lower[i] != lower[i + 1]) {
+                auto swapped = lower;
+                std::swap(swapped[i], swapped[i + 1]);
+                near.push_back(std::move(swapped));
+            }
+        }
+        for (std::size_t i = 0; i <= last; ++i) {
+            for (wchar_t c = L'a'; c <= L'z'; ++c) near.push_back(lower.substr(0, i) + c + lower.substr(i));
+        }
+        std::optional<std::wstring> best;
+        constexpr double kCommonBetterBy = 35.0;
+        constexpr double kSentenceEndBy = 20.0;
+        double bestFit = typed + (typedFrequency >= kCommonWord ? kCommonBetterBy : kBetterBy) +
+                         (sentenceEnd ? kSentenceEndBy : 0.0);
+        for (const auto& candidate : near) {
+            const double frequency = frequencyProvider_.Score(candidate);
+            if (candidate == lower || frequency < kCommonWord || frequency < typedFrequency + kCommonerBy) continue;
+            if (sentenceEnd && candidate.size() < lower.size()) continue;
+            const auto score = fit(candidate);
+            if (score && *score > bestFit) {
+                bestFit = *score;
+                best = candidate;
+            }
+        }
+        if (!best) return std::nullopt;
+        if (std::iswupper(word.front())) best->front() = static_cast<wchar_t>(std::towupper(best->front()));
+        return best;
+    }
+
+    // Joint Kneser-Ney log10-likelihood (decibans: 10 * log10 P) of `cand`
+    // given both preceding (up to 2 words) and following (up to 2 words)
+    // context, plus semantic word-pair PMI from english-pairs.
+    const auto jointScore = [&](const std::wstring& cand) -> double {
+        double score = 10.0 * phraseModel_.LogProbability(cand, previousWords);
+        if (!sentenceEnd) {
+            std::vector<std::wstring> ctx;
+            ctx.reserve(2);
+            ctx.push_back(previousWords.back());
+            ctx.push_back(cand);
+            score += 10.0 * phraseModel_.LogProbability(followingWords.front(), ctx);
+            if (followingWords.size() > 1) {
+                std::vector<std::wstring> ctx2{cand, followingWords[0]};
+                score += 10.0 * phraseModel_.LogProbability(followingWords[1], ctx2);
+            }
+        }
+        if (pairContext_ && pairContext_->IsLoaded()) {
+            score += 1.5 * pairContext_->ContextTie(cand, previousWords, followingWords);
+        }
+        return score;
     };
-    if (phraseProvider_.Score(lower, previousWords.back()) >= kTypedFitsAt ||
-        (!sentenceEnd && phraseProvider_.Score(followingWords.front(), lower) >= kTypedFitsAt)) {
-        return std::nullopt;
-    }
-    const double typed = fit(lower).value_or(0.0);
-    const double typedFrequency = frequencyProvider_.Score(lower);
-    // The words one slip away: a neighboring key, a key left out, one
-    // typed twice or extra, two swapped; in a word longer than a few
-    // letters not in the last letter, where another letter is another form
-    // of the word (update, updated, debut; but ca: car).
-    constexpr std::size_t kShortWord = 3;
-    const std::size_t last = lower.size() <= kShortWord ? lower.size() : lower.size() - 1;
-    std::vector<std::wstring> near;
-    for (std::size_t i = 0; i < lower.size(); ++i) {
-        for (wchar_t c = L'a'; c <= L'z' && i < last; ++c) {
-            if (AreQwertyNeighbors(lower[i], c)) near.push_back(lower.substr(0, i) + c + lower.substr(i + 1));
+
+    const double typedScore = jointScore(lower);
+    const double typedBefore = phraseProvider_.Score(lower, previousWords.back());
+    const double typedAfter = sentenceEnd ? typedBefore : phraseProvider_.Score(followingWords.front(), lower);
+
+    struct RecheckCandidate {
+        std::wstring text;
+        double requiredMargin;
+        bool isHomophoneOrApostrophe{false};
+    };
+    std::vector<RecheckCandidate> candidates;
+    std::unordered_set<std::wstring> seen;
+    seen.insert(lower);
+
+    constexpr double kMinCandFreq = 2.6;
+    const auto addCand = [&](std::wstring cand, double margin, bool homOrApo = false) {
+        if (cand.size() < 2 || !seen.insert(cand).second) return;
+        if (frequencyProvider_.Score(cand) < kMinCandFreq) return;
+        if (sentenceEnd && cand.size() < lower.size()) return;
+        candidates.push_back({std::move(cand), margin, homOrApo});
+    };
+
+    // 1. Data-driven homophones (ARPAbet exact + schwa-reduced): their/there/they're,
+    //    its/it's, your/you're, weather/whether, brake/break, hear/here, no/know,
+    //    peace/piece, plain/plane, right/write, role/roll, threw/through, weak/week,
+    //    wood/would, to/too/two, affect/effect, accept/except.
+    const double homophoneMargin = sentenceEnd ? 22.0 : 10.5;
+    if (homophoneIndex_) {
+        for (auto& hom : homophoneIndex_->Homophones(lower)) {
+            addCand(std::move(hom), homophoneMargin, true);
         }
-        if (lower.size() > 2 && i < last) near.push_back(lower.substr(0, i) + lower.substr(i + 1));
-        if (i + 1 < lower.size() && lower[i] != lower[i + 1]) {
-            auto swapped = lower;
-            std::swap(swapped[i], swapped[i + 1]);
-            near.push_back(std::move(swapped));
+    }
+
+    // 2. Apostrophe-toggle variants (cant <-> can't, wont <-> won't, its <-> it's,
+    //    were <-> we're, well <-> we'll, etc.).
+    const double apostropheMargin = sentenceEnd ? 22.0 : 10.5;
+    if (lower.find(L'\'') != std::wstring::npos) {
+        std::wstring stripped;
+        stripped.reserve(lower.size());
+        for (wchar_t ch : lower) {
+            if (ch != L'\'') stripped.push_back(ch);
+        }
+        if (IsWord(stripped)) addCand(std::move(stripped), apostropheMargin, true);
+    } else {
+        constexpr std::wstring_view kEndings[] = {L"n't", L"'re", L"'ve", L"'ll", L"'d", L"'s", L"'m"};
+        for (std::size_t at = 1; at < lower.size(); ++at) {
+            std::wstring withApo = lower.substr(0, at) + L"'" + lower.substr(at);
+            const bool shaped = std::any_of(std::begin(kEndings), std::end(kEndings), [&](auto ending) {
+                return withApo.ends_with(ending) && withApo.size() - ending.size() + ending.find(L'\'') == at;
+            });
+            if (shaped && IsWord(withApo)) addCand(std::move(withApo), apostropheMargin, true);
         }
     }
-    for (std::size_t i = 0; i <= last; ++i) {
-        for (wchar_t c = L'a'; c <= L'z'; ++c) near.push_back(lower.substr(0, i) + c + lower.substr(i));
+
+    // 3. Edit-distance-1 neighbors via single fast SymSpell Candidate query
+    //    (instead of hundreds of individual lexicon lookups).
+    if (lower.find(L'\'') == std::wstring::npos) {
+        const bool bothTypedSidesFit = typedBefore >= 12.0 && typedAfter >= 12.0;
+        const auto d1MarginFor = [&](const std::wstring& cand, const TypoEvidence& ev) {
+            double margin = sentenceEnd ? 34.0 : (bothTypedSidesFit ? 28.0 : 16.0);
+            if (ev.transposition) {
+                margin -= 5.0;  // adjacent swap (form/from, quiet/quite, sign/sing, trial/trail)
+            } else if (cand.size() == lower.size() && !ev.qwertyNeighbor) {
+                // Non-QWERTY substitution (ship/skip, logs/legs): require a broken side
+                // or overwhelming context dominance.
+                margin += (typedBefore > 0.0 && typedAfter > 0.0) ? 20.0 : 10.0;
+            }
+            // Avoid stripping/adding plural 's', past 'd', or comparative 'r' (late/later)
+            // unless heavily broken.
+            if (cand.size() + 1 == lower.size() &&
+                (lower.back() == L's' || lower.back() == L'd' || lower.back() == L'r') &&
+                lower.starts_with(cand)) {
+                margin += 12.0;
+            } else if (lower.size() + 1 == cand.size() &&
+                       (cand.back() == L's' || cand.back() == L'd' || cand.back() == L'r') &&
+                       cand.starts_with(lower)) {
+                margin += 12.0;
+            }
+            // Guard against rewriting short 2-letter function words into other 2-letter words.
+            if (lower.size() == 2 && cand.size() == 2) margin += 14.0;
+            return margin;
+        };
+        lexiconProvider_.Find({LexiconQuery::Kind::Candidate, lower, 128, false, 1}, [&](const LexiconEntry& entry) {
+            if (!entry.spellcheckWord || entry.caseSensitive) return;
+            const auto cand = Lower(entry.raw);
+            if (cand.size() < 2 || cand == lower || cand.find(L'\'') != std::wstring::npos) return;
+            const auto ev = typoModel_.Compare(lower, cand);
+            if (ev.distance != 1) return;
+            addCand(cand, d1MarginFor(cand, ev), false);
+        });
     }
+
     std::optional<std::wstring> best;
-    // A common word typed (bug, snow, ate) must fit even worse to be taken
-    // for another: those are what a correct sentence has (eval/en: 5 words
-    // typed right were changed, now 2; slips fixed 313 -> 310 of 400).
-    constexpr double kCommonBetterBy = 35.0;
-    // One side seen only: it must fit better still, and not be the word
-    // with a letter less (ink. to in., too. to to.).
-    constexpr double kSentenceEndBy = 20.0;
-    double bestFit = typed + (typedFrequency >= kCommonWord ? kCommonBetterBy : kBetterBy) +
-                     (sentenceEnd ? kSentenceEndBy : 0.0);
-    for (const auto& candidate : near) {
-        const double frequency = frequencyProvider_.Score(candidate);
-        if (candidate == lower || frequency < kCommonWord || frequency < typedFrequency + kCommonerBy) continue;
-        if (sentenceEnd && candidate.size() < lower.size()) continue;
-        const auto score = fit(candidate);
-        if (score && *score > bestFit) {
-            bestFit = *score;
-            best = candidate;
+    double bestExcess = 0.0;
+    for (const auto& cand : candidates) {
+        const double candBefore = phraseProvider_.Score(cand.text, previousWords.back());
+        const double candAfter = sentenceEnd ? candBefore : phraseProvider_.Score(followingWords.front(), cand.text);
+        if (candBefore <= 0.0 && candAfter <= 0.0) continue;
+        if (!sentenceEnd && (candBefore <= 0.0 || candAfter <= 0.0)) {
+            const bool typedZeroOnMatchedSide = (candBefore > 0.0 && typedBefore <= 0.0) ||
+                                                (candAfter > 0.0 && typedAfter <= 0.0);
+            const double pmiTie = pairContext_ ? pairContext_->ContextTie(cand.text, previousWords, followingWords) : 0.0;
+            if (!cand.isHomophoneOrApostrophe && !typedZeroOnMatchedSide &&
+                pmiTie < 2.0 && std::max(candBefore, candAfter) < 25.0) {
+                continue;
+            }
+            if (cand.isHomophoneOrApostrophe && !typedZeroOnMatchedSide && std::max(candBefore, candAfter) < 15.0) {
+                continue;
+            }
+        }
+        const double gain = jointScore(cand.text) - typedScore;
+        const double excess = gain - cand.requiredMargin;
+        if (excess > bestExcess) {
+            bestExcess = excess;
+            best = cand.text;
         }
     }
     if (!best) return std::nullopt;
@@ -580,8 +722,12 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                         policyEngine_.RawFlags(entry), SourceFlagsFor(entry, entry.rawLabel),
                         DictionaryEntryIdFor(entry, entry.rawLabel));
         }
-        AddUnique(output, seen, std::wstring(entry.candidate), entry.candidateLabel, false, 95.0,
-                  false, Offered(lower, entry.candidate, policyEngine_.CandidateFlags(entry)),
+        const auto candidateFlags = Offered(lower, entry.candidate, policyEngine_.CandidateFlags(entry));
+        const bool sameAsRaw = entry.candidate == rawText;
+        const bool userProtect = (candidateFlags & CandidatePolicyProtect) != 0;
+        if (sameAsRaw && userProtect) keptAsTyped = true;
+        AddUnique(output, seen, std::wstring(entry.candidate), entry.candidateLabel, sameAsRaw, 95.0,
+                  sameAsRaw && userProtect, candidateFlags,
                   SourceFlagsFor(entry, entry.candidateLabel),
                   DictionaryEntryIdFor(entry, entry.candidateLabel));
         if (!entry.originalFirst) {
@@ -605,41 +751,116 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
         for (const auto& candidate : output) seen.insert(candidate.text);
     }
 
-    // Words that start with what was typed: the most common of the first
-    // ones the lexicon gives (in spelling order), nine at most.
+    // Words that start with what was typed: the most common and contextually
+    // fitting of the first ones the lexicon gives, nine at most.
     const auto addCompletions = [&]() {
-        constexpr std::size_t kCompletionPool = 128;
+        constexpr std::size_t kCompletionPool = 512;
+        const std::size_t kContextRerankPool = (!exact && lower.size() >= 3) ? 40u : 24u;
+        constexpr std::size_t kPairRerankPool = 8;
         constexpr std::size_t kCompletions = 9;
         struct Completion {
-            std::wstring text;
+            std::wstring raw;
+            std::wstring lowerRaw;
             std::uint32_t sourceFlags;
             std::wstring dictionaryEntryId;
-            double frequency;
+            double rankScore;
+            double contextBoost{0.0};
         };
         std::vector<Completion> found;
+        found.reserve(64);
         lexiconProvider_.Find({LexiconQuery::Kind::Prefix, rawText, kCompletionPool}, [&](const auto& entry) {
-            const auto comparableRaw = entry.caseSensitive ? std::wstring(entry.raw) : Lower(entry.raw);
-            const auto comparableInput = entry.caseSensitive ? std::wstring(rawText) : lower;
-            if (!entry.spellcheckWord || !comparableRaw.starts_with(comparableInput) ||
-                comparableRaw.size() <= comparableInput.size()) {
-                return;
+            if (!entry.spellcheckWord || entry.raw.size() <= lower.size()) return;
+            const std::wstring_view comparableInput = entry.caseSensitive ? rawText : std::wstring_view(lower);
+            bool allLowerAscii = !entry.caseSensitive;
+            if (allLowerAscii) {
+                for (const wchar_t ch : entry.raw) {
+                    if (ch >= L'A' && ch <= L'Z') {
+                        allLowerAscii = false;
+                        break;
+                    }
+                }
             }
-            found.push_back({MatchCase(rawText, std::wstring(entry.raw)),
-                             SourceFlagsFor(entry, SemanticLabel::Original) | CandidateSourceCompletion,
-                             DictionaryEntryIdFor(entry, SemanticLabel::Original),
-                             frequencyProvider_.Score(entry.raw)});
+            if (entry.caseSensitive || allLowerAscii) {
+                if (!entry.raw.starts_with(comparableInput)) return;
+                const double freq = frequencyProvider_.Score(entry.raw);
+                found.push_back({std::wstring(entry.raw),
+                                 {},
+                                 SourceFlagsFor(entry, SemanticLabel::Original) | CandidateSourceCompletion,
+                                 DictionaryEntryIdFor(entry, SemanticLabel::Original),
+                                 freq,
+                                 0.0});
+            } else {
+                auto comparableRaw = Lower(entry.raw);
+                if (!comparableRaw.starts_with(comparableInput)) return;
+                const double freq = frequencyProvider_.Score(entry.raw);
+                found.push_back({std::wstring(entry.raw),
+                                 std::move(comparableRaw),
+                                 SourceFlagsFor(entry, SemanticLabel::Original) | CandidateSourceCompletion,
+                                 DictionaryEntryIdFor(entry, SemanticLabel::Original),
+                                 freq,
+                                 0.0});
+            }
         });
+        const std::size_t rerankCount = std::min(found.size(), kContextRerankPool);
+        if (rerankCount < found.size()) {
+            std::partial_sort(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(rerankCount), found.end(),
+                              [](const Completion& left, const Completion& right) {
+                                  return left.rankScore > right.rankScore;
+                              });
+            found.resize(rerankCount);
+        }
+        const bool hasContext = options.contextSuggestionsEnabled && !previousWords.empty();
+        for (auto& c : found) {
+            const std::wstring_view key = c.lowerRaw.empty() ? std::wstring_view(c.raw) : std::wstring_view(c.lowerRaw);
+            const double ctx = hasContext ? contextScore(key) : 0.0;
+            const double learn = learningProvider_.Score(lower, key);
+            c.contextBoost = std::max(0.0, 0.35 * ctx);
+            c.rankScore += 0.35 * ctx + learn;
+        }
         std::stable_sort(found.begin(), found.end(), [](const Completion& left, const Completion& right) {
-            return left.frequency > right.frequency;
+            return left.rankScore > right.rankScore;
         });
+        if (hasContext && pairContext_ && pairContext_->IsLoaded()) {
+            const std::size_t pairCount = std::min(found.size(), kPairRerankPool);
+            for (std::size_t i = 0; i < pairCount; ++i) {
+                const std::wstring_view key = found[i].lowerRaw.empty()
+                                                  ? std::wstring_view(found[i].raw)
+                                                  : std::wstring_view(found[i].lowerRaw);
+                const double tie = pairContext_->ContextTie(key, previousWords, followingWords);
+                found[i].contextBoost += 0.60 * tie;
+                found[i].rankScore += 0.60 * tie;
+            }
+            std::stable_sort(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(pairCount),
+                             [](const Completion& left, const Completion& right) {
+                                 return left.rankScore > right.rankScore;
+                             });
+        }
+        // Place top context-supported completions on the first page for incomplete
+        // prefixes (!exact) when sentence context is present, without displacing
+        // output[0], the original token, or context-free typo corrections (Neme -> Name).
+        const bool promotePrefix = hasContext && !exact && lower.size() >= 3 && !IsProtectedToken(rawText);
+        std::size_t insertPos = output.size();
+        if (promotePrefix && !output.empty()) {
+            insertPos = std::min<std::size_t>(1, output.size());
+            if (insertPos < output.size() && output[insertPos].isOriginal) ++insertPos;
+        }
         std::size_t added = 0;
+        std::size_t promoted = 0;
         for (auto& completion : found) {
             if (added >= kCompletions) break;
             const auto sizeBefore = output.size();
-            AddUnique(output, seen, std::move(completion.text), SemanticLabel::None, false, 80.0, false,
-                      CandidatePolicySuggestOnly, completion.sourceFlags,
+            const bool promote = promotePrefix && promoted < 3 && completion.contextBoost > 1.0;
+            AddUnique(output, seen, MatchCase(rawText, std::move(completion.raw)), SemanticLabel::None, false, 80.0,
+                      false, CandidatePolicySuggestOnly, completion.sourceFlags,
                       std::move(completion.dictionaryEntryId));
             if (output.size() == sizeBefore) continue;
+            if (promote && insertPos < output.size() - 1) {
+                Candidate moved = std::move(output.back());
+                output.pop_back();
+                output.insert(output.begin() + static_cast<std::ptrdiff_t>(insertPos), std::move(moved));
+                ++insertPos;
+                ++promoted;
+            }
             ++added;
             if (!HasOriginal(output)) AddOriginal(output, seen, rawText);
         }
@@ -737,6 +958,38 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
         AddOriginal(output, seen, rawText);
     }
 
+    // For a valid word typed in context, surface its best context-fitting
+    // homophones (their/there, its/it's, your/you're, weather/whether,
+    // brake/break, hear/here, peace/piece, right/write) as SuggestOnly right
+    // after the original so the user can pick them with one tap even before
+    // typing the next word.
+    if (exact && !exactHasWeakFrequency && homophoneIndex_ && lower.size() >= 2 &&
+        !previousWords.empty() && !IsProtectedToken(rawText)) {
+        auto homs = homophoneIndex_->Homophones(lower);
+        if (!homs.empty()) {
+            AddOriginal(output, seen, rawText);
+            std::vector<std::pair<double, std::wstring>> scoredHoms;
+            for (auto& h : homs) {
+                double s = frequencyProvider_.Score(h);
+                if (options.contextSuggestionsEnabled) {
+                    s += 0.35 * contextScore(h);
+                }
+                scoredHoms.emplace_back(s, std::move(h));
+            }
+            std::stable_sort(scoredHoms.begin(), scoredHoms.end(),
+                             [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::size_t addedHoms = 0;
+            for (auto& [_, h] : scoredHoms) {
+                if (addedHoms >= 2) break;
+                const auto beforeSize = output.size();
+                AddUnique(output, seen, MatchCase(rawText, std::move(h)), SemanticLabel::None, false,
+                          92.0, false, CandidatePolicySuggestOnly | CandidatePolicyContext,
+                          CandidateSourceNone);
+                if (output.size() != beforeSize) ++addedHoms;
+            }
+        }
+    }
+
     // A word the lexicon lacks but news text writes (backend, onboarding,
     // OAuth) stays as typed when the closest word is not far more common:
     // a slip (teh, occured, thier) is rare next to the word it misses.
@@ -754,9 +1007,88 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
         const bool likelierAsTyped = typoModel_.HasChannel() &&
                                      typedScore > closest.signals.frequency - closest.errorCost + kKeptMargin &&
                                      !WrittenApartMoreOften(lower, typedScore);
-        if (typedScore >= kSeenInText && (closest.signals.frequency - typedScore < kSlipGap || likelierAsTyped)) {
+        const bool seenNonWiki = !closest.sourceBackedCorrection &&
+                                 typedScore >= 1.0 &&
+                                 (closest.signals.frequency - typedScore < 2.0);
+        if ((typedScore >= kSeenInText && (closest.signals.frequency - typedScore < kSlipGap || likelierAsTyped)) ||
+            seenNonWiki) {
             keptAsTyped = true;
             AddOriginal(output, seen, rawText);
+        }
+        // Principled protection for unlisted acronyms, derived words, and
+        // compounds (never overriding explicit misspelling catalogs, user
+        // entries, or mock dictionary-only engines without frequency data).
+        if (!keptAsTyped && !closest.sourceBackedCorrection &&
+            (closest.entry.sourceFlags & CandidateSourceUserDictionary) == 0 &&
+            frequencyProvider_.TotalCount() > 0.0 &&
+            std::all_of(lower.begin(), lower.end(), [](wchar_t ch) { return ch >= L'a' && ch <= L'z'; })) {
+            const auto hasVowel = std::any_of(lower.begin(), lower.end(), [](wchar_t ch) {
+                return std::wstring_view(L"aeiouy").find(ch) != std::wstring_view::npos;
+            });
+            bool protectUnlisted = false;
+            // 1. All-consonant tokens of 3+ letters are almost always acronyms (tsf, sdk, cli, fzf)
+            //    unless the closest correction is an ultra-common missing-vowel word (thnk -> think).
+            if (lower.size() >= 3 && !hasVowel &&
+                (lower.size() == 3 || closest.signals.frequency < 4.5)) {
+                protectUnlisted = true;
+            }
+            // 2. Productive English prefix or suffix derivation (tokenizer, formatter, reranker, linter).
+            if (!protectUnlisted && lower.size() >= 5) {
+                constexpr std::wstring_view kPrefixes[] = {L"re", L"un", L"pre", L"sub", L"auto", L"micro", L"mono", L"multi", L"non", L"de"};
+                for (const auto p : kPrefixes) {
+                    if (lower.size() >= p.size() + 4 && lower.starts_with(p) && IsWord(lower.substr(p.size()))) {
+                        protectUnlisted = true;
+                        break;
+                    }
+                }
+            }
+            if (!protectUnlisted && lower.size() >= 5) {
+                const auto checkStem = [&](std::wstring_view suffix, bool allowDoubledConsonant, bool allowDropE) {
+                    if (lower.size() <= suffix.size() + 2 || !lower.ends_with(suffix)) return false;
+                    const auto stem = lower.substr(0, lower.size() - suffix.size());
+                    if (IsWord(stem)) return true;
+                    if (allowDropE && IsWord(std::wstring(stem) + L"e")) return true;
+                    if (allowDoubledConsonant && stem.size() >= 4 && stem[stem.size() - 1] == stem[stem.size() - 2] &&
+                        IsWord(stem.substr(0, stem.size() - 1))) {
+                        return true;
+                    }
+                    return false;
+                };
+                if (checkStem(L"er", true, true) || checkStem(L"ers", true, true) ||
+                    checkStem(L"izer", false, false) || checkStem(L"izers", false, false)) {
+                    protectUnlisted = true;
+                }
+            }
+            // 3. Compound of two 3+ letter words that is NOT a frequent split phrase (dotfiles, changelog, safetensors),
+            //    unless the token is a 1-edit typo of a very common word (performace -> performance, not perform+ace).
+            if (!protectUnlisted && lower.size() >= 7 &&
+                !(closest.distance == 1 && closest.signals.frequency >= 4.0)) {
+                for (std::size_t at = 3; at + 3 <= lower.size(); ++at) {
+                    const auto left = lower.substr(0, at);
+                    const auto right = lower.substr(at);
+                    if (IsWord(left) && IsWord(right) &&
+                        frequencyProvider_.Score(left) >= 3.0 && frequencyProvider_.Score(right) >= 3.0 &&
+                        phraseProvider_.Score(right, left) < 12.0) {
+                        protectUnlisted = true;
+                        break;
+                    }
+                }
+            }
+            // 4. Do not auto-replace an unknown word with an obscure target (defiles, franker, bumpy, fsf)
+            //    or change the first letter unless the target is common.
+            if (!protectUnlisted && !closest.rawText.empty() && closest.signals.frequency > 0.0) {
+                const auto targetLower = Lower(closest.rawText);
+                const bool firstLetterChanged = !targetLower.empty() && targetLower.front() != lower.front();
+                const bool lowFreqTarget = closest.signals.frequency < 2.45;
+                const bool riskyFirstLetter = firstLetterChanged && closest.signals.frequency < 3.5;
+                if (lowFreqTarget || riskyFirstLetter) {
+                    protectUnlisted = true;
+                }
+            }
+            if (protectUnlisted) {
+                keptAsTyped = true;
+                AddOriginal(output, seen, rawText);
+            }
         }
     }
     // A word news text writes with a hyphen, typed without it (usbc:
@@ -1003,6 +1335,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
 
     if (!HasOriginal(output)) AddOriginal(output, seen, rawText);
     ApplyWritingRules(output, seen, rawText, lower, exact && !exactHasWeakFrequency, options);
+    ApplySpaceShift(output, rawText, lower, context, options);
     if (options.correctionEnabled && options.capitalizedCorrection) ApplyCapitalizedSlip(output, rawText, lower, exact);
     ApplyDoubledWord(output, rawText, lower, context, options);
     // A word in quotes ('hi', 'hi') or a plural's apostrophe (students'):
@@ -1165,10 +1498,24 @@ void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::
                                            std::wstring_view rawText, std::wstring_view lower, bool exact,
                                            const ConversionOptions& options) const {
     // A word the user keeps as typed, or a name or code they capitalized,
-    // stays as it is.
+    // stays as it is. Also check if the user registered an explicit spelling
+    // for this word in their own dictionary so built-in written-forms never
+    // override user-chosen casing (e.g. user registered api -> Api or protected api).
     const auto original = std::find_if(output.begin(), output.end(),
                                        [](const Candidate& candidate) { return candidate.isOriginal; });
-    if (original != output.end() && original->isProtected) return;
+    if (original != output.end() &&
+        (original->isProtected || (original->policyFlags & CandidatePolicyProtect) != 0)) {
+        return;
+    }
+    const bool hasUserProtect = std::any_of(output.begin(), output.end(), [](const Candidate& candidate) {
+        return (candidate.sourceFlags & CandidateSourceUserDictionary) != 0 &&
+               (candidate.policyFlags & CandidatePolicyProtect) != 0;
+    });
+    if (hasUserProtect) return;
+    const bool hasUserOverride = std::any_of(output.begin(), output.end(), [](const Candidate& candidate) {
+        return !candidate.isOriginal && (candidate.sourceFlags & CandidateSourceUserDictionary) != 0 &&
+               (candidate.policyFlags & (CandidatePolicyCorrect | CandidatePolicyNormalize)) != 0;
+    });
     if (std::any_of(rawText.begin(), rawText.end(), [](wchar_t ch) { return std::iswdigit(ch) != 0; })) return;
 
     struct Rule {
@@ -1189,7 +1536,7 @@ void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::
         }
     } else if (typedSmall) {
         if (const auto written = WrittenForm(lower)) {
-            if (written->second) {
+            if (written->second && !hasUserOverride) {
                 first = Rule{written->first, true};
             } else {
                 offered.push_back(written->first);
@@ -1234,10 +1581,11 @@ void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::
         }
     }
 
-    // Two words typed without the space between them (ofthe, alot).
+    // Two words typed without the space between them (ofthe, alot, thankyou, aswell).
     if (!first && !exact && typedSmall && lower.size() >= 4 &&
         std::all_of(lower.begin(), lower.end(), [](wchar_t ch) { return std::iswalpha(ch) != 0; })) {
         double best = 0.0;
+        double bestBigram = 0.0;
         std::wstring split;
         // "a" run into the next word, where that is the usual phrase.
         constexpr std::pair<std::wstring_view, std::wstring_view> kPhrases[] = {
@@ -1246,40 +1594,47 @@ void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::
             if (lower == typed) {
                 split = std::wstring(phrase);
                 best = 9.0;
+                bestBigram = 60.0;
             }
         }
-        for (std::size_t at = 1; at + 1 < lower.size(); ++at) {
+        constexpr std::wstring_view kShortWords[] = {L"of", L"in", L"on", L"at", L"to", L"is", L"it", L"be", L"by",
+                                                     L"as", L"an", L"or", L"if", L"so", L"no", L"do", L"go", L"he",
+                                                     L"me", L"my", L"we", L"up", L"us", L"am"};
+        const auto everyday = [&](std::wstring_view half) {
+            return half.size() != 2 || std::find(std::begin(kShortWords), std::end(kShortWords), half) != std::end(kShortWords);
+        };
+        for (std::size_t at = 2; at + 1 < lower.size(); ++at) {
             const auto left = lower.substr(0, at);
             const auto right = lower.substr(at);
-            if (at == 1) continue;
-            // Two-letter halves only among the everyday words (not "st", "co").
-            constexpr std::wstring_view kShortWords[] = {L"of", L"in", L"on", L"at", L"to", L"is", L"it", L"be", L"by",
-                                                         L"as", L"an", L"or", L"if", L"so", L"no", L"do", L"go", L"he",
-                                                         L"me", L"my", L"we", L"up", L"us", L"am"};
-            const auto everyday = [&](std::wstring_view half) {
-                return half.size() != 2 || std::find(std::begin(kShortWords), std::end(kShortWords), half) != std::end(kShortWords);
-            };
             if (!everyday(left) || !everyday(right)) continue;
+            if (!IsWord(left) || !IsWord(right)) continue;
             const double score = std::min<double>(frequencyProvider_.Score(left), frequencyProvider_.Score(right));
-            if (score > best && IsWord(left) && IsWord(right)) {
+            const double bigram = phraseProvider_.Score(right, left);
+            // Prefer splits supported by actual bigram co-occurrence, falling back to min word frequency.
+            const double combined = bigram > 0.0 ? bigram + score : score;
+            const double bestCombined = bestBigram > 0.0 ? bestBigram + best : best;
+            if (combined > bestCombined) {
                 best = score;
+                bestBigram = bigram;
                 split = (left == L"i" ? std::wstring(L"I") : std::wstring(left)) + L" " + std::wstring(right);
             }
         }
-        // Both halves common words; applied as below, otherwise offered.
-        constexpr double kCommonWord = 4.0;
+        // Both halves common words; applied when bigram strongly confirms the
+        // split (and the joined form is not an established compound like signup/followup).
+        constexpr double kCommonWord = 3.5;
         if (!split.empty() && best >= kCommonWord) {
             const auto correction = std::find_if(output.begin(), output.end(), [](const Candidate& candidate) {
                 return !candidate.isOriginal && (candidate.policyFlags & CandidatePolicyCorrect) != 0;
             });
-            // A closest word that is one of the halves would drop the other.
             const auto closestText = correction == output.end() ? std::wstring() : Lower(correction->text);
             const bool dropsWord = !closestText.empty() && (split.ends_with(L" " + closestText) ||
                                                             split.starts_with(closestText + L" "));
-            // Otherwise the closest word is as likely meant (powerfull is
-            // powerful, not "power full"), or the word is a compound the
-            // lexicon lacks (offseason, wellbeing): the split is only offered.
-            if (dropsWord || best >= 9.0) {
+            const double closestFreq = closestText.empty() ? 0.0 : frequencyProvider_.Score(closestText);
+            const double typedFreq = frequencyProvider_.Score(lower);
+            const bool strongBigramSplit = bestBigram >= 23.0 &&
+                                           (typedFreq < 1.6 || bestBigram / 10.0 >= typedFreq + 1.2) &&
+                                           (closestText.empty() || closestFreq < 4.5 || bestBigram / 10.0 >= closestFreq - 1.5);
+            if (dropsWord || best >= 9.0 || strongBigramSplit) {
                 first = Rule{std::move(split), true};
             } else {
                 offered.push_back(std::move(split));
@@ -1317,6 +1672,98 @@ void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::
         if (candidate.label == SemanticLabel::ProperNoun) candidate.label = SemanticLabel::None;
         output.insert(output.begin(), std::move(candidate));
     }
+}
+
+void CandidateGenerator::ApplySpaceShift(std::vector<Candidate>& output, std::wstring_view rawText,
+                                         std::wstring_view lower, std::wstring_view context,
+                                         const ConversionOptions& options) const {
+    if (!options.spacelessEnglish || lower.size() < 2 || context.size() < 3 || context.back() != L' ') return;
+    if (!std::all_of(lower.begin(), lower.end(), [](wchar_t ch) { return ch >= L'a' && ch <= L'z'; })) return;
+    // Extract the word immediately before the single trailing space.
+    const std::size_t end = context.size() - 1;
+    if (end == 0 || context[end - 1] == L' ') return;
+    std::size_t start = end;
+    while (start > 0 && std::iswalpha(context[start - 1])) --start;
+    if (start > 0 && context[start - 1] != L' ' && context[start - 1] != L'\t' && context[start - 1] != L'\n') return;
+    const auto prevWord = context.substr(start, end - start);
+    if (prevWord.size() < 2) return;
+    // Do not touch mid-sentence capitalized proper nouns or acronyms.
+    if (std::any_of(prevWord.begin() + 1, prevWord.end(), [](wchar_t c) { return std::iswupper(c) != 0; })) return;
+    const auto prevLower = Lower(prevWord);
+    if (!std::all_of(prevLower.begin(), prevLower.end(), [](wchar_t ch) { return ch >= L'a' && ch <= L'z'; })) return;
+
+    constexpr std::wstring_view kShortWords[] = {L"of", L"in", L"on", L"at", L"to", L"is", L"it", L"be", L"by",
+                                                 L"as", L"an", L"or", L"if", L"so", L"no", L"do", L"go", L"he",
+                                                 L"me", L"my", L"we", L"up", L"us", L"am"};
+    const auto validHalf = [&](std::wstring_view w) {
+        if (w.size() == 1) return w == L"a" || w == L"i";
+        if (w.size() == 2 && std::find(std::begin(kShortWords), std::end(kShortWords), w) == std::end(kShortWords)) {
+            return false;
+        }
+        return IsWord(w) && frequencyProvider_.Score(w) >= 3.0;
+    };
+
+    const bool prevValid = IsWord(prevLower) && frequencyProvider_.Score(prevLower) >= 2.5;
+    const bool curValid = IsWord(lower) && frequencyProvider_.Score(lower) >= 2.5;
+    const double oldBigram = phraseProvider_.Score(lower, prevLower);
+
+    struct ShiftOption {
+        std::wstring newLeft;
+        std::wstring newRight;
+        double bigram{0.0};
+    };
+    std::optional<ShiftOption> best;
+    const auto consider = [&](std::wstring left, std::wstring right) {
+        if (!validHalf(left) || !validHalf(right)) return;
+        const double bg = phraseProvider_.Score(right, left);
+        const bool bothBroken = !prevValid && !curValid;
+        const bool oneBroken = !prevValid || !curValid;
+        const bool ok = bothBroken ? (bg >= 14.0 && bg >= oldBigram + 10.0)
+                        : oneBroken ? (bg >= 26.0 && bg >= oldBigram + 18.0)
+                                    : (oldBigram < 8.0 && bg >= 42.0);
+        if (!ok) return;
+        if (!best || bg > best->bigram) best = ShiftOption{std::move(left), std::move(right), bg};
+    };
+
+    // Shift space left by 1 char: "int" + "he" -> "in" + "the"
+    if (prevLower.size() >= 3) {
+        consider(prevLower.substr(0, prevLower.size() - 1),
+                 std::wstring(1, prevLower.back()) + std::wstring(lower));
+    }
+    // Shift space right by 1 char: "an" + "dthe" -> "and" + "the"
+    if (lower.size() >= 3) {
+        consider(prevLower + std::wstring(1, lower.front()),
+                 std::wstring(lower.substr(1)));
+    }
+    if (!best) return;
+
+    std::wstring leftOut = best->newLeft == L"i" ? L"I" : best->newLeft;
+    if (std::iswupper(prevWord.front()) && !leftOut.empty()) {
+        leftOut.front() = static_cast<wchar_t>(std::towupper(leftOut.front()));
+    }
+
+    Candidate shifted;
+    shifted.text = best->newRight;
+    shifted.label = SemanticLabel::Suggestion;
+    shifted.score = 105.0;
+    shifted.sourceFlags = CandidateSourceWordBefore | CandidateSourceRunTogether;
+    shifted.policyFlags = options.correctionEnabled ? CandidatePolicyNormalize : CandidatePolicySuggestOnly;
+    shifted.wordBefore = std::wstring(prevWord) + L" ";
+    shifted.wordBeforeMeant = leftOut + L" ";
+
+    if (options.correctionEnabled) {
+        for (auto& other : output) {
+            if (!other.isOriginal && (other.policyFlags & (CandidatePolicyCorrect | CandidatePolicyNormalize)) != 0) {
+                other.policyFlags = (other.policyFlags & ~(CandidatePolicyCorrect | CandidatePolicyNormalize)) |
+                                    CandidatePolicySuggestOnly;
+            }
+        }
+        output.insert(output.begin(), std::move(shifted));
+    } else {
+        const auto orig = std::find_if(output.begin(), output.end(), [](const Candidate& c) { return c.isOriginal; });
+        output.insert(orig == output.end() ? output.end() : orig + 1, std::move(shifted));
+    }
+    (void)rawText;
 }
 
 void CandidateGenerator::ApplyDoubledWord(std::vector<Candidate>& output, std::wstring_view rawText,
@@ -1364,8 +1811,8 @@ void CandidateGenerator::AddPredictions(std::vector<Candidate>& output, std::uno
     constexpr std::size_t kPredictions = 3;
     std::vector<std::wstring> predicted;
     const auto collect = [&](const std::wstring& key) {
-        for (auto& word : phraseProvider_.Following(key, lower, 8)) {
-            if (predicted.size() >= kPredictions) return;
+        for (auto& word : phraseProvider_.Following(key, lower, 12)) {
+            if (predicted.size() >= 8) return;
             if (std::find(predicted.begin(), predicted.end(), word) != predicted.end() || !IsWord(word)) continue;
             predicted.push_back(std::move(word));
         }
@@ -1373,6 +1820,30 @@ void CandidateGenerator::AddPredictions(std::vector<Candidate>& output, std::uno
     if (words.size() >= 2) collect(JoinWords(words, words.size() - 2, 2));
     collect(words.back());
     if (predicted.empty()) return;
+
+    // Rerank collected predictions by trigram/bigram context + semantic word-pair
+    // PMI so contextually exact forms win (e.g., "a critical vulnerability" over
+    // "vulnerabilities").
+    if (predicted.size() > 1) {
+        std::vector<std::pair<double, std::wstring>> scored;
+        scored.reserve(predicted.size());
+        const std::vector<std::wstring> noFollow;
+        for (std::size_t i = 0; i < predicted.size(); ++i) {
+            const auto& w = predicted[i];
+            double s = 10.0 * phraseModel_.LogProbability(w, words);
+            if (pairContext_ && pairContext_->IsLoaded()) {
+                s += 3.0 * pairContext_->ContextTie(w, words, noFollow);
+            }
+            s -= 0.1 * static_cast<double>(i);  // preserve tie-order from phrase pack
+            scored.emplace_back(s, std::move(predicted[i]));
+        }
+        std::stable_sort(scored.begin(), scored.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        predicted.clear();
+        for (std::size_t i = 0; i < std::min<std::size_t>(kPredictions, scored.size()); ++i) {
+            predicted.push_back(std::move(scored[i].second));
+        }
+    }
 
     std::vector<Candidate> taken;
     for (const auto& word : predicted) {

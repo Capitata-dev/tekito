@@ -229,6 +229,11 @@ std::wstring WithoutReference(std::wstring sense, std::vector<std::wstring>& tar
 }  // namespace
 
 bool MeaningDictionary::Open(const std::filesystem::path& dataRoot) noexcept {
+    {
+        std::lock_guard lock(cacheMutex_);
+        cache_.clear();
+        cacheLru_.clear();
+    }
     slang_.Open(FindDataPack(dataRoot, L"japanese-slang") / L"meanings.tsv");
     wiktionary_.Open(FindDataPack(dataRoot, L"japanese-wiktionary") / L"meanings.tsv");
     wordnet_.Open(FindDataPack(dataRoot, L"japanese-wordnet") / L"meanings.tsv");
@@ -243,13 +248,44 @@ std::optional<Meaning> MeaningDictionary::Lookup(std::wstring_view text, std::ws
                                                  MeaningLanguage language) const {
     if (text.empty()) return std::nullopt;
     try {
+        std::wstring cacheKey;
+        cacheKey.reserve(text.size() + reading.size() + 3);
+        cacheKey.push_back(static_cast<wchar_t>(L'0' + static_cast<int>(language)));
+        cacheKey.push_back(L'\x1F');
+        cacheKey.append(text);
+        cacheKey.push_back(L'\x1F');
+        cacheKey.append(reading);
+        {
+            std::lock_guard lock(cacheMutex_);
+            if (const auto it = cache_.find(cacheKey); it != cache_.end()) {
+                cacheLru_.splice(cacheLru_.begin(), cacheLru_, it->second.lruIt);
+                return it->second.meaning;
+            }
+        }
+
+        auto storeCache = [&](std::optional<Meaning> result) -> std::optional<Meaning> {
+            constexpr std::size_t kMaxCacheEntries = 1024;
+            std::lock_guard lock(cacheMutex_);
+            if (const auto it = cache_.find(cacheKey); it != cache_.end()) {
+                cacheLru_.splice(cacheLru_.begin(), cacheLru_, it->second.lruIt);
+                return result;
+            }
+            if (cache_.size() >= kMaxCacheEntries && !cacheLru_.empty()) {
+                cache_.erase(cacheLru_.back());
+                cacheLru_.pop_back();
+            }
+            cacheLru_.push_front(cacheKey);
+            cache_.emplace(std::move(cacheKey), CacheEntry{result, cacheLru_.begin()});
+            return result;
+        };
+
         if (IsLatinWord(text)) {
             // Single Latin letters ("a", "i", "x", "s") produce noisy unit /
             // abbreviation / slang popups while typing the first letter of a word.
             const std::size_t letters = static_cast<std::size_t>(
                 std::count_if(text.begin(), text.end(), [](wchar_t c) { return c != L' '; }));
             if (letters < 2) return std::nullopt;
-            if (text.size() > kMaxEnglishWord) return Latin(text, language);
+            if (text.size() > kMaxEnglishWord) return storeCache(Latin(text, language));
             std::wstring lower(text);
             for (wchar_t& c : lower) c = c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c;
             const auto forms = FormsOf(lower);
@@ -265,7 +301,7 @@ std::optional<Meaning> MeaningDictionary::Lookup(std::wstring_view text, std::ws
                         return false;
                     });
                 }
-                return meaning;
+                return storeCache(std::move(meaning));
             }
             // Another form of a word (went, called, players): that word's
             // meaning, with the form.
@@ -274,10 +310,10 @@ std::optional<Meaning> MeaningDictionary::Lookup(std::wstring_view text, std::ws
                     meaning->headword = std::wstring(text);
                     meaning->base = base;
                     meaning->form = form;
-                    return meaning;
+                    return storeCache(std::move(meaning));
                 }
             }
-            return std::nullopt;
+            return storeCache(std::nullopt);
         }
         // Single kana characters ("あ", "か", "は", "イ") are particles or
         // in-progress typing rather than dictionary lookups; keep single kanji
@@ -287,11 +323,12 @@ std::optional<Meaning> MeaningDictionary::Lookup(std::wstring_view text, std::ws
         if (language == MeaningLanguage::English) {
             // Keep English UI consistent: never fall back to Japanese-language
             // glosses when no English entry exists.
-            return Japanese(japaneseInEnglish_, text, hiragana);
+            return storeCache(Japanese(japaneseInEnglish_, text, hiragana));
         }
         for (const SortedTsv* source : {&slang_, &wiktionary_, &wordnet_}) {
-            if (auto meaning = Japanese(*source, text, hiragana)) return meaning;
+            if (auto meaning = Japanese(*source, text, hiragana)) return storeCache(std::move(meaning));
         }
+        return storeCache(std::nullopt);
     } catch (...) {
     }
     return std::nullopt;
@@ -328,6 +365,7 @@ std::optional<Meaning> MeaningDictionary::Japanese(const SortedTsv& source, std:
     // stem keeps a character that is not hiragana: kana alone is too
     // ambiguous to cut (はしった is not はし).
     for (const bool strict : {true, false}) {
+        if (strict && reading.empty()) continue;
         if (auto meaning = find(text, reading, strict)) return meaning;
         std::wstring stem(text);
         std::wstring stemReading(reading);
@@ -337,6 +375,7 @@ std::optional<Meaning> MeaningDictionary::Japanese(const SortedTsv& source, std:
             stem.pop_back();
             ++droppedCount;
             if (!stemReading.empty() && stemReading.back() == dropped) stemReading.pop_back(); else stemReading.clear();
+            if (strict && stemReading.empty()) break;
             if (std::all_of(stem.begin(), stem.end(), IsHiragana)) break;
             for (const wchar_t ending : EndingsForDropped(dropped, droppedCount == 1)) {
                 const std::wstring form = stem + ending;

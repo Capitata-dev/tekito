@@ -59,4 +59,28 @@ std::optional<std::wstring> EnglishSpelling::Recheck(std::wstring_view word, std
     return engine_.Recheck(word, before, after);
 }
 
+std::optional<std::wstring> EnglishSpelling::UserForm(std::wstring_view typed) const {
+    if (typed.empty()) return std::nullopt;
+    ConversionRequest request;
+    request.rawText = std::wstring(typed);
+    request.context.sentenceStart = false;
+    request.capitalization.origin = CapitalizationOrigin::UserTyped;
+    request.options.spelling = variety_;
+    request.options.correctionEnabled = false;
+    request.options.commonMisspellingsEnabled = false;
+    request.options.spacelessEnglish = false;
+    request.options.completionEnabled = false;
+    request.options.contextSuggestionsEnabled = false;
+    const auto candidates = engine_.Convert(request).candidates;
+    for (const auto& candidate : candidates) {
+        if ((candidate.sourceFlags & CandidateSourceUserDictionary) == 0) continue;
+        if (candidate.text.empty() || !SameIgnoringCase(candidate.text, typed)) continue;
+        const bool isOverride = !candidate.isOriginal &&
+                                (candidate.policyFlags & (CandidatePolicyCorrect | CandidatePolicyNormalize)) != 0;
+        const bool isProtected = candidate.isProtected || (candidate.policyFlags & CandidatePolicyProtect) != 0;
+        if (isOverride || isProtected) return candidate.text;
+    }
+    return std::nullopt;
+}
+
 }  // namespace tekito

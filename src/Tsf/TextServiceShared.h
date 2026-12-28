@@ -35,19 +35,25 @@ constexpr GUID kGuidPropInputScope = {0x1713dd5a,
                                       0x4a5b,
                                       {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
 
-// Fields where correcting words would be wrong or unsafe: secrets, and
-// fields that hold addresses, numbers, paths or code rather than prose.
-inline bool IsPassThroughInputScope(InputScope scope) {
+// Security-sensitive fields (passwords and PINs) where every mode stays off.
+inline bool IsPasswordOrPinInputScope(InputScope scope) {
     switch (scope) {
     case IS_PASSWORD:
     case IS_NUMERIC_PASSWORD:
     case IS_NUMERIC_PIN:
     case IS_ALPHANUMERIC_PIN:
     case IS_ALPHANUMERIC_PIN_SET:
-    case IS_URL:
-    case IS_EMAIL_USERNAME:
-    case IS_EMAIL_SMTPEMAILADDRESS:
-    case IS_LOGINNAME:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Numeric, date/time, phone, and machine-syntax fields where Japanese kana
+// conversion stays off so half-width digits and ASCII pass straight through.
+inline bool IsJapanesePassThroughInputScope(InputScope scope) {
+    if (IsPasswordOrPinInputScope(scope)) return true;
+    switch (scope) {
     case IS_DIGITS:
     case IS_NUMBER:
     case IS_NUMBER_FULLWIDTH:
@@ -64,8 +70,6 @@ inline bool IsPassThroughInputScope(InputScope scope) {
     case IS_TIME_FULLTIME:
     case IS_TIME_HOUR:
     case IS_TIME_MINORSEC:
-    case IS_FILE_FULLFILEPATH:
-    case IS_FILE_FILENAME:
     case IS_REGULAREXPRESSION:
     case IS_SRGS:
     case IS_XML:
@@ -209,29 +213,16 @@ inline bool ContextIsPrivate(ITfContext* context, TfEditCookie editCookie) {
     return std::find(scopes.begin(), scopes.end(), IS_PRIVATE) != scopes.end();
 }
 
+// English Auto does not switch behavior by email/URL field type: only
+// password and PIN fields (plus app-disabled compartments) pass through.
 inline bool ContextHasPassThroughInputScope(ITfContext* context, TfEditCookie editCookie) {
     const auto scopes = ContextInputScopes(context, editCookie);
-    return std::any_of(scopes.begin(), scopes.end(), IsPassThroughInputScope);
+    return std::any_of(scopes.begin(), scopes.end(), IsPasswordOrPinInputScope);
 }
 
-// Japanese is typed in more fields than English is corrected in: a
-// browser's address bar (a URL field) searches in Japanese, and addresses,
-// user names and file names may be Japanese too.
 inline bool ContextHasJapanesePassThroughInputScope(ITfContext* context, TfEditCookie editCookie) {
     const auto scopes = ContextInputScopes(context, editCookie);
-    return std::any_of(scopes.begin(), scopes.end(), [](InputScope scope) {
-        switch (scope) {
-        case IS_URL:
-        case IS_EMAIL_USERNAME:
-        case IS_EMAIL_SMTPEMAILADDRESS:
-        case IS_LOGINNAME:
-        case IS_FILE_FULLFILEPATH:
-        case IS_FILE_FILENAME:
-            return false;
-        default:
-            return IsPassThroughInputScope(scope);
-        }
-    });
+    return std::any_of(scopes.begin(), scopes.end(), IsJapanesePassThroughInputScope);
 }
 
 // A field for katakana (a furigana field) types katakana.
@@ -243,11 +234,28 @@ inline std::optional<japanese::KanaForm> FieldKanaForm(ITfContext* context, TfEd
     return std::nullopt;
 }
 
-// No document, or one the application marks read-only: keys are not ours.
+// No document, one the application marks read-only, or one where the
+// application disabled input methods via standard TSF compartments
+// (GUID_COMPARTMENT_KEYBOARD_DISABLED / GUID_COMPARTMENT_EMPTYCONTEXT, as
+// Chromium/Edge set on password fields): keys are not ours.
 inline bool IsReadOnly(ITfContext* context) {
     if (!context) return true;
     TF_STATUS status{};
-    return SUCCEEDED(context->GetStatus(&status)) && (status.dwDynamicFlags & TF_SD_READONLY) != 0;
+    if (SUCCEEDED(context->GetStatus(&status)) && (status.dwDynamicFlags & TF_SD_READONLY) != 0) {
+        return true;
+    }
+    if (IsCompartmentSet(context, GUID_COMPARTMENT_KEYBOARD_DISABLED) ||
+        IsCompartmentSet(context, GUID_COMPARTMENT_EMPTYCONTEXT)) {
+        return true;
+    }
+    ComPtr<ITfDocumentMgr> docMgr;
+    if (SUCCEEDED(context->GetDocumentMgr(docMgr.Put())) && docMgr) {
+        if (IsCompartmentSet(docMgr.Get(), GUID_COMPARTMENT_KEYBOARD_DISABLED) ||
+            IsCompartmentSet(docMgr.Get(), GUID_COMPARTMENT_EMPTYCONTEXT)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 inline bool FocusIsClassicPasswordEdit() {

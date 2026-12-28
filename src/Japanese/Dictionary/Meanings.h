@@ -4,9 +4,12 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <list>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace tekito::japanese {
@@ -81,6 +84,14 @@ private:
     SortedTsv englishInJapanese_;
     SortedTsv japaneseInEnglish_;
     SortedTsv forms_;
+
+    struct CacheEntry {
+        std::optional<Meaning> meaning;
+        std::list<std::wstring>::iterator lruIt;
+    };
+    mutable std::mutex cacheMutex_;
+    mutable std::list<std::wstring> cacheLru_;
+    mutable std::unordered_map<std::wstring, CacheEntry> cache_;
 };
 
 }  // namespace tekito::japanese

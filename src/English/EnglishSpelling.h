@@ -42,6 +42,10 @@ public:
     // does (enough tim to: time): the word meant, or nothing when it fits.
     [[nodiscard]] std::optional<std::wstring> Recheck(std::wstring_view word, std::wstring_view before,
                                                       std::wstring_view after) const;
+    // Returns the user's explicitly registered spelling/casing for `typed`
+    // from the English User Dictionary when present (so user-defined casing
+    // takes precedence over built-in written-forms in Mix as well as Auto).
+    [[nodiscard]] std::optional<std::wstring> UserForm(std::wstring_view typed) const;
     // American or British, as English Auto spells (AutoSettings::spelling, MixSettings::englishSpelling).
     void SetVariety(EnglishVariety variety) noexcept { variety_ = variety; }
 

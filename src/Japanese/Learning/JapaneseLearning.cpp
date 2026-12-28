@@ -22,12 +22,14 @@ bool JapaneseLearningStore::Forget(std::wstring_view reading, std::wstring_view 
     const auto it = entries_.find(Key(reading, surface));
     if (it == entries_.end()) return false;
     entries_.erase(it);
+    dirty_ = true;
     return true;
 }
 
 void JapaneseLearningStore::RecordChoice(std::wstring_view reading, std::wstring_view chosen,
                                          std::wstring_view shownFirst) {
     if (reading.empty() || chosen.empty()) return;
+    dirty_ = true;
     auto& entry = entries_[Key(reading, chosen)];
     if (entry.reading.empty()) {
         entry.reading = reading;
@@ -122,6 +124,7 @@ std::vector<JapaneseLearningEntry> JapaneseLearningStore::Entries() const {
 }
 
 void JapaneseLearningStore::Clear() noexcept {
+    if (!entries_.empty() || !languages_.empty()) dirty_ = true;
     entries_.clear();
     languages_.clear();
     clock_ = 0;
@@ -129,6 +132,7 @@ void JapaneseLearningStore::Clear() noexcept {
 
 void JapaneseLearningStore::RecordLanguage(std::wstring_view keys, bool english) {
     if (keys.empty()) return;
+    dirty_ = true;
     auto& correction = languages_[std::wstring(keys)];
     correction.keys = keys;
     // A correction the other way starts again from it.
@@ -153,6 +157,7 @@ bool JapaneseLearningStore::ForgetLanguage(std::wstring_view keys) {
     const auto it = languages_.find(keys);
     if (it == languages_.end()) return false;
     languages_.erase(it);
+    dirty_ = true;
     return true;
 }
 

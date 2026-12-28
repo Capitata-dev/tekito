@@ -15,11 +15,15 @@
 #include "Ai/AiJudge.h"
 #include "Attribution/ChunkJudge.h"
 #include "Japanese/Conversion/EnglishTies.h"
+#include "English/CandidateEngine.h"
+#include "English/EnglishSpelling.h"
 #include "English/RankingData.h"
+#include "English/UserDictionary.h"
 #include "Japanese/Text/KanaText.h"
 #include "Japanese/Text/KanjiSets.h"
 #include "Japanese/Dictionary/Meanings.h"
 #include "Japanese/Dictionary/PostalCodes.h"
+#include "Japanese/Romaji/RomajiReader.h"
 #include "Japanese/Romaji/RomajiTable.h"
 #include "Japanese/Conversion/SentenceReranker.h"
 #include "Foundation/NeuralMath.h"
@@ -1823,6 +1827,50 @@ void TestMixedTyping(const RomajiTable& table, const MiniPack& pack) {
         std::wstring shown;
         for (const auto& segment : composer.Segments()) shown += segment.text;
         RequireText(shown, L"APIs", "letters that make no syllable stay with the English");
+    }
+    composer.Clear();
+    {
+        // Mix omits IsAddressTyping bypasses and relies on general lexical token
+        // rules: emails and URLs stay lowercase at sentence start while plain
+        // English words capitalize at sentence start.
+        composer.ForgetContext();
+        composer.SetSentenceStart(true);
+        Type(composer, L"kanta@example.com");
+        composer.Convert();
+        RequireText(composer.Commit(), L"kanta@example.com",
+                    "Mix keeps email address lowercase at sentence start without IsAddressTyping bypass");
+
+        composer.ForgetContext();
+        composer.SetSentenceStart(true);
+        Type(composer, L"https://example.com/");
+        composer.Convert();
+        RequireText(composer.Commit(), L"https://example.com/",
+                    "Mix keeps URL lowercase at sentence start without IsAddressTyping bypass");
+
+        // User dictionary casing overrides built-in written-forms in Mix too.
+        tekito::UserDictionary mixUserDict;
+        Require(mixUserDict.Add({1, L"api", L"Api", tekito::CandidatePolicyCorrect}),
+                "Mix user dictionary accepts custom casing override");
+        Require(mixUserDict.Add({2, L"url", L"url", tekito::CandidatePolicyProtect}),
+                "Mix user dictionary accepts protected lowercase override");
+        const tekito::CandidateEngine mixUserEngine(mixUserDict);
+        const tekito::EnglishSpelling mixUserSpelling(mixUserEngine);
+        composer.SetEnglishSpelling(&mixUserSpelling);
+
+        composer.ForgetContext();
+        composer.SetSentenceStart(true);
+        Type(composer, L"api");
+        composer.Convert();
+        RequireText(composer.Commit(), L"Api",
+                    "Mix prefers English user dictionary casing (Api) over built-in written-form (API)");
+
+        composer.ForgetContext();
+        composer.SetSentenceStart(true);
+        Type(composer, L"url");
+        composer.Convert();
+        RequireText(composer.Commit(), L"url",
+                    "Mix respects protected lowercase English user dictionary entry (url) at sentence start");
+        composer.SetEnglishSpelling(nullptr);
     }
     composer.Clear();
     {
@@ -4414,6 +4462,18 @@ void TestReconstructLearnerAndDictOverhaul(const RomajiTable& table, const MiniP
         (void)learner.OnCommit(L"さい", L"最", 1500);
         (void)learner.OnCommit(L"こう", L"高", 1800);
         Require(!learner.OnBoundary(2000).has_value(), "retyping identical discarded surface is ignored");
+
+        // Backspace on a UTF-16 surrogate pair (e.g. Ext-B kanji 𠮷 = U+20BB7)
+        // removes the entire code point without leaving a dangling high surrogate.
+        const std::wstring yoshiWithSurrogate = {L'再', static_cast<wchar_t>(0xD842), static_cast<wchar_t>(0xDFB7)};
+        learner.OnCancelComposition(L"さいこう", 1000);
+        (void)learner.OnCommit(L"さいど", yoshiWithSurrogate, 1500);
+        learner.OnBackspace(1600);
+        (void)learner.OnCommit(L"こうせい", L"校正", 2000);
+        learner.OnBackspace(2100);
+        const auto learned = learner.OnBoundary(2500);
+        Require(learned.has_value() && learned->reading == L"さいこう" && learned->surface == L"再校",
+                "backspacing a UTF-16 surrogate pair removes both code units cleanly");
     }
     // 6. Flexible readings & UserWordAction::Auto contextual dictionary entries
     {
@@ -4721,6 +4781,122 @@ void TestChaoticUserJourneys(const RomajiTable& table, const MiniPack& pack) {
     }
 }
 
+void TestJaMixBoost(const RomajiTable& table, const MiniPack& pack) {
+    // 1. JapaneseDictionary::ForEachCommonPrefix & HasLongerPrefix equivalence.
+    {
+        const auto codes = pack.dictionary.Encode(L"きかいが");
+        std::vector<std::tuple<std::size_t, std::uint32_t, std::wstring>> viaOld, viaNew;
+        pack.dictionary.CommonPrefixSearch(codes, [&](std::size_t len, std::uint32_t rec) {
+            const auto part = std::wstring_view(L"きかいが").substr(0, len);
+            pack.dictionary.ForEachWord(rec, [&](const tekito::japanese::DictionaryWord& w) {
+                viaOld.emplace_back(len, rec, pack.dictionary.Surface(w, part));
+            });
+        });
+        pack.dictionary.ForEachCommonPrefix(codes, [&](std::size_t len, std::uint32_t rec, auto&& visitWords) {
+            const auto part = std::wstring_view(L"きかいが").substr(0, len);
+            visitWords([&](const tekito::japanese::DictionaryWord& w) {
+                viaNew.emplace_back(len, rec, pack.dictionary.Surface(w, part));
+            });
+        });
+        Require(viaOld == viaNew, "ForEachCommonPrefix matches CommonPrefixSearch + ForEachWord exactly");
+        Require(pack.dictionary.HasLongerPrefix(pack.dictionary.Encode(L"きか")),
+                "HasLongerPrefix finds きかい from きか");
+        Require(!pack.dictionary.HasLongerPrefix(pack.dictionary.Encode(L"きかいがとまるよ")),
+                "HasLongerPrefix is false for unknown prefix");
+    }
+
+    // 2. ReadRomajiKana and ReadRomajiReadable equivalence with ReadRomaji.
+    {
+        for (const std::wstring_view sample :
+             {L"kyouha", L"gakkou", L"kantan", L"shinnjinn", L"meetingde", L"fixshitanode", L"abc"}) {
+            std::wstring expectedAll;
+            std::wstring expectedReadable;
+            std::vector<std::size_t> expectedKeys;
+            bool stopped = false;
+            for (const auto& tok : tekito::japanese::ReadRomaji(table, sample)) {
+                expectedAll += tok.kana;
+                if (!stopped) {
+                    if (tok.leftover) {
+                        stopped = true;
+                    } else {
+                        expectedReadable += tok.kana;
+                        expectedKeys.push_back(tok.keys);
+                    }
+                }
+            }
+            std::wstring fastAll;
+            tekito::japanese::ReadRomajiKana(table, sample, fastAll);
+            RequireText(fastAll, expectedAll, "ReadRomajiKana matches ReadRomaji");
+            std::wstring fastReadable;
+            std::vector<std::size_t> fastKeys;
+            tekito::japanese::ReadRomajiReadable(table, sample, [&](std::size_t kc, std::wstring_view k) {
+                fastKeys.push_back(kc);
+                fastReadable += k;
+            });
+            RequireText(fastReadable, expectedReadable, "ReadRomajiReadable kana matches ReadRomaji");
+            Require(fastKeys == expectedKeys, "ReadRomajiReadable key counts match ReadRomaji");
+        }
+    }
+
+    // 3. ChunkJudge Split DP, ForeignLetters guard, and JudgeSentence Recheck safety.
+    {
+        tekito::PreloadDefaultEngineData();
+        const auto engine = tekito::CreateDefaultConversionEngine();
+        Require(engine != nullptr, "English Auto loads for Mix boost tests");
+        const tekito::EnglishSpelling spelling(*engine);
+        const tekito::ExternalFrequencyProvider scores(tekito::ExternalFrequencyProvider::DefaultPath());
+        const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+        const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);
+        tekito::japanese::ChunkJudge judge(table, converter, &keys, scores, nullptr);
+        UseTestWeights(judge);
+
+        // 3-letter unreadable English + Japanese particle splits cleanly.
+        const auto bugha = judge.Split(L"bugha");
+        Require(bugha.has_value() && bugha->size() == 2 && (*bugha)[0].english && (*bugha)[0].text == L"bug" &&
+                    !(*bugha)[1].english && (*bugha)[1].text == L"は",
+                "Split handles 3-letter unreadable English + particle (bugha -> bug + は)");
+
+        // ForeignLetters guard prevents splitting English typo "performace" into "perfor" + "ませ",
+        // and spelling corrects it to "performance".
+        Require(!judge.Split(L"performace").has_value(), "performace does not split into perfor + ませ");
+        const auto perf = judge.Judge(L"performace", 0, true, &spelling);
+        Require(perf.english && perf.written == L"performance", "performace corrects to performance");
+
+        // Clean English+Japanese split is not hijacked by English spell-correction ("documenting").
+        const auto docni = judge.Judge(L"documentni", 0, true, &spelling);
+        Require(!docni.english, "documentni is not hijacked into documenting");
+        const auto docSplit = judge.Split(L"documentni");
+        Require(docSplit.has_value() && docSplit->size() == 2 && (*docSplit)[0].english &&
+                    (*docSplit)[0].text == L"document" && !(*docSplit)[1].english && (*docSplit)[1].text == L"に",
+                "documentni splits cleanly into document + に");
+
+        // JudgeSentence does not auto-overwrite real known English words via Recheck.
+        for (const std::vector<std::wstring>& sent : std::vector<std::vector<std::wstring>>{
+                 {L"we", L"met", L"at", L"the", L"cafe"},
+                 {L"please", L"bake", L"a", L"cake"},
+                 {L"check", L"the", L"same", L"node"},
+                 {L"do", L"not", L"be", L"late"}}) {
+            const auto judged = judge.JudgeSentence(sent, &spelling);
+            Require(judged.size() == sent.size(), "JudgeSentence returns one judgement per chunk");
+            for (std::size_t i = 0; i < sent.size(); ++i) {
+                Require(judged[i].english, "English sentence stays English");
+                RequireText(judged[i].written, sent[i], "known English word is not auto-overwritten by Recheck");
+            }
+        }
+
+        // Post-English standalone 1-kana particle stays hiragana ("upload" + "ni" -> "uploadに").
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        for (wchar_t c : std::wstring_view(L"upload")) mix.Insert(c);
+        mix.Convert();
+        for (wchar_t c : std::wstring_view(L"ni")) mix.Insert(c);
+        mix.Convert();
+        const std::wstring committed = mix.Commit();
+        RequireText(committed, L"uploadに", "standalone post-English particle stays hiragana (not 2)");
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -4773,6 +4949,7 @@ int main(int argc, char** argv) {
     TestCandidateScrollAndOrdering(*table, *pack);
     TestReconstructLearnerAndDictOverhaul(*table, *pack);
     TestChaoticUserJourneys(*table, *pack);
+    TestJaMixBoost(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

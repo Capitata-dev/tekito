@@ -288,8 +288,16 @@ void SpecialConversions::Parse(std::string_view text) {
         if (section == L"era") {
             // key: the era's name, value: the day it began (yyyy-mm-dd).
             int year = 0, month = 0, day = 0;
-            if (std::swscanf(value.c_str(), L"%d-%d-%d", &year, &month, &day) == 3) {
-                eras_.push_back({year * 10000 + month * 100 + day, std::move(key)});
+            const auto d1 = value.find(L'-');
+            const auto d2 = d1 == std::wstring::npos ? std::wstring::npos : value.find(L'-', d1 + 1);
+            if (d1 != std::wstring::npos && d2 != std::wstring::npos) {
+                try {
+                    year = std::stoi(value.substr(0, d1));
+                    month = std::stoi(value.substr(d1 + 1, d2 - d1 - 1));
+                    day = std::stoi(value.substr(d2 + 1));
+                    eras_.push_back({year * 10000 + month * 100 + day, std::move(key)});
+                } catch (...) {
+                }
             }
             continue;
         }

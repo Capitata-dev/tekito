@@ -2,6 +2,8 @@
 #include "Japanese/Composition/ComposerShared.h"
 #include "Japanese/Text/Particles.h"
 
+#include <unordered_map>
+
 // Mix: what shows while a chunk is typed: its letters, English run into
 // Japanese as Space will split it, and the live conversion.
 
@@ -116,7 +118,14 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
         // An n at the end of what is shown is ん when a key came after it
         // (kakunin then s: かくにん), as the reading has it.
         const bool nTaken = pending > 0 || !marks.empty();
+        std::unordered_map<std::wstring, std::optional<std::wstring>> kanaMemo;
+        std::unordered_map<std::wstring, std::optional<std::vector<ChunkJudge::Piece>>> splitMemo;
         const auto kanaOf = [&](std::wstring_view part, bool atEnd = false) -> std::optional<std::wstring> {
+            std::wstring memoKey;
+            memoKey.reserve(part.size() + 1);
+            memoKey.push_back(atEnd ? L'1' : L'0');
+            memoKey.append(part);
+            if (const auto it = kanaMemo.find(memoKey); it != kanaMemo.end()) return it->second;
             std::wstring kana;
             const auto tokens = ReadRomaji(*table_, part);
             for (std::size_t t = 0; t < tokens.size(); ++t) {
@@ -126,11 +135,19 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
                         kana += L'\u3093';
                         continue;
                     }
+                    kanaMemo.emplace(std::move(memoKey), std::nullopt);
                     return std::nullopt;
                 }
                 kana += token.kana;
             }
-            return ApplyTypingStyle(kana);
+            auto styled = ApplyTypingStyle(kana);
+            kanaMemo.emplace(std::move(memoKey), styled);
+            return styled;
+        };
+        const auto splitOf = [&](std::wstring_view part) -> const std::optional<std::vector<ChunkJudge::Piece>>& {
+            std::wstring memoKey(part);
+            if (const auto it = splitMemo.find(memoKey); it != splitMemo.end()) return it->second;
+            return splitMemo.emplace(std::move(memoKey), chunkJudge_->Split(part)).first->second;
         };
         std::wstring text;
         bool english = false, japanese = false, ok = true;
@@ -165,8 +182,8 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
                         const std::wstring tail = last && marks.empty() ? keys.substr(keys.size() - pending) : std::wstring{};
                         if (!chunkJudge_->MayStartEnglishWord(rest + tail)) continue;
                         const std::wstring_view head = run.substr(0, cut);
-                        if (auto pieces = chunkJudge_->Split(head)) {
-                            found = std::move(*pieces);
+                        if (const auto& pieces = splitOf(head)) {
+                            found = *pieces;
                         } else if (const auto kana = kanaOf(head)) {
                             found.push_back({false, std::wstring(head), *kana});
                         } else {
@@ -180,8 +197,8 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
                         const std::wstring rest(run.substr(cut));
                         if (kanaOf(rest)) continue;
                         const std::wstring_view head = run.substr(0, cut);
-                        if (auto headPieces = chunkJudge_->Split(head)) {
-                            found = std::move(*headPieces);
+                        if (const auto& headPieces = splitOf(head)) {
+                            found = *headPieces;
                         } else if (const auto kana = kanaOf(head)) {
                             found.push_back({false, std::wstring(head), *kana});
                         } else {
@@ -198,15 +215,15 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
                 if (last && marks.empty() && leftoverAtEnd) {
                     const std::wstring tail = keys.substr(keys.size() - pending);
                     for (std::size_t k = tail.size(); k > 0 && parts.empty(); --k) {
-                        auto pieces = chunkJudge_->Split(std::wstring(run) + tail.substr(0, k));
+                        const auto& pieces = splitOf(std::wstring(run) + tail.substr(0, k));
                         if (!pieces || pieces->empty() || !pieces->back().english) continue;
-                        parts = std::move(*pieces);
+                        parts = *pieces;
                         tailTaken = k;
                     }
                 }
                 if (!parts.empty()) {
-                } else if (auto pieces = chunkJudge_->Split(run)) {
-                    parts = std::move(*pieces);
+                } else if (const auto& pieces = splitOf(run)) {
+                    parts = *pieces;
                 } else if (last && leftoverAtEnd && !(parts = englishAtEnd()).empty()) {
                 } else if (const auto kana = kanaOf(run, last)) {
                     parts.push_back({false, std::wstring(run), *kana});
@@ -218,8 +235,8 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
                     for (std::size_t cut = run.size() - 1; cut >= kShortest && cut + kTyping >= run.size(); --cut) {
                         const auto rest = kanaOf(run.substr(cut), last);
                         if (!rest) continue;
-                        if (auto cutPieces = chunkJudge_->Split(run.substr(0, cut))) {
-                            parts = std::move(*cutPieces);
+                        if (const auto& cutPieces = splitOf(run.substr(0, cut))) {
+                            parts = *cutPieces;
                             parts.push_back({false, std::wstring(run.substr(cut)), *rest});
                             break;
                         }

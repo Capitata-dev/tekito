@@ -12,8 +12,10 @@ tekito_module(tekito_english
         ExternalLexiconProvider.cpp
         ExternalRankingProviders.cpp
         ExternalSlangProvider.cpp
+        HomophoneIndex.cpp
         LexiconProvider.cpp
         MisspellingProvider.cpp
+        PairContext.cpp
         PhraseModel.cpp
         PolicyEngine.cpp
         RunTogether.cpp

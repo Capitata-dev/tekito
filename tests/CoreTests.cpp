@@ -2,6 +2,8 @@
 #include "English/CandidateRanker.h"
 #include "English/CandidateEngine.h"
 #include "Foundation/DataPacks.h"
+#include "Foundation/KeyboardGeometry.h"
+#include "Foundation/KeyboardLayoutParser.h"
 #include "English/ExternalLexiconProvider.h"
 #include "English/ExternalSlangProvider.h"
 #include "English/ExternalRankingProviders.h"
@@ -213,6 +215,25 @@ void TestSpaceBoundaryAndAutoApplyPolicy() {
     state.BeginOrUpdate(L"Hallo", correctionCandidates);
     Require(state.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal).text == L"Hello.",
             "punctuation uses the same auto-apply policy");
+
+    // A top-ranked Wikipedia misspelling (e.g. adress -> address) must not be
+    // bypassed on punctuation in favor of a lower-ranked edit neighbor (dress).
+    const std::vector<tekito::Candidate> misspellingWithNeighbor{
+        {L"address", tekito::SemanticLabel::None, false, 100.0, false,
+         tekito::CandidatePolicyCorrect, tekito::CandidateSourceWikipediaMisspelling},
+        {L"dress", tekito::SemanticLabel::None, false, 95.0, false,
+         tekito::CandidatePolicyCorrect, tekito::CandidateSourceExtraCharacter},
+        {L"adress", tekito::SemanticLabel::Original, true},
+    };
+    state.BeginOrUpdate(L"adress", misspellingWithNeighbor);
+    Require(state.OnSpace().text == L"address ",
+            "Space picks top-ranked misspelling correction (adress -> address)");
+    state.BeginOrUpdate(L"adress", misspellingWithNeighbor);
+    Require(state.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal).text == L"address.",
+            "punctuation picks the same top-ranked misspelling correction as Space (adress. -> address.)");
+    state.BeginOrUpdate(L"adress", misspellingWithNeighbor);
+    Require(state.OnPunctuation(L',', tekito::PunctuationRole::ClauseSeparator).text == L"address,",
+            "comma picks the same top-ranked misspelling correction as Space (adress, -> address,)");
 
     state.BeginOrUpdate(L"Hallo", correctionCandidates);
     Require(state.OnEnter().text == L"Hallo", "Enter commits the word as shown and adds nothing");
@@ -755,8 +776,9 @@ void TestEnglishTyping() {
         typing.SetEngine(&engine);
         StringDocument document;
         type(typing, document, L"hi");
-        Require(document.composition == L"Hi" && document.listShown, "a word at the start gets its capital, with the list");
-        Require(typing.RawText() == L"Hi", "the word is kept as typed");
+        Require(document.composition == L"hi" && document.listShown,
+                "a word at the start stays as typed while composing, with the list");
+        Require(typing.RawText() == L"hi", "the word is kept as typed");
         Require(typing.Handle(document, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken &&
                     typing.Handle(document, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken,
                 "Backspace takes the letters");
@@ -764,19 +786,105 @@ void TestEnglishTyping() {
                 "and the word ends once it is empty");
     }
     {
+        // Sentence-start capitalization applies at Space/punctuation boundaries
+        // rather than on the first keystroke, so emails and URLs at line start
+        // stay lowercase without any field-type or address detection (A3).
+        const tekito::BuiltinLexiconProvider builtin;
+        const tekito::CandidateEngine builtinEngine(builtin);
         tekito::EnglishTyping typing;
-        typing.SetEngine(&engine);
+        typing.SetEngine(&builtinEngine);
+
+        StringDocument sentenceDoc;
+        type(typing, sentenceDoc, L"hello");
+        Require(sentenceDoc.composition == L"hello",
+                "sentence-start word stays lowercase while composing");
+        Require(typing.Handle(sentenceDoc, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    sentenceDoc.composition == L"Hello ",
+                "Space applies sentence-start capitalization");
+        Require(typing.Handle(sentenceDoc, input(Kind::Backspace)) == tekito::EnglishOutcome::Taken &&
+                    sentenceDoc.composition == L"hello",
+                "Backspace restores lowercase after sentence-start capitalization");
+
+        typing.Reset();
+        StringDocument emailDoc;
+        type(typing, emailDoc, L"kanta@example.com");
+        Require(emailDoc.text + emailDoc.composition == L"kanta@example.com",
+                "email address at line start stays lowercase");
+
+        typing.Reset();
+        StringDocument dottedEmailDoc;
+        type(typing, dottedEmailDoc, L"kanta.sekiguchi@example.com");
+        Require(dottedEmailDoc.text + dottedEmailDoc.composition == L"kanta.sekiguchi@example.com",
+                "dotted email address at line start stays lowercase");
+
+        typing.Reset();
+        StringDocument urlDoc;
+        type(typing, urlDoc, L"https://example.com/");
+        Require(urlDoc.text + urlDoc.composition == L"https://example.com/",
+                "URL at line start stays lowercase");
+    }
+    {
+        // User dictionary casing overrides built-in written-forms (e.g. api -> Api,
+        // or protected lowercase api) even over built-in API and at sentence start.
+        tekito::UserDictionary userDict;
+        Require(userDict.Add({1, L"api", L"Api", tekito::CandidatePolicyCorrect}),
+                "user dictionary accepts custom casing override");
+        Require(userDict.Add({2, L"url", L"url", tekito::CandidatePolicyProtect}),
+                "user dictionary accepts protected lowercase word");
+        const tekito::CandidateEngine userEngine(userDict);
+
+        tekito::ConversionRequest req;
+        req.rawText = L"api";
+        req.context.sentenceStart = false;
+        auto res = userEngine.Convert(req);
+        Require(!res.candidates.empty() && res.candidates.front().text == L"Api",
+                "user dictionary casing (Api) takes precedence over built-in written-form (API)");
+
+        req.rawText = L"url";
+        req.context.sentenceStart = true;
+        res = userEngine.Convert(req);
+        Require(!res.candidates.empty() && res.candidates.front().text == L"url",
+                "protected user dictionary word (url) stays lowercase at #1 even at sentence start");
+    }
+    {
+        // Reset() must clear markFixShown_ so switching fields after a
+        // period-corrected word cannot corrupt unrelated text ending in it.
+        const tekito::BuiltinLexiconProvider builtin;
+        const tekito::CandidateEngine builtinEngine(builtin);
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&builtinEngine);
+        StringDocument firstField;
+        firstField.text = L"see ";
+        type(typing, firstField, L"hallo.");
+        Require(firstField.text == L"see hello.", "period corrects hallo. to hello.");
+        typing.Reset();
+
+        StringDocument secondField;
+        secondField.text = L"hello.";
+        type(typing, secondField, L"a");
+        Require(secondField.text == L"hello.a",
+                "Reset clears pending markFixShown_ so unrelated text is never reverted");
+    }
+    {
+        const tekito::BuiltinLexiconProvider builtin;
+        const tekito::CandidateEngine builtinEngine(builtin);
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&builtinEngine);
         StringDocument document;
         document.unreadable = true;
         document.recent = L"See you. ";
-        type(typing, document, L"t");
-        Require(document.composition == L"T", "what was typed says a sentence starts when nothing can be read");
+        type(typing, document, L"hello");
+        Require(typing.Handle(document, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    document.composition == L"Hello ",
+                "what was typed says a sentence starts when nothing can be read");
         StringDocument unknown;
         unknown.unreadable = true;
         tekito::EnglishTyping other;
-        other.SetEngine(&engine);
-        type(other, unknown, L"t");
-        Require(unknown.composition == L"t", "text that cannot be read is no sentence start");
+        other.SetEngine(&builtinEngine);
+        type(other, unknown, L"hello");
+        Require(other.Handle(unknown, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    unknown.composition == L"hello ",
+                "text that cannot be read is no sentence start");
     }
     {
         tekito::EnglishTyping typing;
@@ -855,6 +963,19 @@ void TestEnglishTyping() {
         Require(typing.Handle(document, input(Kind::Commit)) == tekito::EnglishOutcome::Taken &&
                     document.text == L"I have to run the",
                 "and Enter keeps it");
+
+        // Second click on the already-highlighted candidate commits it with space.
+        StringDocument clicked;
+        clicked.text = L"I have to ";
+        type(typing, clicked, L"urn");
+        (void)typing.Handle(clicked, input(Kind::Convert));
+        type(typing, clicked, L"the");
+        Require(typing.Handle(clicked, pick) == tekito::EnglishOutcome::Taken &&
+                    clicked.text == L"I have to run " && clicked.composition == L"the",
+                "first click previews the candidate");
+        Require(typing.Handle(clicked, pick) == tekito::EnglishOutcome::Taken &&
+                    clicked.composition.empty() && clicked.text == L"I have to run the ",
+                "second click on the highlighted candidate commits it with space");
 
         tekito::EnglishTyping off;
         off.SetEngine(&engine);
@@ -1766,6 +1887,29 @@ void TestTypoModelBoundary() {
     };
     Require(finds("teh", 1, "the") && finds("bacx", 2, "abcd") && !finds("bacx", 1, "abcd"),
             "the fuzzy index finds a word with two letters swapped");
+
+    // Binary serialization and read-only memory mapping round-trip.
+    const auto binPath = std::filesystem::temp_directory_path() / L"tekito-symspell-test.bin";
+    constexpr std::uint64_t kTag = 0x123456789ABCDEF0ULL;
+    Require(index.SaveBinary(binPath, kTag), "SymSpellIndex saves its binary cache");
+    {
+        tekito::SymSpellIndex mapped;
+        Require(!mapped.OpenMapped(binPath, kTag ^ 1ULL),
+                "SymSpellIndex rejects a binary cache with a mismatched source tag");
+        Require(mapped.OpenMapped(binPath, kTag) && mapped.IsBuilt() && mapped.IsMapped(),
+                "SymSpellIndex opens a matching binary cache read-only");
+        Require(mapped.Contains("the") && mapped.Contains("then") && !mapped.Contains("missing"),
+                "mapped SymSpellIndex answers exact queries");
+        std::vector<std::string> prefixes;
+        mapped.ForEachPrefix("th", 10, [&](std::string_view w) { prefixes.emplace_back(w); });
+        Require(prefixes.size() == 2 && prefixes[0] == "the" && prefixes[1] == "then",
+                "mapped SymSpellIndex enumerates prefixes in sorted order");
+        const auto mFound = mapped.Lookup("teh", 1);
+        Require(std::find(mFound.begin(), mFound.end(), "the") != mFound.end(),
+                "mapped SymSpellIndex finds fuzzy matches identically to owned index");
+    }
+    std::error_code rmEc;
+    std::filesystem::remove(binPath, rmEc);
 }
 
 void TestTargetTextCandidateDiagnostics() {
@@ -1837,6 +1981,31 @@ void TestTargetTextCandidateDiagnostics() {
         } else {
             std::cout << "    diagnosis=space_boundary_accepts_target\n";
         }
+
+        // Punctuation must apply the same top-ranked correction as Space (e.g. adress. -> address., not dress.).
+        tekito::InputStateMachine punctState;
+        punctState.BeginOrUpdate(std::wstring(testCase.raw), candidates);
+        const auto periodResult = punctState.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal);
+        Require(periodResult.text == std::wstring(testCase.target) + L".",
+                "punctuation applies the same correction as Space for diagnostic target");
+    }
+
+    // Real-context punctuation cases: "the adress." and "my adress,".
+    {
+        tekito::ConversionRequest req;
+        req.rawText = L"adress";
+        req.context.precedingText = L"the ";
+        auto res = engine.Convert(req);
+        tekito::InputStateMachine st;
+        st.BeginOrUpdate(L"adress", std::move(res.candidates));
+        Require(st.OnPunctuation(L'.', tekito::PunctuationRole::SentenceTerminal).text == L"address.",
+                "the adress. corrects to address., not dress.");
+
+        req.context.precedingText = L"my ";
+        res = engine.Convert(req);
+        st.BeginOrUpdate(L"adress", std::move(res.candidates));
+        Require(st.OnPunctuation(L',', tekito::PunctuationRole::ClauseSeparator).text == L"address,",
+                "my adress, corrects to address,, not dress,");
     }
 
     constexpr std::wstring_view protectedWords[] = {
@@ -3724,6 +3893,282 @@ void TestSettingsCodeDecode() {
             "invalid settings code is rejected");
 }
 
+void TestEnglishAutoBoost() {
+    // Installed-pack integration tests for space-shift, bigram splits,
+    // domain safety, data-driven homophone/PMI Recheck, and context completions.
+    const auto dataRoot = tekito::DataPackRoot();
+    if (dataRoot.empty() ||
+        !std::filesystem::exists(tekito::FindDataPack(dataRoot, L"standard-english") / L"lexicon.txt")) {
+        return;
+    }
+    tekito::CandidateEngine engine;
+    tekito::SpaceBoundaryPolicy spacePolicy;
+
+    const auto spaceResult = [&](std::wstring_view typed, std::wstring_view left = {},
+                                 std::wstring_view right = {}) {
+        tekito::ConversionRequest req;
+        req.rawText = std::wstring(typed);
+        req.context.precedingText = std::wstring(left);
+        req.context.followingText = std::wstring(right);
+        const auto res = engine.Convert(req);
+        const auto pick = spacePolicy.SelectCorrection(typed, res.candidates);
+        return pick ? (res.candidates[*pick].wordBeforeMeant + res.candidates[*pick].text)
+                    : std::wstring(typed);
+    };
+
+    // Safety checks that hold regardless of whether the local phrase pack is installed
+    for (const auto* safe : {L"safetensors", L"dotfiles", L"changelog", L"tokenizer", L"tsf", L"simd", L"wip", L"cannot", L"signup"}) {
+        Require(spaceResult(safe, L"Use ") == safe, "technical term/compound/acronym stays untouched on Space");
+    }
+    Require(!engine.Recheck(L"send", L"I will ", L" you the report").has_value(),
+            "Recheck leaves clean English sentence untouched");
+    Require(!engine.Recheck(L"logs", L"Let me check the ", L" and get back to you").has_value(),
+            "Recheck does not rewrite valid noun logs -> legs");
+
+    if (!OptionalPackInstalled(L"phrase")) {
+        return;
+    }
+
+    // Space-position shift
+    Require(spaceResult(L"he", L"Saved int ") == L"in the", "space shift fixes int he -> in the");
+    Require(spaceResult(L"dthe", L"Fast an ") == L"and the", "space shift fixes an dthe -> and the");
+    Require(spaceResult(L"dbe", L"That woul ") == L"would be", "space shift fixes woul dbe -> would be");
+    Require(spaceResult(L"efile", L"Open th ") == L"the file", "space shift fixes th efile -> the file");
+
+    // Bigram 2-word and 3-word splits
+    Require(spaceResult(L"thankyou", L"Please say ") == L"thank you", "bigram split fixes thankyou -> thank you");
+    Require(spaceResult(L"aswell", L"We tested release ") == L"as well", "bigram split fixes aswell -> as well");
+    Require(spaceResult(L"asfaras", L"Good ") == L"as far as", "3-word run-together fixes asfaras -> as far as");
+
+    // Data-driven Homophone + Apostrophe + PMI Recheck
+    Require(engine.Recheck(L"there", L"We visited ", L" office yesterday") == L"their",
+            "Recheck catches there -> their");
+    Require(engine.Recheck(L"its", L"I think ", L" going to rain today") == L"it's",
+            "Recheck catches its -> it's");
+    Require(engine.Recheck(L"it's", L"The dog wagged ", L" tail happily") == L"its",
+            "Recheck catches it's -> its");
+    Require(engine.Recheck(L"then", L"This build is faster ", L" the old one") == L"than",
+            "Recheck catches then -> than");
+    Require(engine.Recheck(L"desert", L"We ordered cake for ", L" tonight") == L"dessert",
+            "Recheck catches desert -> dessert using PMI tie");
+    Require(engine.Recheck(L"break", L"Press the ", L" pedal gently") == L"brake",
+            "Recheck catches break -> brake using homophone + PMI");
+    Require(engine.Recheck(L"weather", L"Tell me ", L" you can attend") == L"whether",
+            "Recheck catches weather -> whether");
+    Require(engine.Recheck(L"cant", L"I ", L" believe how fast it is") == L"can't",
+            "Recheck catches cant -> can't");
+
+    // Context-ranked completion
+    tekito::ConversionRequest compReq;
+    compReq.rawText = L"vul";
+    compReq.context.precedingText = L"We fixed a critical ";
+    compReq.options.completionEnabled = true;
+    compReq.options.nextWordPrediction = true;
+    const auto compRes = engine.Convert(compReq);
+    bool foundVulTop3 = false;
+    std::size_t rank = 0;
+    for (const auto& c : compRes.candidates) {
+        if (c.isOriginal || c.text == L"vul") continue;
+        if (c.text == L"vulnerability" && rank < 3) foundVulTop3 = true;
+        ++rank;
+    }
+    Require(foundVulTop3, "context completion promotes vulnerability after 'We fixed a critical '");
+}
+
+void TestCustomKeyboardLayouts() {
+    struct ResetGuard {
+        ~ResetGuard() { tekito::ResetKeyboardLayoutToDefault(); }
+    } guard;
+
+    // 1. Default QWERTY baseline remains unchanged.
+    tekito::ResetKeyboardLayoutToDefault();
+    Require(tekito::IsDefaultKeyboardLayout(), "default keyboard layout is QWERTY");
+    Require(tekito::AreQwertyNeighbors(L'q', L'w') && tekito::AreQwertyNeighbors(L'g', L'h'),
+            "default QWERTY preserves legacy neighbor pairs");
+    Require(!tekito::AreQwertyNeighbors(L'q', L'l'), "default QWERTY keeps distant keys non-adjacent");
+
+    // 2. Plain-text 3-row web diagram (Oonishi with `|` split divider).
+    tekito::KeyboardLayoutDefinition oonishi;
+    std::wstring format;
+    const std::string oonishiText =
+        "q l u , . | f w r y p\n"
+        "e i a o - | k t n s h\n"
+        "z x c v ; | g d m j b\n";
+    Require(tekito::ParseKeyboardLayoutText(oonishiText, tekito::KeyboardFormFactor::Staggered, oonishi, &format),
+            "plain-text 3-row Oonishi diagram parses");
+    Require(format == L"text", "plain-text diagram detected as text format");
+    Require(oonishi.form == tekito::KeyboardFormFactor::Split, "`|` divider auto-detects split keyboard");
+
+    tekito::SetActiveKeyboardLayout(oonishi);
+    Require(!tekito::IsDefaultKeyboardLayout(), "activating Oonishi switches away from default QWERTY");
+    Require(tekito::AreQwertyNeighbors(L'q', L'l') && tekito::AreQwertyNeighbors(L'e', L'i') &&
+                tekito::AreQwertyNeighbors(L'k', L't') && tekito::AreQwertyNeighbors(L't', L'n'),
+            "Oonishi neighbors reflect actual key placement");
+    Require(!tekito::AreQwertyNeighbors(L'q', L'w'), "QWERTY-only neighbor pair q-w is NOT adjacent on Oonishi");
+    Require(!tekito::AreQwertyNeighbors(L'-', L'k') && !tekito::AreQwertyNeighbors(L'o', L'k'),
+            "split Oonishi isolates left and right halves");
+
+    // 3. TypoChannel adapts substitution costs to the active non-QWERTY geometry.
+    tekito::TypoChannel channel;
+    Require(channel.Load(tekito::PackDirectory(L"typo-channel") / L"channel.tsv"),
+            "typo-channel loads for custom layout cost check");
+    const double oonishiNear = channel.Substitution(L'k', L't', false);
+    const double oonishiFar = channel.Substitution(L'q', L'w', false);
+    Require(oonishiNear < oonishiFar,
+            "TypoChannel scores active-layout neighbors (k-t on Oonishi) cheaper than distant keys (q-w)");
+
+    // 4. Form factor toggle via ApplyKeyboardFormFactor.
+    tekito::ApplyKeyboardFormFactor(oonishi, tekito::KeyboardFormFactor::Staggered);
+    tekito::SetActiveKeyboardLayout(oonishi);
+    Require(tekito::AreQwertyNeighbors(L'-', L'k'),
+            "switching Oonishi from Split to Staggered reconnects center keys");
+    tekito::ApplyKeyboardFormFactor(oonishi, tekito::KeyboardFormFactor::Split);
+    tekito::SetActiveKeyboardLayout(oonishi);
+    Require(!tekito::AreQwertyNeighbors(L'-', L'k'),
+            "switching Oonishi back to Split isolates center keys again");
+
+    // 5. Compact 3-row text & Markdown full-width table.
+    tekito::KeyboardLayoutDefinition colemak;
+    Require(tekito::ParseKeyboardLayoutText("qwfpgjluy;\narstdhneio\nzxcvbkm,./\n",
+                                            tekito::KeyboardFormFactor::Staggered, colemak, &format),
+            "compact 3-row Colemak parses");
+    tekito::SetActiveKeyboardLayout(colemak);
+    Require(tekito::AreQwertyNeighbors(L't', L'd') && tekito::AreQwertyNeighbors(L'n', L'e') &&
+                !tekito::AreQwertyNeighbors(L'f', L'g'),
+            "Colemak neighbors match physical positions");
+
+    tekito::KeyboardLayoutDefinition mdLayout;
+    const std::string mdText =
+        "| Ｑ | Ｗ | Ｆ | Ｐ | Ｇ | Ｊ | Ｌ | Ｕ | Ｙ | ； |\n"
+        "|----|----|----|----|----|----|----|----|----|----|\n"
+        "| Ａ | Ｒ | Ｓ | Ｔ | Ｄ | Ｈ | Ｎ | Ｅ | Ｉ | Ｏ |\n"
+        "| Ｚ | Ｘ | Ｃ | Ｖ | Ｂ | Ｋ | Ｍ | ， | ． | ／ |\n";
+    Require(tekito::ParseKeyboardLayoutText(mdText, tekito::KeyboardFormFactor::Ortho, mdLayout, &format),
+            "Markdown full-width table parses cleanly");
+
+    // 6. Vial .vil 2D stacked split matrix with Home Row Mods & Layer-Tap wrappers.
+    tekito::KeyboardLayoutDefinition vial;
+    const std::string vialJson = R"JSON({
+      "layout": [[
+        ["KC_Q", "KC_W", "KC_F", "KC_P", "KC_B"],
+        ["LGUI_T(KC_A)", "LALT_T(KC_R)", "LCTL_T(KC_S)", "LSFT_T(KC_T)", "KC_G"],
+        ["KC_Z", "KC_X", "KC_C", "KC_D", "KC_V"],
+        ["KC_J", "KC_L", "KC_U", "KC_Y", "KC_SCLN"],
+        ["KC_M", "MT(MOD_RSFT, KC_N)", "LT(1, KC_E)", "RALT_T(KC_I)", "RGUI_T(KC_O)"],
+        ["KC_K", "KC_H", "KC_COMM", "KC_DOT", "KC_SLSH"]
+      ]]
+    })JSON";
+    Require(tekito::ParseKeyboardLayoutText(vialJson, tekito::KeyboardFormFactor::Ortho, vial, &format),
+            "Vial .vil stacked split matrix with Home Row Mods parses");
+    Require(format == L"vial" && vial.form == tekito::KeyboardFormFactor::Split,
+            "Vial stacked matrix auto-detects vial format and Split form factor");
+    tekito::SetActiveKeyboardLayout(vial);
+    Require(tekito::AreQwertyNeighbors(L's', L't') && tekito::AreQwertyNeighbors(L'n', L'e'),
+            "Vial unwraps LCTL_T/LSFT_T/MT/LT tap keycodes");
+    Require(!tekito::AreQwertyNeighbors(L'g', L'm'),
+            "Vial stacked split isolates left G from right M");
+
+    // 7. QMK keymap.json + info.json with exact physical switch coordinates.
+    tekito::KeyboardLayoutDefinition qmkPair;
+    const std::string kmJson = R"({
+      "keyboard": "corne",
+      "layout": "LAYOUT_split_3x5",
+      "layers": [[
+        "KC_Q","KC_L","KC_U","KC_COMM","KC_DOT",  "KC_F","KC_W","KC_R","KC_Y","KC_P",
+        "KC_E","KC_I","KC_A","KC_O","KC_MINS",    "KC_K","KC_T","KC_N","KC_S","KC_H",
+        "KC_Z","KC_X","KC_C","KC_V","KC_SCLN",    "KC_G","KC_D","KC_M","KC_J","KC_B"
+      ]]
+    })";
+    const std::string infoJson = R"({
+      "keyboard_name": "Corne Split",
+      "layouts": {
+        "LAYOUT_split_3x5": {
+          "layout": [
+            {"x":0,"y":0},{"x":1,"y":0},{"x":2,"y":0},{"x":3,"y":0},{"x":4,"y":0},
+            {"x":7,"y":0},{"x":8,"y":0},{"x":9,"y":0},{"x":10,"y":0},{"x":11,"y":0},
+            {"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1},{"x":3,"y":1},{"x":4,"y":1},
+            {"x":7,"y":1},{"x":8,"y":1},{"x":9,"y":1},{"x":10,"y":1},{"x":11,"y":1},
+            {"x":0,"y":2},{"x":1,"y":2},{"x":2,"y":2},{"x":3,"y":2},{"x":4,"y":2},
+            {"x":7,"y":2},{"x":8,"y":2},{"x":9,"y":2},{"x":10,"y":2},{"x":11,"y":2}
+          ]
+        }
+      }
+    })";
+    Require(tekito::ParseQmkKeymapWithInfo(kmJson, infoJson, qmkPair),
+            "QMK keymap.json paired with info.json parses with exact switch coordinates");
+    Require(qmkPair.name == L"Corne Split" && qmkPair.form == tekito::KeyboardFormFactor::Split,
+            "QMK info.json preserves keyboard name and detects physical split gap");
+
+    // 8. KLE raw JSON (without outer brackets, with {x:2} split gap and shifted legends).
+    tekito::KeyboardLayoutDefinition kle;
+    const std::string kleRaw =
+        "[\"Q\",\"W\",\"F\",\"P\",\"G\",{\"x\":2},\"J\",\"L\",\"U\",\"Y\",\":\\n;\"],\n"
+        "[\"A\",\"R\",\"S\",\"T\",\"D\",{\"x\":2},\"H\",\"N\",\"E\",\"I\",\"O\"],\n"
+        "[\"Z\",\"X\",\"C\",\"V\",\"B\",{\"x\":2},\"K\",\"M\",\"<\\n,\",\">\\n.\",\"?\\n/\"]\n";
+    Require(tekito::ParseKeyboardLayoutText(kleRaw, tekito::KeyboardFormFactor::Staggered, kle, &format),
+            "KLE raw JSON without outer brackets parses");
+    Require(format == L"kle" && kle.form == tekito::KeyboardFormFactor::Split,
+            "KLE parser detects kle format and {x:2} split gap");
+
+    // 9. QMK keymap.c LAYOUT(...) snippet with comments.
+    tekito::KeyboardLayoutDefinition keymapC;
+    const std::string cSnippet = R"(
+      // Base layer
+      [0] = LAYOUT_split_3x5_3(
+        KC_Q, KC_W, KC_F, KC_P, KC_B,   /* right */ KC_J, KC_L, KC_U, KC_Y, KC_SCLN,
+        LGUI_T(KC_A), KC_R, KC_S, KC_T, KC_G,       KC_M, KC_N, KC_E, KC_I, KC_O,
+        KC_Z, KC_X, KC_C, KC_D, KC_V,               KC_K, KC_H, KC_COMM, KC_DOT, KC_SLSH,
+        KC_SPC, KC_ENT, KC_TAB,                     KC_BSPC, KC_ESC, KC_DEL
+      ),
+    )";
+    Require(tekito::ParseKeyboardLayoutText(cSnippet, tekito::KeyboardFormFactor::Ortho, keymapC, &format),
+            "QMK keymap.c LAYOUT(...) snippet with comments parses");
+    Require(format == L"keymap-c", "QMK C snippet detected as keymap-c");
+
+    // 10. Save / Load TSV round-trip.
+    const auto tempFile = std::filesystem::temp_directory_path() / L"tekito-layout-roundtrip.tsv";
+    Require(tekito::SaveKeyboardLayoutFile(tempFile, qmkPair), "SaveKeyboardLayoutFile writes TSV");
+    tekito::KeyboardLayoutDefinition reloaded;
+    Require(tekito::LoadKeyboardLayoutFile(tempFile, reloaded), "LoadKeyboardLayoutFile reads saved TSV");
+    Require(reloaded.name == qmkPair.name && reloaded.form == qmkPair.form &&
+                reloaded.keys.size() == qmkPair.keys.size(),
+            "keyboard layout TSV round-trips name, form factor, and all key placements");
+    std::error_code ec;
+    std::filesystem::remove(tempFile, ec);
+
+    // 11. Built optional keyboard-layouts Data Pack validates and all 12 presets load.
+    const auto optionalPack = tekito::DataPackRoot() / L"optional" / L"keyboard-layouts";
+    if (std::filesystem::exists(optionalPack / L"manifest.json", ec)) {
+        tekito::userdata::DataPackStatus status;
+        Require(tekito::userdata::ValidateDataPack(optionalPack, status) && status.packId == L"keyboard-layouts",
+                "optional keyboard-layouts Data Pack passes ValidateDataPack");
+        std::ifstream index(optionalPack / L"presets.tsv", std::ios::binary);
+        std::size_t presetCount = 0;
+        std::string line;
+        while (std::getline(index, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            const auto tab = line.find('\t');
+            Require(tab != std::string::npos, "presets.tsv row has id and filename");
+            auto file = line.substr(tab + 1);
+            while (!file.empty() && (file.back() == '\r' || file.back() == '\n')) file.pop_back();
+            tekito::KeyboardLayoutDefinition preset;
+            Require(tekito::LoadKeyboardLayoutFile(optionalPack / std::filesystem::path(file), preset),
+                    "each keyboard-layouts preset TSV loads");
+            std::set<wchar_t> letters;
+            for (const auto& k : preset.keys) {
+                if (k.key >= L'a' && k.key <= L'z') letters.insert(k.key);
+            }
+            Require(letters.size() == 26, "every preset places all 26 unique letters a..z");
+            ++presetCount;
+        }
+        Require(presetCount == 12, "keyboard-layouts pack contains all 12 verified presets");
+    }
+
+    // 12. Reset back to default QWERTY cleanly.
+    tekito::ResetKeyboardLayoutToDefault();
+    Require(tekito::IsDefaultKeyboardLayout(), "ResetKeyboardLayoutToDefault restores default QWERTY");
+}
+
 int main() {
     TestKeymap();
     TestRunTogether();
@@ -3788,6 +4233,8 @@ int main() {
     TestSqliteUserDictionaryRepository();
     TestSqliteUserSettingsRepository();
     TestSettingsCodeDecode();
+    TestEnglishAutoBoost();
+    TestCustomKeyboardLayouts();
     TestRuntimeModeState();
     std::cout << "All TEKITO core tests passed.\n";
     return 0;

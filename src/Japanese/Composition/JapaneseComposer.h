@@ -756,6 +756,10 @@ protected:
     // `written`, with a capital when it starts a sentence (hello: Hello;
     // GitHub stays).
     [[nodiscard]] std::wstring EnglishAsWritten(std::wstring written) const;
+    // Japanese mode bypasses kana conversion for typed URLs/addresses; Mix
+    // disables this bypass and relies on general lexical token handling so it
+    // never switches capitalization rules by email/URL pattern matching.
+    [[nodiscard]] virtual bool UsesAddressBypass() const noexcept { return true; }
     [[nodiscard]] std::wstring EnglishForModel(std::wstring_view english, bool named) const;
     // Words of the dictionary over phrase `i` and the next ones, offered in
     // its list when the list opens.

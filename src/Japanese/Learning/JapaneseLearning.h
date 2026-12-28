@@ -73,6 +73,8 @@ public:
     [[nodiscard]] std::vector<JapaneseLearningEntry> Entries() const;
     [[nodiscard]] bool Empty() const noexcept { return entries_.empty() && languages_.empty(); }
     void Clear() noexcept;
+    [[nodiscard]] bool Dirty() const noexcept { return dirty_; }
+    void ClearDirty() noexcept { dirty_ = false; }
 
 private:
     [[nodiscard]] static std::wstring Key(std::wstring_view reading, std::wstring_view surface);
@@ -82,6 +84,7 @@ private:
     std::map<std::wstring, JapaneseLearningEntry, std::less<>> entries_;
     std::map<std::wstring, LanguageCorrection, std::less<>> languages_;
     std::uint64_t clock_{0};
+    bool dirty_{false};
 };
 
 }  // namespace tekito::japanese

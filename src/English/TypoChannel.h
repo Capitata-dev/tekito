@@ -49,6 +49,10 @@ private:
     // dearest of each kind.
     double otherSubstitution_{3.5};
     double otherMissing_{2.0};
+    // Empirical mean substitution costs for QWERTY neighbors vs distant keys,
+    // calibrated directly from channel.tsv on Load() for non-QWERTY layouts.
+    double nearSubCost_{2.75};
+    double farSubCost_{3.85};
 };
 
 }  // namespace tekito

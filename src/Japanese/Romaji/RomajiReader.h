@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,6 +36,12 @@ struct RomajiToken {
 };
 // How the table reads `keys` from the start, unit by unit, all settled.
 [[nodiscard]] std::vector<RomajiToken> ReadRomaji(const RomajiTable& table, std::wstring_view keys);
+// Appends the kana that `keys` read as directly into `out` (no per-token allocations).
+void ReadRomajiKana(const RomajiTable& table, std::wstring_view keys, std::wstring& out);
+// Reads `keys` from the start up to the first leftover letter, invoking
+// `onToken(std::size_t keyCount, std::wstring_view kana)` for each readable token.
+void ReadRomajiReadable(const RomajiTable& table, std::wstring_view keys,
+                        const std::function<void(std::size_t, std::wstring_view)>& onToken);
 
 // Letters the romaji table left as they were (shown full-width).
 [[nodiscard]] inline std::size_t LeftoverLetters(std::wstring_view reading) {

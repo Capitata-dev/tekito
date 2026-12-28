@@ -37,7 +37,8 @@ untouched and shows nothing.
   choice picks it without taking focus from the app.
 - Punctuation and digits end the word. Enter ends the word and then does what
   the app does with Enter (a new line, or sending a chat message).
-- Password, PIN, URL, email and number fields get no list.
+- Password, PIN, and app-disabled fields get no list in any mode; number
+  fields stay direct in Japanese and Mix.
 - The log contains no typed text.
 
 ## Collecting a log

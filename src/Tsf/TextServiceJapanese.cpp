@@ -573,6 +573,10 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
                               caption);
         return;
     }
+    const auto& selected = list.selected;
+    const CandidateDetail detail = selected && *selected < list.rows.size()
+                                       ? MeaningFor(list.rows[*selected].text, list.rows[*selected].reading)
+                                       : CandidateDetail{};
     std::vector<Candidate> rows;
     rows.reserve(list.rows.size());
     for (std::size_t i = 0; i < list.rows.size(); ++i) {
@@ -597,17 +601,16 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
             row.label = list.rows[i].width == Width::Full ? SemanticLabel::FullWidth : SemanticLabel::HalfWidth;
         }
         row.groupStart = list.rows[i].groupStart;
-        // Only the rows on the page shown are looked up.
-        row.hasMeaning = userSettings_.meaningsEnabled && i >= list.pageStart && i < list.pageStart + list.count &&
-                         japanese::ProcessMeanings()
-                             .Lookup(list.rows[i].text, list.rows[i].reading, MeaningLanguage())
-                             .has_value();
+        // Only the rows on the page shown are looked up; reuse `detail` for the selected row.
+        if (userSettings_.meaningsEnabled && i >= list.pageStart && i < list.pageStart + list.count) {
+            row.hasMeaning = (selected && i == *selected)
+                                 ? !detail.senses.empty()
+                                 : japanese::ProcessMeanings()
+                                       .Lookup(list.rows[i].text, list.rows[i].reading, MeaningLanguage())
+                                       .has_value();
+        }
         rows.push_back(std::move(row));
     }
-    const auto& selected = list.selected;
-    const CandidateDetail detail = selected && *selected < list.rows.size()
-                                       ? MeaningFor(list.rows[*selected].text, list.rows[*selected].reading)
-                                       : CandidateDetail{};
     // Predictions follow the caret; candidates go under their phrase.
     const RECT anchor = list.kind == Kind::Predictions ? GetCandidateAnchor(context, editCookie)
                                                        : JapaneseCandidateAnchor(context, editCookie);
@@ -645,7 +648,11 @@ HRESULT TextService::WriteJapaneseCommit(ITfContext* context, TfEditCookie editC
     } else if (takeSpace && !text.empty()) {
         TakeBackSpaceBefore(context, editCookie);
     }
-    lastJapaneseCommit_ = text;
+    if (privateField_) {
+        lastJapaneseCommit_.clear();
+    } else {
+        lastJapaneseCommit_ = text;
+    }
     HRESULT hr = S_OK;
     if (!composition_) {
         if (!text.empty()) {
@@ -749,7 +756,20 @@ HRESULT TextService::ReconvertJapanese(ITfContext* context, TfEditCookie editCoo
 }
 
 HRESULT TextService::UndoJapaneseCommit(ITfContext* context, TfEditCookie editCookie) {
-    // Only while the caret is still right after the text.
+    // Only when the selection is a collapsed caret still right after the text.
+    TF_SELECTION selection{};
+    ULONG fetched = 0;
+    BOOL empty = FALSE;
+    if (FAILED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) || fetched != 1 ||
+        !selection.range) {
+        return S_OK;
+    }
+    ComPtr<ITfRange> caret;
+    caret.Attach(selection.range);
+    if (FAILED(caret->IsEmpty(editCookie, &empty)) || !empty) {
+        ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
+        return S_OK;
+    }
     const auto* last = Composer().LastCommit();
     if (!last || !ReadSelectionContext(context, editCookie).ends_with(*last)) {
         ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
@@ -759,6 +779,7 @@ HRESULT TextService::UndoJapaneseCommit(ITfContext* context, TfEditCookie editCo
     HRESULT hr = ReplaceTrailingWhitespaceAtSelection(context, editCookie, text.size(), std::wstring{});
     if (FAILED(hr)) return hr;
     Composer().UndoCommit();
+    reconstructLearner_.Reset();
     lastJapaneseCommit_.clear();
     hr = EnsureComposition(context, editCookie);
     if (FAILED(hr)) return hr;

@@ -2,12 +2,11 @@
 
 #include "English/LexiconProvider.h"
 #include "English/SymSpellIndex.h"
+#include "Foundation/MappedFile.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -48,8 +47,7 @@ private:
     std::filesystem::path path_;
     std::filesystem::path indexPath_;
     std::vector<IndexRow> index_;
-    mutable std::ifstream dataFile_;
-    mutable std::mutex dataFileMutex_;
+    MappedFile mappedFile_;
     bool loaded_{false};
     SymSpellIndex symSpellIndex_;
 };
