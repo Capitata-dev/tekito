@@ -39,9 +39,19 @@ keys::KeyStates EnglishKeyStates(const InputStateMachine& state) {
     return states;
 }
 
-EnglishKeyAction EnglishKeyActionFor(const InputStateMachine& state, keys::KeyChord chord, const keys::Keymap& keymap) {
+EnglishKeyAction EnglishKeyActionFor(const InputStateMachine& state, keys::KeyChord chord,
+                                     const keys::Keymap& keymap, bool vertical) {
     const bool word = state.IsActive();
     const bool cycling = Cycling(state);
+    if (vertical && (word || cycling) && !chord.IsShortcut()) {
+        switch (chord.key) {
+        case Key::Up: chord.key = Key::Left; break;
+        case Key::Down: chord.key = Key::Right; break;
+        case Key::Left: chord.key = Key::Down; break;
+        case Key::Right: chord.key = Key::Up; break;
+        default: break;
+        }
+    }
     const auto keyStates = EnglishKeyStates(state);
     for (const auto keyState : keyStates.Span()) {
         const auto* row = keymap.Find(keyState, chord);

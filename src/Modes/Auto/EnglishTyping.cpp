@@ -29,8 +29,9 @@ bool PutsWordBeforeRight(const Candidate& candidate) { return !candidate.wordBef
 }  // namespace
 
 std::optional<EnglishInput> EnglishTyping::TranslateKey(keys::KeyChord chord, wchar_t typed,
-                                                        const keys::Keymap& keymap, bool specialEnds) const {
-    switch (EnglishKeyActionFor(machine_, chord, keymap)) {
+                                                        const keys::Keymap& keymap, bool specialEnds,
+                                                        bool vertical) const {
+    switch (EnglishKeyActionFor(machine_, chord, keymap, vertical)) {
     case EnglishKeyAction::Application: return std::nullopt;
     case EnglishKeyAction::Typing: break;
     case EnglishKeyAction::Convert: return Of(Kind::Convert);

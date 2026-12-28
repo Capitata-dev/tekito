@@ -141,7 +141,8 @@ public:
     // `specialEnds`: a symbol's spelling or a sum may end at the caret (not
     // in an English word typed inside Japanese, which ends on its own keys).
     [[nodiscard]] std::optional<EnglishInput> TranslateKey(keys::KeyChord chord, wchar_t typed,
-                                                           const keys::Keymap& keymap, bool specialEnds) const;
+                                                           const keys::Keymap& keymap, bool specialEnds,
+                                                           bool vertical = false) const;
     // A character key: part of a word, punctuation, or anything else.
     [[nodiscard]] std::optional<EnglishInput> TranslateCharacter(wchar_t character) const;
     // A SpecialEnd looked at against the text before the caret: kept when a

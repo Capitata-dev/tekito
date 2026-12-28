@@ -131,7 +131,8 @@ bool TextService::TranslateEnglishKey(WPARAM wParam, KeyInput& input) {
     }
     // Symbols' spellings and sums do not end an English word typed inside
     // Japanese, which ends on its own keys.
-    const auto english = english_.TranslateKey(KeyChordFor(wParam), typed, keymap_, !TypesJapanese(mode_));
+    const auto english =
+        english_.TranslateKey(KeyChordFor(wParam), typed, keymap_, !TypesJapanese(mode_), verticalWriting_);
     if (!english) return false;
     input = KeyInputFor(*english);
     return true;

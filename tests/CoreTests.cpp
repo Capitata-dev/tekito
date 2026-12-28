@@ -4169,6 +4169,53 @@ void TestCustomKeyboardLayouts() {
     Require(tekito::IsDefaultKeyboardLayout(), "ResetKeyboardLayoutToDefault restores default QWERTY");
 }
 
+void TestEnglishVerticalKeys() {
+    using tekito::EnglishKeyAction;
+    using tekito::EnglishKeyActionFor;
+    using tekito::keys::Key;
+    using tekito::keys::KeyChord;
+
+    const auto& keymap = tekito::keys::DefaultKeymap();
+    tekito::InputStateMachine state;
+
+    // Idle: vertical mode leaves arrows to the application.
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, true) == EnglishKeyAction::Application &&
+                EnglishKeyActionFor(state, KeyChord{Key::Up, 0}, keymap, true) == EnglishKeyAction::Application,
+            "English vertical mode leaves idle arrow keys to the application");
+
+    // Active word with candidates: Left/Right step candidates across vertical columns,
+    // while Up/Down end the word along the vertical text line.
+    const auto cand = [](const wchar_t* text, bool orig = false) {
+        tekito::Candidate c;
+        c.text = text;
+        c.isOriginal = orig;
+        return c;
+    };
+    // Before cycling: all arrow keys end the word cleanly.
+    state.BeginOrUpdate(L"wrold", {cand(L"wrold", true), cand(L"world"), cand(L"would")});
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, true) == EnglishKeyAction::EndWord &&
+                EnglishKeyActionFor(state, KeyChord{Key::Down, 0}, keymap, true) == EnglishKeyAction::EndWord,
+            "English vertical arrows before cycling end the word");
+
+    // While cycling: Left/Right step candidates across vertical columns,
+    // while Up/Down end the word along the vertical text line.
+    [[maybe_unused]] auto stepped = state.OnTab();
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, true) == EnglishKeyAction::NextCandidate,
+            "English vertical Left steps to next candidate");
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Right, 0}, keymap, true) == EnglishKeyAction::PreviousCandidate,
+            "English vertical Right steps to previous candidate");
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Up, 0}, keymap, true) == EnglishKeyAction::EndWord,
+            "English vertical Up ends word and passes through");
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Down, 0}, keymap, true) == EnglishKeyAction::EndWord,
+            "English vertical Down ends word and passes through");
+
+    // Horizontal (default): Down/Up step candidates, Left/Right end word.
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Down, 0}, keymap, false) == EnglishKeyAction::NextCandidate &&
+                EnglishKeyActionFor(state, KeyChord{Key::Up, 0}, keymap, false) == EnglishKeyAction::PreviousCandidate &&
+                EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, false) == EnglishKeyAction::EndWord,
+            "English horizontal arrow mapping stays unchanged");
+}
+
 int main() {
     TestKeymap();
     TestRunTogether();
@@ -4235,6 +4282,7 @@ int main() {
     TestSettingsCodeDecode();
     TestEnglishAutoBoost();
     TestCustomKeyboardLayouts();
+    TestEnglishVerticalKeys();
     TestRuntimeModeState();
     std::cout << "All TEKITO core tests passed.\n";
     return 0;
