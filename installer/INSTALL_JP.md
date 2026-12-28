@@ -2,7 +2,7 @@
 
 ## インストーラーでインストールする
 
-`TEKITO-1.3.2-full-installer.exe` を実行し、使用許諾に同意するとインストールが始まります。
+`TEKITO-1.3.3-full-installer.exe` を実行し、使用許諾に同意するとインストールが始まります。
 
 - **日本語入力を追加する** を選ぶと、日本語の辞書と言語データ（約 183 MB）が GitHub のリリースからダウンロードされ、チェックサムを確認したうえでインストールされます。TEKITO は日本語のキーボード一覧に追加されます。
 - 日本語を選ばない場合は英語のキーボード一覧に追加されます。日本語はあとから設定画面で追加できます。
@@ -13,7 +13,7 @@
 
 ## ZIP から手動でインストールする
 
-`TEKITO-1.3.2-full.zip` を展開し、展開先のフォルダーで管理者として PowerShell を開いて次のコマンドを実行してください。
+`TEKITO-1.3.3-full.zip` を展開し、展開先のフォルダーで管理者として PowerShell を開いて次のコマンドを実行してください。
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
@@ -21,11 +21,11 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 .\install.ps1
 ```
 
-日本語も追加する場合は `-Japanese $true` を指定してください。オフラインで導入する場合は、同じリリースの `TEKITO-1.3.2-japanese-data.zip` を事前にダウンロードし、`-JapaneseDataPath` にそのパスを指定してください（チェックサムも自動で照合されます）。
+日本語も追加する場合は `-Japanese $true` を指定してください。オフラインで導入する場合は、同じリリースの `TEKITO-1.3.3-japanese-data.zip` を事前にダウンロードし、`-JapaneseDataPath` にそのパスを指定してください（チェックサムも自動で照合されます）。
 
 ```powershell
 .\install.ps1 -Japanese $true
-.\install.ps1 -JapaneseDataPath C:\Downloads\TEKITO-1.3.2-japanese-data.zip
+.\install.ps1 -JapaneseDataPath C:\Downloads\TEKITO-1.3.3-japanese-data.zip
 ```
 
 英語のキーボード一覧にも TEKITO を残したい場合は、`-KeepEnglishProfile $true` を指定してください。
