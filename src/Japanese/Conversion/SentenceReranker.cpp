@@ -1437,8 +1437,12 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
                                      double penalty, std::wstring_view context,
                                      std::vector<std::pair<double, double>>* scored, Memory* memory) const {
     ranked = std::min(ranked, sentences.size());
-    const std::size_t count = std::min(ranked, prior_.size());
+    const std::size_t count =
+        (version_ >= kVersion2 && !prior_.empty()) ? ranked : std::min(ranked, prior_.size());
     if (!IsOpen() || count + (sentences.size() - ranked) < 2 || count == 0) return 0;
+    const auto priorOf = [&](std::size_t i) noexcept {
+        return i < count ? prior_[std::min(i, prior_.size() - 1)] : prior_.back() - penalty;
+    };
     std::vector<std::wstring> read(sentences.begin(), sentences.begin() + static_cast<std::ptrdiff_t>(count));
     read.insert(read.end(), sentences.begin() + static_cast<std::ptrdiff_t>(ranked), sentences.end());
     auto logProbabilities = Evaluate(read, context, memory, true);
@@ -1501,8 +1505,7 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
         std::vector<std::size_t> order(read.size());
         for (std::size_t i = 0; i < read.size(); ++i) order[i] = i;
         const auto primaryScore = [&](std::size_t i) {
-            const double prior = i < count ? prior_[i] : prior_.back() - penalty;
-            return weight_ * ramp * scale_ * logProbabilities[i] + prior;
+            return weight_ * ramp * scale_ * logProbabilities[i] + priorOf(i);
         };
         std::sort(order.begin(), order.end(),
                   [&](std::size_t a, std::size_t b) { return primaryScore(a) > primaryScore(b); });
@@ -1549,14 +1552,14 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
     std::size_t best = 0;
     std::vector<double> scores(read.size());
     for (std::size_t i = 0; i < read.size(); ++i) {
-        const double prior = i < count ? prior_[i] : prior_.back() - penalty;
+        const double prior = priorOf(i);
         scores[i] = weight_ * ramp * scale_ * logProbabilities[i] + prior;
         if (scores[i] > scores[best]) best = i;
     }
     if (scored) {
         scored->assign(sentences.size(), {0.0, 0.0});
         for (std::size_t i = 0; i < read.size(); ++i) {
-            const double prior = i < count ? prior_[i] : prior_.back() - penalty;
+            const double prior = priorOf(i);
             (*scored)[i < count ? i : ranked + (i - count)] = {weight_ * ramp * scale_ * logProbabilities[i], prior};
         }
     }

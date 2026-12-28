@@ -572,6 +572,43 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
             loanword.text = ToKatakana(reading.substr(i, length));
             add(std::move(loanword));
         }
+        // Unlisted foreign name after a middle dot (デニース・マクネーアが):
+        // allow a longer katakana span containing ー or small kana so it does
+        // not split mid-name into hiragana + katakana.
+        if (i > 0 && reading[i - 1] == L'・') {
+            constexpr std::size_t kLongestAfterDot = 10;
+            constexpr std::int64_t kAfterDotCost = 3000;
+            constexpr std::int64_t kAfterDotCharCost = 800;
+            const auto dotKana = [&](wchar_t c) { return kana(c) || c == L'ー'; };
+            for (std::size_t end = i + 2; end <= n && end - i <= kLongestAfterDot; ++end) {
+                if (!dotKana(reading[end - 1]) || crosses(i, end)) break;
+                const std::size_t length = end - i;
+                // Do not swallow a trailing case particle (マクネーアが -> マクネーア + が).
+                if (length >= 3 && IsParticle(reading[end - 1], ParticleRole::EndsPhrase) &&
+                    reading[end - 2] != L'っ') {
+                    break;
+                }
+                // Only add spans that end before a particle or end-of-reading,
+                // or contain ー / small foreign kana, to avoid polluting normal words.
+                const auto span = reading.substr(i, length);
+                const bool foreignShape =
+                    span.find(L'ー') != std::wstring_view::npos ||
+                    std::any_of(span.begin(), span.end(), [](wchar_t c) {
+                        return std::wstring_view(L"ぁぃぅぇぉ").find(c) != std::wstring_view::npos;
+                    });
+                const bool endsAtBoundary =
+                    end == n || IsParticle(reading[end], ParticleRole::EndsPhrase) || !dotKana(reading[end]);
+                if (!foreignShape && !endsAtBoundary) continue;
+                Node nameNode;
+                nameNode.begin = static_cast<std::uint32_t>(i);
+                nameNode.end = static_cast<std::uint32_t>(end);
+                nameNode.left = nameNode.right = unknown;
+                nameNode.cost = kAfterDotCost + kAfterDotCharCost * static_cast<std::int64_t>(length);
+                nameNode.user = true;
+                nameNode.text = ToKatakana(span);
+                add(std::move(nameNode));
+            }
+        }
     }
     return lattice;
 }
@@ -1348,6 +1385,82 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     }
                 };
                 addUserHead(user->Contextual(headReading), true);
+            }
+            // Multi-morpheme compound phrases (e.g. 複合+性+を, 遮光+化,
+            // 専用+運用+感, 表面+版+に, 気道+併用+橋+に): expand homophones of
+            // each individual content/kanji morpheme inside the phrase so
+            // compound-internal or suffix-kanji homophones enter the candidate
+            // list for the sentence reranker.
+            if (!kanaTail && phrase.candidates.size() < kMaxCandidates) {
+                const std::size_t count = end - first;
+                std::vector<std::wstring> partsText(count);
+                std::vector<std::int64_t> prefixCost(count + 1, 0);
+                std::vector<std::int64_t> suffixCost(count + 1, 0);
+                for (std::size_t j = 0; j < count; ++j) {
+                    const Node& nd = nodes[path[first + j]];
+                    partsText[j] = textOf(nd);
+                    const std::uint16_t prevR = j == 0 ? leftContext : nodes[path[first + j - 1]].right;
+                    prefixCost[j + 1] = prefixCost[j] + matrix_.Cost(prevR, nd.left) + nd.cost;
+                }
+                suffixCost[count] = 0;
+                for (std::size_t j = count; j-- > 0;) {
+                    const Node& nd = nodes[path[first + j]];
+                    const std::uint16_t nextL = j + 1 == count ? rightContext : nodes[path[first + j + 1]].left;
+                    suffixCost[j] = nd.cost + matrix_.Cost(nd.right, nextL) + suffixCost[j + 1];
+                }
+                const auto hasKanjiOrKata = [](std::wstring_view s) {
+                    return std::any_of(s.begin(), s.end(), [](wchar_t c) {
+                        return IsIdeograph(c) || (c >= 0x30A1 && c <= 0x30FA);
+                    });
+                };
+                std::vector<PhraseCandidate> compoundAlts;
+                constexpr std::size_t kPerMorphemeAlts = 6;
+                for (std::size_t j = 0; j < count; ++j) {
+                    const Node& orig = nodes[path[first + j]];
+                    if (!orig.known || orig.numeral || orig.numberPrefix > 0) continue;
+                    if (!hasKanjiOrKata(partsText[j])) continue;
+                    const std::uint16_t prevR = j == 0 ? leftContext : nodes[path[first + j - 1]].right;
+                    const std::uint16_t nextL = j + 1 == count ? rightContext : nodes[path[first + j + 1]].left;
+                    const std::int64_t fixedAround = prefixCost[j] + (j + 1 < count ? suffixCost[j + 1] : 0);
+                    std::wstring beforeStr, afterStr;
+                    for (std::size_t a = 0; a < j; ++a) beforeStr += partsText[a];
+                    for (std::size_t a = j + 1; a < count; ++a) afterStr += partsText[a];
+
+                    std::vector<PhraseCandidate> alts;
+                    for (const int k : lattice.beginningAt[orig.begin]) {
+                        const Node& cand = nodes[k];
+                        if (!cand.known || cand.end != orig.end || !cand.read.empty() || cand.word.spellingCorrection) continue;
+                        const std::wstring rep = textOf(cand);
+                        if (rep == partsText[j]) continue;
+                        const std::int64_t cost =
+                            fixedAround + matrix_.Cost(prevR, cand.left) + cand.cost + matrix_.Cost(cand.right, nextL);
+                        PhraseCandidate pc{beforeStr + rep + afterStr, cost, PhraseCandidate::Kind::Dictionary, false};
+                        pc.rightId = j + 1 == count ? cand.right : nodes[path[end - 1]].right;
+                        alts.push_back(std::move(pc));
+                    }
+                    std::stable_sort(alts.begin(), alts.end(),
+                                     [](const PhraseCandidate& a, const PhraseCandidate& b) { return a.cost < b.cost; });
+                    std::size_t kept = 0;
+                    for (auto& alt : alts) {
+                        if (kept >= kPerMorphemeAlts) break;
+                        const bool dup = has(alt.text) || std::any_of(compoundAlts.begin(), compoundAlts.end(),
+                                                                      [&](const PhraseCandidate& c) { return c.text == alt.text; });
+                        if (!dup) {
+                            compoundAlts.push_back(std::move(alt));
+                            ++kept;
+                        }
+                    }
+                }
+                std::stable_sort(compoundAlts.begin(), compoundAlts.end(),
+                                 [](const PhraseCandidate& a, const PhraseCandidate& b) { return a.cost < b.cost; });
+                for (auto& alt : compoundAlts) {
+                    if (phrase.candidates.size() >= kMaxCandidates) break;
+                    if (!has(alt.text)) {
+                        heads.push_back(topics && LanguageModel::IsContentWord(alt.text) ? alt.text : std::wstring{});
+                        counters.emplace_back();
+                        phrase.candidates.push_back(std::move(alt));
+                    }
+                }
             }
         }
         if (topics && !heads.empty() && (!heads.front().empty() || !counters.front().empty())) {
