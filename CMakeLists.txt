@@ -53,6 +53,7 @@ add_executable(TEKITO WIN32
     apps/tekito-settings/SettingsRequests.cpp
     apps/tekito-settings/SettingsWords.cpp
     apps/tekito-settings/SettingsKeys.cpp
+    apps/tekito-settings/SettingsKeyboardLayout.cpp
     apps/tekito-settings/SettingsDownloads.cpp
     apps/tekito-settings/SettingsFiles.cpp
     apps/tekito-settings/Companion.cpp

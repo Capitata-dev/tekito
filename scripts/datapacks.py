@@ -57,6 +57,7 @@ LANGUAGE = {
     "japanese-zipcode": "ja",
     "special-conversions": "common",
     "kaomoji": "common",
+    "keyboard-layouts": "optional",
 }
 
 

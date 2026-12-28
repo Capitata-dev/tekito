@@ -128,6 +128,45 @@ std::filesystem::path SettingsApp::ChoosePostalCodeFile() {
     return GetOpenFileNameW(&dialog) ? std::filesystem::path(buffer) : std::filesystem::path{};
 }
 
+std::filesystem::path SettingsApp::ChooseKeyboardLayoutFile() {
+    wchar_t buffer[MAX_PATH]{};
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner = hwnd_;
+    dialog.lpstrFile = buffer;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrFilter = L"Keyboard layouts (*.vil;*.json;*.c;*.tsv;*.txt)\0*.vil;*.json;*.c;*.tsv;*.txt\0All files\0*.*\0";
+    dialog.lpstrTitle = Text(L"Choose a keyboard layout file (Vial, QMK, VIA, KLE, or text)",
+                             L"キーボード配列ファイルを選ぶ（Vial / QMK / VIA / KLE / テキスト）");
+    dialog.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&dialog) ? std::filesystem::path(buffer) : std::filesystem::path{};
+}
+
+std::filesystem::path SettingsApp::ChooseKeyboardLayoutInfoFile() {
+    wchar_t buffer[MAX_PATH]{};
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner = hwnd_;
+    dialog.lpstrFile = buffer;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrFilter = L"QMK info.json (*.json)\0*.json\0All files\0*.*\0";
+    dialog.lpstrTitle = Text(L"Choose QMK info.json (physical key positions)",
+                             L"QMK の info.json（物理キー位置）を選ぶ");
+    dialog.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&dialog) ? std::filesystem::path(buffer) : std::filesystem::path{};
+}
+
+std::filesystem::path SettingsApp::ChooseKeyboardLayoutPackFile() {
+    wchar_t buffer[MAX_PATH]{};
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner = hwnd_;
+    dialog.lpstrFile = buffer;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrFilter = L"TEKITO keyboard layouts pack (*.zip;manifest.json)\0*.zip;manifest.json\0All files\0*.*\0";
+    dialog.lpstrTitle = Text(L"Choose the TEKITO keyboard layouts pack",
+                             L"TEKITO キーボード配列パックを選ぶ");
+    dialog.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&dialog) ? std::filesystem::path(buffer) : std::filesystem::path{};
+}
+
 std::filesystem::path SettingsApp::ChooseExecutable() {
     wchar_t buffer[MAX_PATH]{};
     OPENFILENAMEW dialog{sizeof(dialog)};

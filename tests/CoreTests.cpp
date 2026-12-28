@@ -2,6 +2,8 @@
 #include "English/CandidateRanker.h"
 #include "English/CandidateEngine.h"
 #include "Foundation/DataPacks.h"
+#include "Foundation/KeyboardGeometry.h"
+#include "Foundation/KeyboardLayoutParser.h"
 #include "English/ExternalLexiconProvider.h"
 #include "English/ExternalSlangProvider.h"
 #include "English/ExternalRankingProviders.h"
@@ -3813,6 +3815,200 @@ void TestEnglishAutoBoost() {
     Require(foundVulTop3, "context completion promotes vulnerability after 'We fixed a critical '");
 }
 
+void TestCustomKeyboardLayouts() {
+    struct ResetGuard {
+        ~ResetGuard() { tekito::ResetKeyboardLayoutToDefault(); }
+    } guard;
+
+    // 1. Default QWERTY baseline remains unchanged.
+    tekito::ResetKeyboardLayoutToDefault();
+    Require(tekito::IsDefaultKeyboardLayout(), "default keyboard layout is QWERTY");
+    Require(tekito::AreQwertyNeighbors(L'q', L'w') && tekito::AreQwertyNeighbors(L'g', L'h'),
+            "default QWERTY preserves legacy neighbor pairs");
+    Require(!tekito::AreQwertyNeighbors(L'q', L'l'), "default QWERTY keeps distant keys non-adjacent");
+
+    // 2. Plain-text 3-row web diagram (Oonishi with `|` split divider).
+    tekito::KeyboardLayoutDefinition oonishi;
+    std::wstring format;
+    const std::string oonishiText =
+        "q l u , . | f w r y p\n"
+        "e i a o - | k t n s h\n"
+        "z x c v ; | g d m j b\n";
+    Require(tekito::ParseKeyboardLayoutText(oonishiText, tekito::KeyboardFormFactor::Staggered, oonishi, &format),
+            "plain-text 3-row Oonishi diagram parses");
+    Require(format == L"text", "plain-text diagram detected as text format");
+    Require(oonishi.form == tekito::KeyboardFormFactor::Split, "`|` divider auto-detects split keyboard");
+
+    tekito::SetActiveKeyboardLayout(oonishi);
+    Require(!tekito::IsDefaultKeyboardLayout(), "activating Oonishi switches away from default QWERTY");
+    Require(tekito::AreQwertyNeighbors(L'q', L'l') && tekito::AreQwertyNeighbors(L'e', L'i') &&
+                tekito::AreQwertyNeighbors(L'k', L't') && tekito::AreQwertyNeighbors(L't', L'n'),
+            "Oonishi neighbors reflect actual key placement");
+    Require(!tekito::AreQwertyNeighbors(L'q', L'w'), "QWERTY-only neighbor pair q-w is NOT adjacent on Oonishi");
+    Require(!tekito::AreQwertyNeighbors(L'-', L'k') && !tekito::AreQwertyNeighbors(L'o', L'k'),
+            "split Oonishi isolates left and right halves");
+
+    // 3. TypoChannel adapts substitution costs to the active non-QWERTY geometry.
+    tekito::TypoChannel channel;
+    Require(channel.Load(tekito::PackDirectory(L"typo-channel") / L"channel.tsv"),
+            "typo-channel loads for custom layout cost check");
+    const double oonishiNear = channel.Substitution(L'k', L't', false);
+    const double oonishiFar = channel.Substitution(L'q', L'w', false);
+    Require(oonishiNear < oonishiFar,
+            "TypoChannel scores active-layout neighbors (k-t on Oonishi) cheaper than distant keys (q-w)");
+
+    // 4. Form factor toggle via ApplyKeyboardFormFactor.
+    tekito::ApplyKeyboardFormFactor(oonishi, tekito::KeyboardFormFactor::Staggered);
+    tekito::SetActiveKeyboardLayout(oonishi);
+    Require(tekito::AreQwertyNeighbors(L'-', L'k'),
+            "switching Oonishi from Split to Staggered reconnects center keys");
+    tekito::ApplyKeyboardFormFactor(oonishi, tekito::KeyboardFormFactor::Split);
+    tekito::SetActiveKeyboardLayout(oonishi);
+    Require(!tekito::AreQwertyNeighbors(L'-', L'k'),
+            "switching Oonishi back to Split isolates center keys again");
+
+    // 5. Compact 3-row text & Markdown full-width table.
+    tekito::KeyboardLayoutDefinition colemak;
+    Require(tekito::ParseKeyboardLayoutText("qwfpgjluy;\narstdhneio\nzxcvbkm,./\n",
+                                            tekito::KeyboardFormFactor::Staggered, colemak, &format),
+            "compact 3-row Colemak parses");
+    tekito::SetActiveKeyboardLayout(colemak);
+    Require(tekito::AreQwertyNeighbors(L't', L'd') && tekito::AreQwertyNeighbors(L'n', L'e') &&
+                !tekito::AreQwertyNeighbors(L'f', L'g'),
+            "Colemak neighbors match physical positions");
+
+    tekito::KeyboardLayoutDefinition mdLayout;
+    const std::string mdText =
+        "| Ｑ | Ｗ | Ｆ | Ｐ | Ｇ | Ｊ | Ｌ | Ｕ | Ｙ | ； |\n"
+        "|----|----|----|----|----|----|----|----|----|----|\n"
+        "| Ａ | Ｒ | Ｓ | Ｔ | Ｄ | Ｈ | Ｎ | Ｅ | Ｉ | Ｏ |\n"
+        "| Ｚ | Ｘ | Ｃ | Ｖ | Ｂ | Ｋ | Ｍ | ， | ． | ／ |\n";
+    Require(tekito::ParseKeyboardLayoutText(mdText, tekito::KeyboardFormFactor::Ortho, mdLayout, &format),
+            "Markdown full-width table parses cleanly");
+
+    // 6. Vial .vil 2D stacked split matrix with Home Row Mods & Layer-Tap wrappers.
+    tekito::KeyboardLayoutDefinition vial;
+    const std::string vialJson = R"JSON({
+      "layout": [[
+        ["KC_Q", "KC_W", "KC_F", "KC_P", "KC_B"],
+        ["LGUI_T(KC_A)", "LALT_T(KC_R)", "LCTL_T(KC_S)", "LSFT_T(KC_T)", "KC_G"],
+        ["KC_Z", "KC_X", "KC_C", "KC_D", "KC_V"],
+        ["KC_J", "KC_L", "KC_U", "KC_Y", "KC_SCLN"],
+        ["KC_M", "MT(MOD_RSFT, KC_N)", "LT(1, KC_E)", "RALT_T(KC_I)", "RGUI_T(KC_O)"],
+        ["KC_K", "KC_H", "KC_COMM", "KC_DOT", "KC_SLSH"]
+      ]]
+    })JSON";
+    Require(tekito::ParseKeyboardLayoutText(vialJson, tekito::KeyboardFormFactor::Ortho, vial, &format),
+            "Vial .vil stacked split matrix with Home Row Mods parses");
+    Require(format == L"vial" && vial.form == tekito::KeyboardFormFactor::Split,
+            "Vial stacked matrix auto-detects vial format and Split form factor");
+    tekito::SetActiveKeyboardLayout(vial);
+    Require(tekito::AreQwertyNeighbors(L's', L't') && tekito::AreQwertyNeighbors(L'n', L'e'),
+            "Vial unwraps LCTL_T/LSFT_T/MT/LT tap keycodes");
+    Require(!tekito::AreQwertyNeighbors(L'g', L'm'),
+            "Vial stacked split isolates left G from right M");
+
+    // 7. QMK keymap.json + info.json with exact physical switch coordinates.
+    tekito::KeyboardLayoutDefinition qmkPair;
+    const std::string kmJson = R"({
+      "keyboard": "corne",
+      "layout": "LAYOUT_split_3x5",
+      "layers": [[
+        "KC_Q","KC_L","KC_U","KC_COMM","KC_DOT",  "KC_F","KC_W","KC_R","KC_Y","KC_P",
+        "KC_E","KC_I","KC_A","KC_O","KC_MINS",    "KC_K","KC_T","KC_N","KC_S","KC_H",
+        "KC_Z","KC_X","KC_C","KC_V","KC_SCLN",    "KC_G","KC_D","KC_M","KC_J","KC_B"
+      ]]
+    })";
+    const std::string infoJson = R"({
+      "keyboard_name": "Corne Split",
+      "layouts": {
+        "LAYOUT_split_3x5": {
+          "layout": [
+            {"x":0,"y":0},{"x":1,"y":0},{"x":2,"y":0},{"x":3,"y":0},{"x":4,"y":0},
+            {"x":7,"y":0},{"x":8,"y":0},{"x":9,"y":0},{"x":10,"y":0},{"x":11,"y":0},
+            {"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1},{"x":3,"y":1},{"x":4,"y":1},
+            {"x":7,"y":1},{"x":8,"y":1},{"x":9,"y":1},{"x":10,"y":1},{"x":11,"y":1},
+            {"x":0,"y":2},{"x":1,"y":2},{"x":2,"y":2},{"x":3,"y":2},{"x":4,"y":2},
+            {"x":7,"y":2},{"x":8,"y":2},{"x":9,"y":2},{"x":10,"y":2},{"x":11,"y":2}
+          ]
+        }
+      }
+    })";
+    Require(tekito::ParseQmkKeymapWithInfo(kmJson, infoJson, qmkPair),
+            "QMK keymap.json paired with info.json parses with exact switch coordinates");
+    Require(qmkPair.name == L"Corne Split" && qmkPair.form == tekito::KeyboardFormFactor::Split,
+            "QMK info.json preserves keyboard name and detects physical split gap");
+
+    // 8. KLE raw JSON (without outer brackets, with {x:2} split gap and shifted legends).
+    tekito::KeyboardLayoutDefinition kle;
+    const std::string kleRaw =
+        "[\"Q\",\"W\",\"F\",\"P\",\"G\",{\"x\":2},\"J\",\"L\",\"U\",\"Y\",\":\\n;\"],\n"
+        "[\"A\",\"R\",\"S\",\"T\",\"D\",{\"x\":2},\"H\",\"N\",\"E\",\"I\",\"O\"],\n"
+        "[\"Z\",\"X\",\"C\",\"V\",\"B\",{\"x\":2},\"K\",\"M\",\"<\\n,\",\">\\n.\",\"?\\n/\"]\n";
+    Require(tekito::ParseKeyboardLayoutText(kleRaw, tekito::KeyboardFormFactor::Staggered, kle, &format),
+            "KLE raw JSON without outer brackets parses");
+    Require(format == L"kle" && kle.form == tekito::KeyboardFormFactor::Split,
+            "KLE parser detects kle format and {x:2} split gap");
+
+    // 9. QMK keymap.c LAYOUT(...) snippet with comments.
+    tekito::KeyboardLayoutDefinition keymapC;
+    const std::string cSnippet = R"(
+      // Base layer
+      [0] = LAYOUT_split_3x5_3(
+        KC_Q, KC_W, KC_F, KC_P, KC_B,   /* right */ KC_J, KC_L, KC_U, KC_Y, KC_SCLN,
+        LGUI_T(KC_A), KC_R, KC_S, KC_T, KC_G,       KC_M, KC_N, KC_E, KC_I, KC_O,
+        KC_Z, KC_X, KC_C, KC_D, KC_V,               KC_K, KC_H, KC_COMM, KC_DOT, KC_SLSH,
+        KC_SPC, KC_ENT, KC_TAB,                     KC_BSPC, KC_ESC, KC_DEL
+      ),
+    )";
+    Require(tekito::ParseKeyboardLayoutText(cSnippet, tekito::KeyboardFormFactor::Ortho, keymapC, &format),
+            "QMK keymap.c LAYOUT(...) snippet with comments parses");
+    Require(format == L"keymap-c", "QMK C snippet detected as keymap-c");
+
+    // 10. Save / Load TSV round-trip.
+    const auto tempFile = std::filesystem::temp_directory_path() / L"tekito-layout-roundtrip.tsv";
+    Require(tekito::SaveKeyboardLayoutFile(tempFile, qmkPair), "SaveKeyboardLayoutFile writes TSV");
+    tekito::KeyboardLayoutDefinition reloaded;
+    Require(tekito::LoadKeyboardLayoutFile(tempFile, reloaded), "LoadKeyboardLayoutFile reads saved TSV");
+    Require(reloaded.name == qmkPair.name && reloaded.form == qmkPair.form &&
+                reloaded.keys.size() == qmkPair.keys.size(),
+            "keyboard layout TSV round-trips name, form factor, and all key placements");
+    std::error_code ec;
+    std::filesystem::remove(tempFile, ec);
+
+    // 11. Built optional keyboard-layouts Data Pack validates and all 12 presets load.
+    const auto optionalPack = tekito::DataPackRoot() / L"optional" / L"keyboard-layouts";
+    if (std::filesystem::exists(optionalPack / L"manifest.json", ec)) {
+        tekito::userdata::DataPackStatus status;
+        Require(tekito::userdata::ValidateDataPack(optionalPack, status) && status.packId == L"keyboard-layouts",
+                "optional keyboard-layouts Data Pack passes ValidateDataPack");
+        std::ifstream index(optionalPack / L"presets.tsv", std::ios::binary);
+        std::size_t presetCount = 0;
+        std::string line;
+        while (std::getline(index, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            const auto tab = line.find('\t');
+            Require(tab != std::string::npos, "presets.tsv row has id and filename");
+            auto file = line.substr(tab + 1);
+            while (!file.empty() && (file.back() == '\r' || file.back() == '\n')) file.pop_back();
+            tekito::KeyboardLayoutDefinition preset;
+            Require(tekito::LoadKeyboardLayoutFile(optionalPack / std::filesystem::path(file), preset),
+                    "each keyboard-layouts preset TSV loads");
+            std::set<wchar_t> letters;
+            for (const auto& k : preset.keys) {
+                if (k.key >= L'a' && k.key <= L'z') letters.insert(k.key);
+            }
+            Require(letters.size() == 26, "every preset places all 26 unique letters a..z");
+            ++presetCount;
+        }
+        Require(presetCount == 12, "keyboard-layouts pack contains all 12 verified presets");
+    }
+
+    // 12. Reset back to default QWERTY cleanly.
+    tekito::ResetKeyboardLayoutToDefault();
+    Require(tekito::IsDefaultKeyboardLayout(), "ResetKeyboardLayoutToDefault restores default QWERTY");
+}
+
 int main() {
     TestKeymap();
     TestRunTogether();
@@ -3878,6 +4074,7 @@ int main() {
     TestSqliteUserSettingsRepository();
     TestSettingsCodeDecode();
     TestEnglishAutoBoost();
+    TestCustomKeyboardLayouts();
     TestRuntimeModeState();
     std::cout << "All TEKITO core tests passed.\n";
     return 0;

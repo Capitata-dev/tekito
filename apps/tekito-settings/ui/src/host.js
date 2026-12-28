@@ -66,7 +66,8 @@ export function hostRequest(type, payload = {}, files = []) {
     // longer.
     const opensDialog = ["dictionary.import", "dictionary.export", "excludedApps.browse",
       "postalCodes.browse", "postalCodes.import", "postalCodes.download", "japaneseWords.browse",
-      "japaneseWords.import", "romaji.browse", "romaji.import"].includes(type);
+      "japaneseWords.import", "romaji.browse", "romaji.import",
+      "keyboardLayout.installLocal", "keyboardLayout.importFile", "keyboardLayout.importQmkPair"].includes(type);
     // Home's AI may load its model first.
     const timeout = opensDialog ? 600000 : 4000;
     window.setTimeout(() => finish({ ok: false, error: "", state: null }), timeout);

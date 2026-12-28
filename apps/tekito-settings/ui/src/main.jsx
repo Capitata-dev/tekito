@@ -17,13 +17,14 @@ import { CatalogPage, footPages, modePages, navIcons, navPages, pageGroups, shar
 import { AllSettingsPage, HomePage } from "./home.jsx";
 import { EncryptionRow, LiveWordsRow } from "./rows.jsx";
 import { KeymapList, KeymapPage } from "./keymap.jsx";
+import { KeyboardLayoutPage } from "./keyboardLayout.jsx";
 import "./styles.css";
 
 // The pages, in the order of the list.
 const pageIds = [...navPages, ...footPages];
 // Pages opened from elsewhere (the list, or the setup's --page) that are
 // not in the list.
-const subPages = ["romaji", "keymap"];
+const subPages = ["romaji", "keymap", "keyboardlayout"];
 // Links from before the pages were rearranged (including native `--page`).
 const pageAliases = {
   general: "system", candidates: "appearance", japanese: "typing", mixed: "typing", auto: "typing",
@@ -58,6 +59,7 @@ function App() {
   const [japaneseWords, setJapaneseWords] = useState([]);
   const [romaji, setRomaji] = useState([]);
   const [keymap, setKeymap] = useState({ rows: [], removed: [] });
+  const [keyboardLayout, setKeyboardLayout] = useState({ installed: false, isDefault: true, active: { id: "qwerty", name: "QWERTY", form: "staggered", keys: [] }, presets: [] });
   const [packs, setPacks] = useState([]);
   const [postalCodes, setPostalCodes] = useState({ installed: false });
   const [encryption, setEncryption] = useState({ wanted: false, encrypted: false });
@@ -118,6 +120,7 @@ function App() {
     setJapaneseWords(state.japaneseWords || []);
     setRomaji(state.romaji || []);
     if (state.keys) setKeymap(state.keys);
+    if (state.keyboardLayout) setKeyboardLayout(state.keyboardLayout);
     setPacks(state.packs || []);
     if (state.postalCodes) setPostalCodes(state.postalCodes);
     if (state.aiModels) setAiModels(state.aiModels);
@@ -374,7 +377,8 @@ function App() {
   const ctx = {
     t, settings, setSetting, runAction, setConfirm, showKeys: setKeys, open, on, japaneseInstalled,
     windowsInput: { ctrlShift: runtime.ctrlShiftSwitches !== false, tekitoDefault: Boolean(runtime.tekitoDefault), defaultSaved: Boolean(runtime.defaultSaved) },
-    japaneseKeyboard, aiModels, postalCodes, openRomaji: () => open("romaji"), openKeymap: () => open("keymap"),
+    japaneseKeyboard, aiModels, postalCodes, keyboardLayout, openRomaji: () => open("romaji"),
+    openKeymap: () => open("keymap"), openKeyboardLayout: () => open("keyboardlayout"),
     japaneseInstalling: Boolean(runtime.japaneseInstalling), japaneseDataBytes: runtime.japaneseDataBytes || 0,
     japaneseAddable: runtime.japaneseAddable !== false, japaneseDataError: runtime.japaneseDataError || "",
     encryption, lookPresets, applyLookPreset, copyJapaneseToMix,
@@ -425,6 +429,8 @@ function App() {
                 {current === "romaji" && <RomajiTable romaji={romaji} runAction={runAction} setConfirm={setConfirm} back={() => open("keys")} />}
                 {current === "keymap" && <KeymapPage keys={keymap} japaneseKeyboard={japaneseKeyboard} japanese={japaneseInstalled}
                   runAction={runAction} setConfirm={setConfirm} back={() => open("keys")} />}
+                {current === "keyboardlayout" && <KeyboardLayoutPage keyboardLayout={keyboardLayout} runAction={runAction}
+                  setConfirm={setConfirm} back={() => open("keys")} />}
                 {current === "about" && <AboutPage {...pageProps} version={version} runtime={runtime} packs={packs} japanese={japaneseInstalled} />}
               </>
             )}

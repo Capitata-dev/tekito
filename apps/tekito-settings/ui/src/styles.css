@@ -346,3 +346,31 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .mascot *, .mascot { animation: none !important; transition: none !important; }
 }
+
+/* Optional keyboard-layouts preview and paste import controls. */
+.kb-preview-wrap { padding: 4px 18px 14px 52px; display: grid; gap: 8px; overflow-x: auto; }
+.kb-preview { position: relative; background: var(--sunken); border: 1px solid var(--line); border-radius: var(--borderRadiusLarge); flex: none; }
+.kb-key {
+  position: absolute; display: flex; align-items: center; justify-content: center;
+  border-radius: var(--borderRadiusMedium); border: 1px solid var(--line-strong); border-bottom-width: 2px;
+  background: var(--card); color: var(--ink); font: var(--fontWeightSemibold) var(--fontSizeBase200)/1 var(--fontFamilyBase);
+  cursor: pointer; padding: 0; transition: background-color 80ms ease, border-color 80ms ease, color 80ms ease;
+}
+.kb-key:hover { background: var(--card-hover); }
+.kb-key.is-neighbor {
+  background: color-mix(in srgb, var(--accent) 18%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line-strong));
+  color: var(--ink);
+}
+.kb-key.is-selected {
+  background: var(--accent); border-color: var(--accent); color: var(--colorNeutralForegroundOnBrand);
+}
+.kb-preview-note { margin: 0; }
+.kb-paste-form { padding: 4px 18px 14px 52px; display: grid; gap: 8px; }
+.kb-paste-area textarea { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: var(--fontSizeBase200); }
+.kb-paste-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.kb-name-input {
+  flex: 1; min-width: 180px; height: 32px; padding: 0 10px; border-radius: var(--borderRadiusMedium);
+  border: 1px solid var(--line-strong); background: var(--card); color: var(--ink); font: inherit;
+}
+.kb-name-input:focus { outline: 2px solid var(--colorStrokeFocus2); outline-offset: -1px; }

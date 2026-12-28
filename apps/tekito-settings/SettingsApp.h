@@ -125,6 +125,13 @@ private:
     std::wstring KeysJson() const;
     std::wstring KeyChangesRead(std::wstring_view changes) const;
 
+    // SettingsKeyboardLayout.cpp
+    bool HandleKeyboardLayoutRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message);
+    void FinishKeyboardLayoutsInstall(tekito::userdata::AiModelInstallError error);
+    std::wstring KeyboardLayoutJson() const;
+    bool ApplyAndSaveKeyboardLayout(const tekito::KeyboardLayoutDefinition& def, std::wstring& error);
+    bool ResetCustomKeyboardLayout(std::wstring& error);
+
     // SettingsDownloads.cpp
     bool HandleDownloadsRequest(const std::wstring& type, const std::wstring& requestId, const WebMessage& message);
     void FinishPostalDownload(std::unique_ptr<PostalDownload> download);
@@ -144,6 +151,9 @@ private:
     bool SaveRecoveryCode(const std::filesystem::path& file, const std::wstring& code);
     std::filesystem::path ChooseRomajiFile();
     std::filesystem::path ChoosePostalCodeFile();
+    std::filesystem::path ChooseKeyboardLayoutFile();
+    std::filesystem::path ChooseKeyboardLayoutInfoFile();
+    std::filesystem::path ChooseKeyboardLayoutPackFile();
     std::filesystem::path ChooseExecutable();
 
     HINSTANCE instance_{};
@@ -171,6 +181,8 @@ private:
     bool windowsMlDownloading_{false};
     bool japaneseInstalling_{false};
     std::wstring japaneseDataError_;
+    bool keyboardLayoutsInstalling_{false};
+    std::wstring keyboardLayoutsError_;
     std::wstring npuError_;
     EventRegistrationToken navigationToken_{};
     EventRegistrationToken contextMenuToken_{};

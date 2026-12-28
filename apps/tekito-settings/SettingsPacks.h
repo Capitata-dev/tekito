@@ -90,6 +90,12 @@ constexpr AiModelInfo kAiRuntime{
 constexpr AiModelInfo kAiRuntimeWindowsMl{
     L"ai-runtime", L"https://github.com/Capitata-dev/tekito/releases/download/ai-models-3/TEKITO-ai-runtime-windows-ml.zip",
     "003B574CB4874F37415B29A3B214CC555032D27197702A10140DE8195DB3AE14", 18131689ull, L"2026.11"};
+// Optional keyboard-layouts pack for custom/alternative keyboard typo modeling
+// (scripts/build-keyboard-layouts-pack.py --zip prints its SHA-256 and size).
+constexpr AiModelInfo kKeyboardLayoutsPack{
+    L"keyboard-layouts",
+    L"https://github.com/Capitata-dev/tekito/releases/download/keyboard-layouts-1/TEKITO-keyboard-layouts.zip",
+    "EE274B669FD06212E1083F309871B2AC6D38B5D2A53844B03217D25E786E34ED", 5408ull, L"2026.12"};
 
 inline tekito::userdata::AiModelInstallError DownloadAiPack(const AiModelInfo& pack, const std::filesystem::path& root,
                                                             double from = 0.0, double to = 1.0);

@@ -9,6 +9,7 @@ import {
   EncryptionRow, LiveWordsRow, SwitchOrder, switchKeyCaps, wasFound, WidthsRow,
 } from "./rows.jsx";
 import { CustomSwitchKeyControl } from "./keymap.jsx";
+import { KeyboardLayoutEntryRow } from "./keyboardLayout.jsx";
 
 // Top-level navigation pages (organized by purpose) and footer pages.
 export const navPages = ["home", "typing", "keys", "appearance", "dictionary", "system"];
@@ -325,6 +326,15 @@ export function catalog(ctx) {
     },
     choice("keyboard", "keys", "keyboard", "keyboard_alt", g.keyboard, "keyboardType",
       [[0, g.keyboard.detect], [1, g.keyboard.japanese], [2, g.keyboard.us]]),
+    {
+      id: "keyboardLayout", page: "keys", group: "keyboard", keys: [], title: t.keyboardLayout.title,
+      about: t.keyboardLayout.description, detail: !ctx.keyboardLayout?.installed,
+      find: ["QWERTY", "Dvorak", "Colemak", "Oonishi", "大西配列", "Astarte", "QMK", "Vial", "VIA", "KLE", "分割", "split"],
+      render: () => (
+        <KeyboardLayoutEntryRow keyboardLayout={ctx.keyboardLayout} runAction={ctx.runAction}
+          setConfirm={ctx.setConfirm} openPage={ctx.openKeyboardLayout} />
+      ),
+    },
     {
       id: "keyPreset", page: "keys", group: "keyboard", keys: ["keyPreset"], title: t.keymap.preset.title, about: t.keymap.preset.description,
       render: () => (

@@ -105,6 +105,7 @@ export const settingTags = {
   encryption: [...ALL, "dictionary", "privacy"],
   // キーと入力
   keyboard: [...ALL, "keys"],
+  keyboardLayout: [...ALL, "keys", "slips"],
   kanaInput: [...JM, "keys"],
   capsLock: [...JM, "keys"],
   numpad: [...JM, "keys", "notation"],

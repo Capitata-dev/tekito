@@ -1,5 +1,6 @@
 #include "Tsf/TextService.h"
 #include "Tsf/TextServiceShared.h"
+#include "Foundation/KeyboardGeometry.h"
 
 // The text service itself: COM, activation, settings, input modes, the sinks
 // it advises, the language bar and display attributes. Keys, English input,
@@ -403,6 +404,7 @@ void TextService::ResetEngine() {
 }
 
 void TextService::ApplySettings() {
+    ReloadActiveKeyboardLayout();
     RebuildKeymap();
     if (userSettings_.liveWords != liveWordsOn_) {
         liveWordsOn_ = userSettings_.liveWords;
