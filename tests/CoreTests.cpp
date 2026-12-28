@@ -1067,29 +1067,29 @@ void TestFullWidthTyping() {
         };
 
         typeKeys(L"hi");
-        Require(document.composition == L"\xFF28\xFF49", "sentence-start English word shows in full-width");
+        Require(document.composition == L"\xFF48\xFF49", "English word shows in full-width as typed");
         const auto rows = typing.Rows();
-        Require(rows.size() == 2 && rows[0].text == L"\xFF28\xFF49" && rows[1].text == L"\xFF46\xFF49\xFF58\xFF45\xFF44",
+        Require(rows.size() == 2 && rows[0].text == L"\xFF48\xFF49" && rows[1].text == L"\xFF46\xFF49\xFF58\xFF45\xFF44",
                 "English candidate rows show in full-width");
-        Require(typing.Machine().Candidates()[0].text == L"Hi",
+        Require(typing.Machine().Candidates()[0].text == L"hi",
                 "internal candidates remain ASCII for lookups and learning");
 
         Require(typing.Handle(document, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
-                    document.composition == L"\xFF28\xFF49\x3000",
+                    document.composition == L"\xFF48\xFF49\x3000",
                 "Space adds a full-width space after the word");
         typeKeys(L"7");
-        Require(!document.composing && document.text == L"\xFF28\xFF49\x3000\xFF17",
+        Require(!document.composing && document.text == L"\xFF48\xFF49\x3000\xFF17",
                 "a digit after a word finishes the word and inserts full-width");
         const auto idleSpace = typing.TranslateKey({Key::Space, 0}, L' ', tekito::keys::DefaultKeymap(), true);
         Require(idleSpace && idleSpace->kind == Kind::FullWidthChar &&
                     typing.Handle(document, *idleSpace) == tekito::EnglishOutcome::Taken,
                 "idle Space inserts a full-width space");
-        Require(document.text == L"\xFF28\xFF49\x3000\xFF17\x3000", "document holds full-width space");
+        Require(document.text == L"\xFF48\xFF49\x3000\xFF17\x3000", "document holds full-width space");
         const auto idleDot = typing.TranslateCharacter(L'.');
         Require(idleDot && idleDot->kind == Kind::FullWidthChar &&
                     typing.Handle(document, *idleDot) == tekito::EnglishOutcome::Taken,
                 "idle punctuation inserts full-width");
-        Require(document.text == L"\xFF28\xFF49\x3000\xFF17\x3000\xFF0E", "document holds full-width period");
+        Require(document.text == L"\xFF48\xFF49\x3000\xFF17\x3000\xFF0E", "document holds full-width period");
 
         // Word-before revision still matches full-width text in the document.
         StringDocument beforeDoc;
