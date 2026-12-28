@@ -237,8 +237,14 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
     std::vector<SentenceGuess> guesses;
     const bool learned = std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& p) { return p.learned; });
     if (converter_ && wholeSentences_ > 0 && !learned && !typingOn) {
-        SyncConverter();
-        guesses = converter_->BestSentences(conversionReading_, wholeSentences_, context_, userDictionary_);
+        if (cachedWholeReading_ == conversionReading_ && cachedWholeContext_ == context_ &&
+            !cachedWholeSentences_.empty()) {
+            guesses = std::move(cachedWholeSentences_);
+            cachedWholeReading_.clear();
+        } else {
+            SyncConverter();
+            guesses = converter_->BestSentences(conversionReading_, wholeSentences_, context_, userDictionary_);
+        }
     }
     // A name or set phrase that stays in its phrase stays in them too
     // (コカ・コーラ, not コカコーラ).

@@ -27,6 +27,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <queue>
 
 namespace tekito::japanese {
 namespace {
@@ -679,6 +680,7 @@ void PenalizeJoinedStart(Lattice& lattice, std::uint16_t context, const Connecti
 
 struct Searched {
     std::vector<int> path;
+    std::vector<std::int64_t> best;
     std::int64_t cost{kInfinity};
 };
 
@@ -739,7 +741,96 @@ Searched SearchPath(const Lattice& lattice, std::size_t n, std::uint16_t context
     }
     for (int k = last; k >= 0; k = previous[k]) searched.path.push_back(k);
     std::reverse(searched.path.begin(), searched.path.end());
+    searched.best = std::move(best);
     return searched;
+}
+
+// Extract top `count` distinct whole-sentence strings from `lattice` using
+// backward A* guided by the exact forward Viterbi costs `best` (computed with
+// phraseCost = 0). Avoids rebuilding the lattice or running K-best forward DP
+// across every node.
+std::vector<SentenceGuess> ExtractBestSentencesAStar(const Lattice& lattice, std::wstring_view reading, std::size_t count,
+                                                     const std::vector<std::int64_t>& best,
+                                                     const JapaneseDictionary& dictionary, const ConnectionMatrix& matrix,
+                                                     const LanguageModel* model,
+                                                     const JapaneseConverter::ModelWeights& weights,
+                                                     const Counters& counters) {
+    const std::size_t n = reading.size();
+    std::vector<SentenceGuess> sentences;
+    if (n == 0 || count == 0 || best.empty()) return sentences;
+    const auto& nodes = lattice.nodes;
+
+    struct ArenaNode {
+        int node{-1};
+        int next{-1};  // next index in suffix toward EOS (-1 at last word)
+        std::int64_t g{0};
+        std::int64_t f{kInfinity};
+    };
+    std::vector<ArenaNode> arena;
+    arena.reserve(count * 32 + 64);
+
+    struct QueueItem {
+        std::int64_t f;
+        int idx;
+        bool operator>(const QueueItem& other) const noexcept { return f > other.f; }
+    };
+    std::priority_queue<QueueItem, std::vector<QueueItem>, std::greater<QueueItem>> pq;
+
+    for (const int k : lattice.endingAt[n]) {
+        if (best[k] >= kInfinity) continue;
+        const std::int64_t g = matrix.Cost(nodes[k].right, 0);
+        const std::int64_t f = best[k] + g;
+        if (f >= kInfinity) continue;
+        const int idx = static_cast<int>(arena.size());
+        arena.push_back({k, -1, g, f});
+        pq.push({f, idx});
+    }
+
+    const std::size_t maxPops = count * 48 + 256;
+    std::size_t pops = 0;
+    while (!pq.empty() && sentences.size() < count && pops < maxPops) {
+        const auto [curF, curIdx] = pq.top();
+        pq.pop();
+        ++pops;
+        const int curNode = arena[curIdx].node;
+        const std::int64_t curG = arena[curIdx].g;
+        if (nodes[curNode].begin == 0) {
+            SentenceGuess guess;
+            guess.cost = curF;
+            int prev = -1;
+            for (int at = curIdx; at >= 0; at = arena[at].next) {
+                const int k = arena[at].node;
+                const Node& node = nodes[k];
+                if (prev >= 0) {
+                    const Node& before = nodes[prev];
+                    const bool counted = CountsAfterNumber(counters, dictionary, before, node, reading);
+                    if (!counted && matrix.IsBoundary(before.right, node.left)) guess.breaks.push_back(node.begin);
+                }
+                guess.text += NodeText(dictionary, node, reading);
+                prev = k;
+            }
+            if (std::none_of(sentences.begin(), sentences.end(),
+                             [&](const SentenceGuess& other) { return other.text == guess.text; })) {
+                sentences.push_back(std::move(guess));
+            }
+            continue;
+        }
+        const std::size_t pos = nodes[curNode].begin;
+        const std::int64_t baseSuffix = curG + nodes[curNode].cost;
+        for (const int p : lattice.endingAt[pos]) {
+            if (best[p] >= kInfinity) continue;
+            const std::int64_t edge = matrix.Cost(nodes[p].right, nodes[curNode].left) -
+                                      PairBonus(model, weights, nodes[p], nodes[curNode]) -
+                                      CompoundBonus(lattice, nodes[p], nodes[curNode]);
+            const std::int64_t nextG = baseSuffix + edge;
+            const std::int64_t nextF = best[p] + nextG;
+            if (nextF >= kInfinity) continue;
+            const int idx = static_cast<int>(arena.size());
+            arena.push_back({p, curIdx, nextG, nextF});
+            pq.push({nextF, idx});
+        }
+    }
+    return sentences;
 }
 
 struct PathEntry {
@@ -828,7 +919,10 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                                                std::uint16_t context,
                                                std::span<const std::wstring> contextWords,
                                                const JapaneseUserDictionary* user,
-                                               std::span<const std::size_t> breaks) const {
+                                               std::span<const std::size_t> breaks,
+                                               std::vector<SentenceGuess>* outBestSentences,
+                                               std::size_t bestSentenceCount) const {
+    if (outBestSentences) outBestSentences->clear();
     const std::size_t n = reading.size();
     if (n == 0) return {};
     const ReadingCodes codes = dictionary_.Encode(reading);
@@ -856,8 +950,19 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
     const auto& nodes = lattice.nodes;
 
     // The most likely words for the whole reading.
-    std::vector<int> path = SearchPath(lattice, n, context, matrix_, model_, weights_, phraseCost_).path;
+    Searched searched = SearchPath(lattice, n, context, matrix_, model_, weights_, phraseCost_);
+    std::vector<int> path = std::move(searched.path);
     if (path.empty()) return {};
+    if (outBestSentences && bestSentenceCount > 0 && fixedLengths.empty() && breaks.empty()) {
+        if (phraseCost_ == 0) {
+            *outBestSentences = ExtractBestSentencesAStar(lattice, reading, bestSentenceCount, searched.best,
+                                                          dictionary_, matrix_, model_, weights_, counters_);
+        } else {
+            const auto plain = SearchPath(lattice, n, context, matrix_, model_, weights_, 0);
+            *outBestSentences = ExtractBestSentencesAStar(lattice, reading, bestSentenceCount, plain.best,
+                                                          dictionary_, matrix_, model_, weights_, counters_);
+        }
+    }
     // A word typed alone: every word on the path starts a phrase (no
     // particle, auxiliary or ending joins one), and none is punctuation.
     const auto wordAlone = [&](const std::vector<int>& words) {
@@ -1510,95 +1615,17 @@ std::vector<SentenceGuess> JapaneseConverter::BestSentences(std::wstring_view re
     const std::vector<bool> noBoundary(n + 1, false);
     const bool pairs = model_ && (weights_.costPerNat > 0 || weights_.penaltyPerNat > 0);
     Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, pairs ? model_ : nullptr, user,
-                                         number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
-                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
-                                         alternations_ && alternationsOn_ ? &*alternations_ : nullptr);
+                                   number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
+                                   notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
+                                   alternations_ && alternationsOn_ ? &*alternations_ : nullptr);
     PenalizeJoinedStart(lattice, context, matrix_, startContent_, atSentenceStart_ ? startPenalty_ : 0,
                         atSentenceStart_ ? dependentStartPenalty_ : 0, &dependentParts_);
     if (edgeScorer_) {
         ScoreEdges(lattice, reading, context, dictionary_, matrix_, model_, weights_, *edgeScorer_, edgeContext_, edgeMargin_, edgeWeight_);
     }
-    const auto& nodes = lattice.nodes;
-    // The cheapest few ways to reach each word, as Convert finds a phrase's.
-    std::vector<std::vector<PathEntry>> entries(nodes.size());
-    const std::int64_t mostBonus = MostBonus(lattice, model_, weights_);
-    for (std::size_t i = 0; i < n; ++i) {
-        for (const int k : lattice.beginningAt[i]) {
-            const Node& node = nodes[k];
-            auto& list = entries[k];
-            if (i == 0) {
-                list.push_back({node.cost + matrix_.Cost(context, node.left), -1, -1});
-            } else {
-                list.reserve(kBestPaths + 1);
-                std::int64_t cutoff = kInfinity;
-                for (const int p : lattice.endingAt[i]) {
-                    if (entries[p].empty()) continue;
-                    const std::int64_t plainBase = matrix_.Cost(nodes[p].right, node.left) + node.cost;
-                    if (entries[p][0].cost + plainBase - mostBonus >= cutoff) continue;
-                    const std::int64_t base =
-                        plainBase - PairBonus(model_, weights_, nodes[p], node) - CompoundBonus(lattice, nodes[p], node);
-                    if (entries[p][0].cost + base >= cutoff) continue;
-                    for (std::size_t r = 0; r < entries[p].size(); ++r) {
-                        const std::int64_t total = entries[p][r].cost + base;
-                        if (total >= cutoff) break;
-                        PathEntry entry{total, p, static_cast<int>(r)};
-                        const auto pos = std::upper_bound(
-                            list.begin(), list.end(), total,
-                            [](std::int64_t c, const PathEntry& e) { return c < e.cost; });
-                        if (list.size() < kBestPaths) {
-                            list.insert(pos, entry);
-                            if (list.size() == kBestPaths) cutoff = list.back().cost;
-                        } else if (pos != list.end()) {
-                            list.insert(pos, entry);
-                            list.pop_back();
-                            cutoff = list.back().cost;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    struct Ending {
-        std::int64_t cost;
-        int node;
-        int rank;
-    };
-    std::vector<Ending> endings;
-    for (const int k : lattice.endingAt[n]) {
-        for (std::size_t r = 0; r < entries[k].size(); ++r) {
-            endings.push_back({entries[k][r].cost + matrix_.Cost(nodes[k].right, 0), k, static_cast<int>(r)});
-        }
-    }
-    std::sort(endings.begin(), endings.end(), [](const Ending& a, const Ending& b) { return a.cost < b.cost; });
-    std::vector<SentenceGuess> sentences;
-    for (const auto& ending : endings) {
-        if (sentences.size() >= count) break;
-        std::vector<int> parts;
-        for (int k = ending.node, r = ending.rank; k >= 0;) {
-            parts.push_back(k);
-            const PathEntry& entry = entries[k][static_cast<std::size_t>(r)];
-            k = entry.previous;
-            r = entry.previousRank;
-        }
-        SentenceGuess guess;
-        guess.cost = ending.cost;
-        for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-            const Node& node = nodes[*it];
-            // Where the phrases of this reading would break, by the rules (a
-            // number and its counter stay one, as in Convert).
-            if (it != parts.rbegin()) {
-                const Node& before = nodes[*std::prev(it)];
-                const bool counted = CountsAfterNumber(counters_, dictionary_, before, node, reading);
-                if (!counted && matrix_.IsBoundary(before.right, node.left)) guess.breaks.push_back(node.begin);
-            }
-            guess.text += NodeText(dictionary_, node, reading);
-        }
-        if (std::none_of(sentences.begin(), sentences.end(),
-                         [&](const SentenceGuess& other) { return other.text == guess.text; })) {
-            sentences.push_back(std::move(guess));
-        }
-    }
-    return sentences;
+    const auto searched = SearchPath(lattice, n, context, matrix_, model_, weights_, 0);
+    return ExtractBestSentencesAStar(lattice, reading, count, searched.best, dictionary_, matrix_, model_, weights_,
+                                     counters_);
 }
 
 std::vector<PhraseCandidate> JapaneseConverter::Words(std::wstring_view reading) const {

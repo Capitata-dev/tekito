@@ -8,7 +8,12 @@ namespace tekito::japanese {
 
 std::vector<Phrase> JapaneseComposer::ConvertReading(const std::wstring& reading, std::size_t from,
                                                     std::uint16_t context,
-                                                    const std::vector<std::wstring>& words) const {
+                                                    const std::vector<std::wstring>& words,
+                                                    bool wantWholeSentences) const {
+    if (wantWholeSentences) {
+        cachedWholeReading_.clear();
+        cachedWholeSentences_.clear();
+    }
     // Letters typed after a capital are a phrase of their own, kept as
     // typed; the kana around them are converted.
     std::vector<bool> ascii(reading.size(), false);
@@ -36,7 +41,14 @@ std::vector<Phrase> JapaneseComposer::ConvertReading(const std::wstring& reading
         } else {
             SyncConverter();
             const std::uint16_t left = begin == from ? context : begin > 0 && ascii[begin - 1] ? letterContext_ : 0;
-            auto phrases = converter_->Convert(piece, {}, left, words, userDictionary_);
+            const bool cacheWhole = wantWholeSentences && from == 0 && begin == 0 && end == reading.size() && wholeSentences_ > 0;
+            auto phrases = converter_->Convert(piece, {}, left, words, userDictionary_, {},
+                                               cacheWhole ? &cachedWholeSentences_ : nullptr,
+                                               cacheWhole ? wholeSentences_ : 0);
+            if (cacheWhole) {
+                cachedWholeReading_ = piece;
+                cachedWholeContext_ = left;
+            }
             // Every part of the reading has a phrase, or it would drop out of
             // the text: a piece nothing reads stays as typed.
             std::size_t covered = 0;
@@ -235,9 +247,13 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
     // so: no slip is undone to drop or change them.
     const bool endsInLetters = !units_.empty() && !units_.back().ascii &&
                                LeftoverLetters(ToFullWidthAscii(units_.back().kana)) > 0;
+    cachedWholeReading_.clear();
+    cachedWholeSentences_.clear();
     if (convert && converter_) {
         // A slip in the keys: converted from the keys as meant when the
         // user allows auto-apply. Esc still goes back to what was typed.
+        const bool wantWhole = reranker_ && (sentenceCheck_ || (AiReadsConversions() && aiJudge_)) && !reconverted_ &&
+                               wholeSentences_ > 0;
         if (auto conversion = slipAutoApply_ && keyConverter_ && !HasAscii() && !KanaTyped() && !endsInLetters
                                   ? keyConverter_->Convert(Keys(false), context_, WordsWithEnglish(), userDictionary_)
                                             : std::nullopt) {
@@ -247,7 +263,7 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
             for (auto& phrase : conversion->phrases) StyleKanaNumbers(phrase.candidates);
             AddPhrases(std::move(conversion->phrases), conversionReading_);
         } else {
-            AddPhrases(ConvertReading(reading, 0, context_, WordsWithEnglish()), reading);
+            AddPhrases(ConvertReading(reading, 0, context_, WordsWithEnglish(), wantWhole), reading);
         }
         if (slipAutoApply_ && slips_ && table_ && UndoesKanaSlips() && !HasAscii() && !KanaTyped() && !reconverted_ &&
             !endsInLetters && !phrases_.empty() && FixSlips()) {

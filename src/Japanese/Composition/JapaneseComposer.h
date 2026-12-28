@@ -654,7 +654,8 @@ protected:
     // reading from `from` on, converted (letters after a capital as typed).
     [[nodiscard]] std::vector<Phrase> ConvertReading(const std::wstring& reading, std::size_t from,
                                                      std::uint16_t context,
-                                                     const std::vector<std::wstring>& words) const;
+                                                     const std::vector<std::wstring>& words,
+                                                     bool wantWholeSentences = false) const;
     [[nodiscard]] static std::vector<PhraseCandidate> AsciiCandidates(std::wstring_view text);
     // Splits the unit around reading position `offset` so a unit boundary
     // falls there; returns the index of the unit that starts there.
@@ -1062,6 +1063,9 @@ protected:
     // corrected one after a romaji correction (Esc still goes back to what
     // was typed).
     std::wstring conversionReading_;
+    mutable std::wstring cachedWholeReading_;
+    mutable std::uint16_t cachedWholeContext_{0};
+    mutable std::vector<SentenceGuess> cachedWholeSentences_;
     std::vector<CheckedPhrase> lastChecked_;
     mutable CheckedSentences lastCheckedSentences_;
     mutable std::uint64_t checks_{0};

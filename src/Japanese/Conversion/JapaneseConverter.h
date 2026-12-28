@@ -158,7 +158,9 @@ public:
                                               std::uint16_t context = 0,
                                               std::span<const std::wstring> contextWords = {},
                                               const JapaneseUserDictionary* user = nullptr,
-                                              std::span<const std::size_t> breaks = {}) const;
+                                              std::span<const std::size_t> breaks = {},
+                                              std::vector<SentenceGuess>* outBestSentences = nullptr,
+                                              std::size_t bestSentenceCount = 0) const;
 
     // The `count` likeliest texts for the whole reading, each once, cheapest
     // first: unlike Convert's phrases, they may split the reading in other
