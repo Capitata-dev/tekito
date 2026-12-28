@@ -648,7 +648,11 @@ HRESULT TextService::WriteJapaneseCommit(ITfContext* context, TfEditCookie editC
     } else if (takeSpace && !text.empty()) {
         TakeBackSpaceBefore(context, editCookie);
     }
-    lastJapaneseCommit_ = text;
+    if (privateField_) {
+        lastJapaneseCommit_.clear();
+    } else {
+        lastJapaneseCommit_ = text;
+    }
     HRESULT hr = S_OK;
     if (!composition_) {
         if (!text.empty()) {
@@ -752,7 +756,20 @@ HRESULT TextService::ReconvertJapanese(ITfContext* context, TfEditCookie editCoo
 }
 
 HRESULT TextService::UndoJapaneseCommit(ITfContext* context, TfEditCookie editCookie) {
-    // Only while the caret is still right after the text.
+    // Only when the selection is a collapsed caret still right after the text.
+    TF_SELECTION selection{};
+    ULONG fetched = 0;
+    BOOL empty = FALSE;
+    if (FAILED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) || fetched != 1 ||
+        !selection.range) {
+        return S_OK;
+    }
+    ComPtr<ITfRange> caret;
+    caret.Attach(selection.range);
+    if (FAILED(caret->IsEmpty(editCookie, &empty)) || !empty) {
+        ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
+        return S_OK;
+    }
     const auto* last = Composer().LastCommit();
     if (!last || !ReadSelectionContext(context, editCookie).ends_with(*last)) {
         ForEachComposer([](auto& composer) { composer.ForgetCommit(); });
@@ -762,6 +779,7 @@ HRESULT TextService::UndoJapaneseCommit(ITfContext* context, TfEditCookie editCo
     HRESULT hr = ReplaceTrailingWhitespaceAtSelection(context, editCookie, text.size(), std::wstring{});
     if (FAILED(hr)) return hr;
     Composer().UndoCommit();
+    reconstructLearner_.Reset();
     lastJapaneseCommit_.clear();
     hr = EnsureComposition(context, editCookie);
     if (FAILED(hr)) return hr;

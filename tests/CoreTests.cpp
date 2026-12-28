@@ -785,6 +785,25 @@ void TestEnglishTyping() {
                 "and the word ends once it is empty");
     }
     {
+        // Reset() must clear markFixShown_ so switching fields after a
+        // period-corrected word cannot corrupt unrelated text ending in it.
+        const tekito::BuiltinLexiconProvider builtin;
+        const tekito::CandidateEngine builtinEngine(builtin);
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&builtinEngine);
+        StringDocument firstField;
+        firstField.text = L"see ";
+        type(typing, firstField, L"hallo.");
+        Require(firstField.text == L"see hello.", "period corrects hallo. to hello.");
+        typing.Reset();
+
+        StringDocument secondField;
+        secondField.text = L"hello.";
+        type(typing, secondField, L"a");
+        Require(secondField.text == L"hello.a",
+                "Reset clears pending markFixShown_ so unrelated text is never reverted");
+    }
+    {
         tekito::EnglishTyping typing;
         typing.SetEngine(&engine);
         StringDocument document;

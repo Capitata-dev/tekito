@@ -118,6 +118,8 @@ void EnglishTyping::Reset() noexcept {
     leftShown_.clear();
     beforeShown_.clear();
     beforeMeant_.clear();
+    markFixShown_.clear();
+    markFixTyped_.clear();
 }
 
 bool EnglishTyping::EndComposition(EnglishDocument& document) {

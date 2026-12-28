@@ -688,6 +688,7 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     altTap_.reset();
     keyResent_.reset();
     // Another field: whether it is private is seen as it is typed in.
+    privateField_ = runtimeMode_ && runtimeMode_->Secret();
     if (std::exchange(privateWindowShown_, false) && modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
     typedTail_.clear();
     // Light or dark taskbar: the mode icon follows when focus moves.

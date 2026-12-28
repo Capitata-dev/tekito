@@ -599,7 +599,16 @@ public:
         return count;
     }
     HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie ec) override {
-        if (!context_) return S_OK;
+        if (!context_ || IsReadOnly(context_) || FocusIsClassicPasswordEdit() || ContextIsPrivate(context_, ec)) {
+            return S_OK;
+        }
+        const auto scopes = ContextInputScopes(context_, ec);
+        for (const auto scope : scopes) {
+            if (scope == IS_PASSWORD || scope == IS_NUMERIC_PASSWORD || scope == IS_NUMERIC_PIN ||
+                scope == IS_ALPHANUMERIC_PIN || scope == IS_ALPHANUMERIC_PIN_SET) {
+                return S_OK;
+            }
+        }
         TF_SELECTION sel{};
         ULONG fetched = 0;
         if (FAILED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range) {
@@ -623,10 +632,20 @@ private:
 
 std::wstring QuoteCommandLineArg(std::wstring_view arg) {
     std::wstring out = L"\"";
+    std::size_t backslashes = 0;
     for (wchar_t c : arg) {
         if (c == L'"' || c == L'\r' || c == L'\n') continue;
-        out.push_back(c);
+        if (c == L'\\') {
+            ++backslashes;
+            out.push_back(c);
+        } else {
+            backslashes = 0;
+            out.push_back(c);
+        }
     }
+    // Windows CommandLineToArgvW treats backslashes immediately before the
+    // closing quote as escapes; double them so trailing '\' stays literal.
+    out.append(backslashes, L'\\');
     out.push_back(L'"');
     return out;
 }

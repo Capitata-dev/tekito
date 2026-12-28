@@ -279,7 +279,13 @@ void ReconstructLearner::OnBackspace(std::uint64_t nowMs) {
             return;
         }
         if (!assembled_.empty()) {
+            const wchar_t tail = assembled_.back().ch;
             assembled_.pop_back();
+            // Backspace deletes a full UTF-16 surrogate pair (e.g. Ext-B kanji).
+            if (tail >= 0xDC00 && tail <= 0xDFFF && !assembled_.empty() &&
+                assembled_.back().ch >= 0xD800 && assembled_.back().ch <= 0xDBFF) {
+                assembled_.pop_back();
+            }
             hadBackspace_ = true;
             lastActivityMs_ = nowMs;
         }
@@ -290,7 +296,12 @@ void ReconstructLearner::OnBackspace(std::uint64_t nowMs) {
             Reset();
             return;
         }
+        const wchar_t tail = lastCommitRemaining_.back();
         lastCommitRemaining_.pop_back();
+        if (tail >= 0xDC00 && tail <= 0xDFFF && !lastCommitRemaining_.empty() &&
+            lastCommitRemaining_.back() >= 0xD800 && lastCommitRemaining_.back() <= 0xDBFF) {
+            lastCommitRemaining_.pop_back();
+        }
         lastCommitEdited_ = true;
         lastCommitMs_ = nowMs;
         if (lastCommitRemaining_.empty()) {

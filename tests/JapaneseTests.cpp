@@ -4415,6 +4415,18 @@ void TestReconstructLearnerAndDictOverhaul(const RomajiTable& table, const MiniP
         (void)learner.OnCommit(L"さい", L"最", 1500);
         (void)learner.OnCommit(L"こう", L"高", 1800);
         Require(!learner.OnBoundary(2000).has_value(), "retyping identical discarded surface is ignored");
+
+        // Backspace on a UTF-16 surrogate pair (e.g. Ext-B kanji 𠮷 = U+20BB7)
+        // removes the entire code point without leaving a dangling high surrogate.
+        const std::wstring yoshiWithSurrogate = {L'再', static_cast<wchar_t>(0xD842), static_cast<wchar_t>(0xDFB7)};
+        learner.OnCancelComposition(L"さいこう", 1000);
+        (void)learner.OnCommit(L"さいど", yoshiWithSurrogate, 1500);
+        learner.OnBackspace(1600);
+        (void)learner.OnCommit(L"こうせい", L"校正", 2000);
+        learner.OnBackspace(2100);
+        const auto learned = learner.OnBoundary(2500);
+        Require(learned.has_value() && learned->reading == L"さいこう" && learned->surface == L"再校",
+                "backspacing a UTF-16 surrogate pair removes both code units cleanly");
     }
     // 6. Flexible readings & UserWordAction::Auto contextual dictionary entries
     {

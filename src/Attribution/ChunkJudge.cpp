@@ -497,7 +497,12 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
 std::optional<std::wstring> ChunkJudge::TakenFromJapanese(std::wstring_view keys, std::wstring_view kana) const {
     const auto* ties = converter_.Ties();
     if (!ties || kana.empty()) return std::nullopt;
-    const std::string english(keys.begin(), keys.end());
+    std::string english;
+    english.reserve(keys.size());
+    for (const wchar_t ch : keys) {
+        if (ch < 0 || ch > 0x7F) return std::nullopt;
+        english.push_back(static_cast<char>(ch));
+    }
     // Common words only (cost up to kCommonWord): not a rare one read the
     // same (go: 碁, which would take Go the language). Not first among them:
     // forms of verbs come before (さけ: 咲け, 裂け, then 酒).

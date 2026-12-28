@@ -1132,11 +1132,11 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 std::erase(text, L'・');
                 return text;
             };
-            const std::wstring first = undotted(phrase.candidates.front().text);
+            const std::wstring undottedFirst = undotted(phrase.candidates.front().text);
             for (std::size_t c = 1; c < phrase.candidates.size(); ++c) {
                 const auto& candidate = phrase.candidates[c];
                 if (candidate.organization && candidate.text != phrase.candidates.front().text &&
-                    undotted(candidate.text) == first) {
+                    undotted(candidate.text) == undottedFirst) {
                     std::rotate(phrase.candidates.begin(), phrase.candidates.begin() + static_cast<std::ptrdiff_t>(c),
                                 phrase.candidates.begin() + static_cast<std::ptrdiff_t>(c) + 1);
                     std::rotate(heads.begin(), heads.begin() + static_cast<std::ptrdiff_t>(c),
@@ -1329,13 +1329,13 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                     const auto lead = LeadingContent(phrase.candidates[c].text);
                     for (std::size_t length = std::min<std::size_t>(4, lead.size()); length >= 2; --length) {
                         const auto word = lead.substr(0, length);
-                        double strongest = 0.0, second = 0.0;
+                        double topHomophone = 0.0, second = 0.0;
                         const auto weigh = [&](const std::wstring& context) {
                             if (context.find(word) != std::wstring::npos) return;
                             if (const auto w = homophones_->Weight(word, context)) {
-                                if (*w > strongest) {
-                                    second = strongest;
-                                    strongest = *w;
+                                if (*w > topHomophone) {
+                                    second = topHomophone;
+                                    topHomophone = *w;
                                 } else if (*w > second) {
                                     second = *w;
                                 }
@@ -1346,7 +1346,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                             for (const auto& run : spanRuns[s]) weigh(run);
                         }
                         for (const auto& run : beforeRuns) weigh(run);
-                        homophone = std::max(homophone, std::min(8.0, strongest + second));
+                        homophone = std::max(homophone, std::min(8.0, topHomophone + second));
                     }
                 }
                 // A counter after a number, by what else the sentence says
@@ -1397,8 +1397,8 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                         return without.words >= 2 ? vectors_->Closeness(without, target) : std::nullopt;
                     };
                     const auto mine = closenessWithoutSelf(heads[c]);
-                    const auto first = closenessWithoutSelf(heads.front());
-                    if (mine && first) close = std::max(0.0, *mine - *first - kTopicMargin);
+                    const auto firstClose = closenessWithoutSelf(heads.front());
+                    if (mine && firstClose) close = std::max(0.0, *mine - *firstClose - kTopicMargin);
                 }
                 phrase.candidates[c].signals = {static_cast<float>(strongest), static_cast<float>(fit),
                                                 static_cast<float>(homophone),
