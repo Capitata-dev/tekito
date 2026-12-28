@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -118,6 +119,41 @@ void ExternalLexiconProvider::BuildSymSpellIndex() noexcept {
         const std::size_t size = mappedFile_.Size();
         if (!base || size == 0) return;
 
+        // For real-sized lexicons (>= 64 KiB) residing inside DataPackRoot(),
+        // cache the compiled SymSpell postings as a read-only mapped file so
+        // every Windows application shares OS page-cache pages (~37 MB saved
+        // per process and instant startup).
+        std::uint64_t sourceTag = 0;
+        std::filesystem::path cachePath;
+        constexpr std::size_t kMinCacheableBytes = 65536;
+        if (size >= kMinCacheableBytes) {
+            std::uint64_t hash = 14695981039346656037ULL;
+            for (std::size_t i = 0; i < size; ++i) {
+                hash ^= static_cast<unsigned char>(base[i]);
+                hash *= 1099511628211ULL;
+            }
+            sourceTag = hash;
+
+            const auto configuredCache = EnvironmentPath("TEKITO_CACHE_DIR");
+            if (!configuredCache.empty()) {
+                cachePath = AbsolutePath(configuredCache) / L"symspell.bin";
+            } else {
+                const auto packRoot = DataPackRoot();
+                if (!packRoot.empty() && packRoot.has_parent_path()) {
+                    const auto normPath = path_.lexically_normal().wstring();
+                    const auto normRoot = packRoot.lexically_normal().wstring();
+                    if (normPath.size() > normRoot.size() &&
+                        std::equal(normRoot.begin(), normRoot.end(), normPath.begin(),
+                                   [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }) &&
+                        (normRoot.back() == L'\\' || normRoot.back() == L'/' ||
+                         normPath[normRoot.size()] == L'\\' || normPath[normRoot.size()] == L'/')) {
+                        cachePath = packRoot.parent_path() / L".cache" / L"symspell.bin";
+                    }
+                }
+            }
+            if (!cachePath.empty() && symSpellIndex_.OpenMapped(cachePath, sourceTag)) return;
+        }
+
         std::vector<std::string> words;
         words.reserve(size / 10);
         std::size_t pos = 0;
@@ -131,7 +167,12 @@ void ExternalLexiconProvider::BuildSymSpellIndex() noexcept {
             if (!IsWord(token)) continue;
             words.push_back(LowerAsciiString(token));
         }
-        if (!words.empty()) symSpellIndex_.Build(std::move(words));
+        if (words.empty()) return;
+        symSpellIndex_.Build(std::move(words));
+        if (!cachePath.empty() && symSpellIndex_.SaveBinary(cachePath, sourceTag)) {
+            // Re-open mapped so even the first process releases private heap postings.
+            (void)symSpellIndex_.OpenMapped(cachePath, sourceTag);
+        }
     } catch (...) {
         // A fuzzy index is an optimization; Kind::Candidate falls back to the
         // mapped scan below when it is unavailable.

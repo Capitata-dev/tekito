@@ -1781,6 +1781,29 @@ void TestTypoModelBoundary() {
     };
     Require(finds("teh", 1, "the") && finds("bacx", 2, "abcd") && !finds("bacx", 1, "abcd"),
             "the fuzzy index finds a word with two letters swapped");
+
+    // Binary serialization and read-only memory mapping round-trip.
+    const auto binPath = std::filesystem::temp_directory_path() / L"tekito-symspell-test.bin";
+    constexpr std::uint64_t kTag = 0x123456789ABCDEF0ULL;
+    Require(index.SaveBinary(binPath, kTag), "SymSpellIndex saves its binary cache");
+    {
+        tekito::SymSpellIndex mapped;
+        Require(!mapped.OpenMapped(binPath, kTag ^ 1ULL),
+                "SymSpellIndex rejects a binary cache with a mismatched source tag");
+        Require(mapped.OpenMapped(binPath, kTag) && mapped.IsBuilt() && mapped.IsMapped(),
+                "SymSpellIndex opens a matching binary cache read-only");
+        Require(mapped.Contains("the") && mapped.Contains("then") && !mapped.Contains("missing"),
+                "mapped SymSpellIndex answers exact queries");
+        std::vector<std::string> prefixes;
+        mapped.ForEachPrefix("th", 10, [&](std::string_view w) { prefixes.emplace_back(w); });
+        Require(prefixes.size() == 2 && prefixes[0] == "the" && prefixes[1] == "then",
+                "mapped SymSpellIndex enumerates prefixes in sorted order");
+        const auto mFound = mapped.Lookup("teh", 1);
+        Require(std::find(mFound.begin(), mFound.end(), "the") != mFound.end(),
+                "mapped SymSpellIndex finds fuzzy matches identically to owned index");
+    }
+    std::error_code rmEc;
+    std::filesystem::remove(binPath, rmEc);
 }
 
 void TestTargetTextCandidateDiagnostics() {

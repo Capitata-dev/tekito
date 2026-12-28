@@ -15,6 +15,29 @@ MappedFile::~MappedFile() {
     Close();
 }
 
+MappedFile::MappedFile(MappedFile&& other) noexcept
+    : data_(other.data_), size_(other.size_), file_(other.file_), mapping_(other.mapping_) {
+    other.data_ = nullptr;
+    other.size_ = 0;
+    other.file_ = nullptr;
+    other.mapping_ = nullptr;
+}
+
+MappedFile& MappedFile::operator=(MappedFile&& other) noexcept {
+    if (this != &other) {
+        Close();
+        data_ = other.data_;
+        size_ = other.size_;
+        file_ = other.file_;
+        mapping_ = other.mapping_;
+        other.data_ = nullptr;
+        other.size_ = 0;
+        other.file_ = nullptr;
+        other.mapping_ = nullptr;
+    }
+    return *this;
+}
+
 #if defined(_WIN32)
 
 bool MappedFile::Open(const std::filesystem::path& path) noexcept {
