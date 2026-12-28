@@ -109,6 +109,7 @@ void JapaneseComposer::SettleAll() {
     liveBreaks_.push_back(settledLength_);
     preview_ = true;
     listOpen_ = false;
+    RememberLiveShown();
 }
 
 void JapaneseComposer::StartPicking() {
@@ -122,6 +123,15 @@ void JapaneseComposer::StartPicking() {
     predictions_.clear();
     chosenPrediction_.reset();
     focus_ = phrases_.empty() ? 0 : phrases_.size() - 1;
+    for (auto& phrase : phrases_) {
+        if (phrase.extrasAdded || phrase.address || phrase.begin + phrase.length > conversionReading_.size()) continue;
+        const auto phraseReading = std::wstring_view(conversionReading_).substr(phrase.begin, phrase.length);
+        AddLoanwords(phrase.candidates, phraseReading);
+        AddLongVowelWords(phrase.candidates, phraseReading);
+        AddOtherWidth(phrase.candidates);
+        AddSpecial(phraseReading, phrase.candidates);
+        phrase.extrasAdded = true;
+    }
     AddVariantForms();
     AddTypedForms();
 }
@@ -137,6 +147,25 @@ void JapaneseComposer::UpdateLive() {
         conversionReading_.clear();
         readingKeys_.clear();
         return;
+    }
+    // When a consonant keystroke only extends `pending_` without changing the
+    // committed kana reading (roughly half of all romaji keystrokes), skip
+    // rebuilding the lattice unless the pending key turns the input into an
+    // address/URL bypass or we are already showing an address.
+    if (preview_ && !phrases_.empty() && !phrases_.back().address && reading == conversionReading_ &&
+        units_.size() == liveShownUnits_ && liveShownReading_ == reading && settledLength_ < reading.size()) {
+        bool entersAddress = false;
+        const std::size_t from = liveBreaks_.empty() ? 0 : liveBreaks_.back();
+        if (UsesAddressBypass() && from < reading.size() && from < readingKeys_.size() &&
+            readingKeys_[from] != std::wstring::npos && !HasAscii()) {
+            const std::wstring keys = Keys(false).substr(readingKeys_[from]);
+            entersAddress = IsAddressTyping(keys + pending_);
+        }
+        if (!entersAddress) {
+            focus_ = phrases_.size() - 1;
+            listOpen_ = false;
+            return;
+        }
     }
     // Phrases the reading no longer covers (Backspace) are no longer settled.
     while (settledPhrases_ > 0 &&
@@ -203,7 +232,7 @@ void JapaneseComposer::UpdateLive() {
     }
     if (converted.empty() && !rest.empty()) converted = ConvertReading(reading, settledLength_, context, words);
     const std::size_t before = phrases_.size();
-    AddPhrases(std::move(converted), reading);
+    AddPhrases(std::move(converted), reading, true);
     if (phrases_.size() == before && !rest.empty()) {
         // Nothing reads it: shown as typed.
         PhraseCandidate hiragana{rest, 0, PhraseCandidate::Kind::Hiragana, false};

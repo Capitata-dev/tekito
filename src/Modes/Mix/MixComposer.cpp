@@ -1,4 +1,6 @@
 #include "Modes/Mix/MixComposer.h"
+
+#include "Foundation/TextWidth.h"
 #include "Japanese/Composition/ComposerShared.h"
 #include "Japanese/Composition/JapaneseData.h"
 
@@ -157,7 +159,11 @@ std::vector<PreeditSegment> MixComposer::Segments() const {
     // so what is typed next is seen as a word of its own.
     if (chunkJudge_ && ChoseEnglish() && !segments.empty()) {
         const auto& last = segments.back().text;
-        if (!last.empty() && last.back() < 0x3000 && last.back() != L' ') segments.push_back({L" ", false, false});
+        const wchar_t tail = last.empty() ? L'\0' : (allFullWidth_ ? ToHalfWidthAsciiText(last).back() : last.back());
+        if (tail && tail < 0x3000 && tail != L' ') segments.push_back({L" ", false, false});
+    }
+    if (allFullWidth_) {
+        for (auto& segment : segments) segment.text = ToFullWidth(segment.text);
     }
     return segments;
 }
@@ -248,14 +254,18 @@ std::wstring MixComposer::Commit() {
     // committed next takes one before it, Japanese none.
     const bool owed = spaceOwed_;
     spaceOwed_ = false;
-    while (!text.empty() && text.back() == L' ') {
+    while (!text.empty() && (text.back() == L' ' || (allFullWidth_ && text.back() == L'　'))) {
         text.pop_back();
         spaceOwed_ = true;
     }
-    const wchar_t first = text.empty() ? L'\0' : text.front();
+    const wchar_t first = text.empty() ? L'\0' : (allFullWidth_ ? ToHalfWidthAsciiText(text.substr(0, 1)).front() : text.front());
     const bool english = (first >= L'a' && first <= L'z') || (first >= L'A' && first <= L'Z') ||
                          (first >= L'0' && first <= L'9');
     if (owed && english) text.insert(0, 1, L' ');
+    if (allFullWidth_) {
+        text = ToFullWidth(text);
+        if (lastCommit_) lastCommit_->text = text;
+    }
     dropSpaceBefore_ = false;
     committing_ = false;
     return text;

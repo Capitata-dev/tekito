@@ -168,6 +168,10 @@ protected:
     // settled_[before] (by default, the last one).
     [[nodiscard]] std::vector<std::wstring> WordsWithEnglish(
         std::size_t before = static_cast<std::size_t>(-1)) const override;
+    [[nodiscard]] bool AfterEnglishChunk() const noexcept override { return spaceAfterEnglish_; }
+    [[nodiscard]] std::uint16_t PostEnglishContext() const noexcept override {
+        return englishContext_ != 0 ? englishContext_ : letterContext_;
+    }
 
 private:
     // The sentence's chunks before the one being typed, each as English and

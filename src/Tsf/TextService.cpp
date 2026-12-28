@@ -285,6 +285,7 @@ HRESULT TextService::Deactivate() {
     }
     candidateWindow_.Hide();
     hasCandidateAnchor_ = false;
+    verticalWriting_ = false;
     candidateWindow_.SetListObserver(nullptr, nullptr);
     if (candidateElement_) {
         candidateElement_->Detach();
@@ -673,6 +674,7 @@ HRESULT TextService::OnPopContext(ITfContext* context) {
         compositionContext_ = nullptr;
         compositionText_.clear();
         hasCandidateAnchor_ = false;
+        verticalWriting_ = false;
         candidateWindow_.Hide();
         english_.Reset();
         ForEachComposer([](auto& composer) { composer.Clear(); });
@@ -694,6 +696,7 @@ HRESULT TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     if (std::exchange(privateWindowShown_, false) && modeLangBarItem_) modeLangBarItem_->NotifyUpdate();
     typedTail_.clear();
     hasCandidateAnchor_ = false;
+    verticalWriting_ = false;
     // Light or dark taskbar: the mode icon follows when focus moves.
     if (modeLangBarItem_) modeLangBarItem_->RefreshTheme();
     ComPtr<ITfContext> top;

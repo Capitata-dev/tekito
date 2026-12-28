@@ -565,6 +565,16 @@ void MixComposer::ReadRunAgain() {
         conversionReading_.empty() || phrases_.empty() || phrases_.front().candidates.empty()) {
         return;
     }
+    // A chunk already resolved as a whole-input English+Japanese split or slip
+    // recovery (e.g. presentationの, scheduleが, Pythonで, fixしたので) must not
+    // be re-merged through raw romaji kana conversion with the previous chunk.
+    if (WholeChoice() || slipUndone_) return;
+    const std::wstring preedit = Preedit();
+    if (std::any_of(preedit.begin(), preedit.end(), [](wchar_t c) {
+            return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
+        })) {
+        return;
+    }
     const auto& last = settled_.back();
     if (last.marksOnly || last.locked) return;
     // Allow re-reading when the previous chunk is a lowercase, non-named,

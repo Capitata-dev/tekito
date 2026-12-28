@@ -29,6 +29,7 @@ bool TextService::ShowCandidates(ITfContext* context, TfEditCookie editCookie) {
     candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
     candidateWindow_.SetRainbow(userSettings_.rainbowAccent);
     candidateWindow_.SetJapanese(userdata::UseJapaneseUi(userSettings_.uiLanguage));
+    candidateWindow_.SetVertical(verticalWriting_);
     const auto& machine = english_.Machine();
     candidateWindow_.Show(anchor, EnglishRows(), machine.SelectedIndex(), machine.PageStart(), machine.VisibleCount(),
                           SelectedEnglishMeaning(), {}, 0, machine.PageIndex(), machine.PageCount());
@@ -79,10 +80,15 @@ void TextService::ShowModeIndicator(ITfContext* context) {
     ShowModeBadge(GetCandidateAnchor(nullptr, 0));
 }
 
+void TextService::RefreshVerticalWriting(ITfContext* context, TfEditCookie editCookie) {
+    verticalWriting_ = DetectContextVerticalWriting(context, composition_, editCookie, compositionText_);
+}
+
 void TextService::ShowModeBadge(const RECT& caret) {
     candidateWindow_.SetStyle(userSettings_.candidateWindowStyle);
     candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
     candidateWindow_.SetRainbow(userSettings_.rainbowAccent);
+    candidateWindow_.SetVertical(verticalWriting_);
     candidateWindow_.ShowModeBadge(caret, mode_);
 }
 

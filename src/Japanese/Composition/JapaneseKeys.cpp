@@ -1,5 +1,6 @@
 #include "Japanese/Composition/JapaneseKeys.h"
 
+#include "Foundation/TextWidth.h"
 #include "Japanese/Text/KanaText.h"
 #include "Japanese/Text/KanjiSets.h"
 
@@ -264,9 +265,23 @@ std::optional<KeyCommand> Carry(Operation operation, const JapaneseComposer& com
 std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const KeyPress& key,
                                        const KeyOptions& options) {
     const auto& keymap = options.keymap ? *options.keymap : keys::DefaultKeymap();
+    keys::KeyChord chord = key.chord;
+    // In vertical writing (vertical-rl), rotate arrow navigation 90 degrees
+    // clockwise while composing so Up/Down move caret/phrases along the
+    // vertical line (Shift+Up/Down resize) and Left/Right step candidates
+    // across the right-to-left vertical columns.
+    if (options.vertical && composer.IsComposing() && !chord.IsShortcut()) {
+        switch (chord.key) {
+        case Key::Up: chord.key = Key::Left; break;
+        case Key::Down: chord.key = Key::Right; break;
+        case Key::Left: chord.key = Key::Down; break;
+        case Key::Right: chord.key = Key::Up; break;
+        default: break;
+        }
+    }
     const auto states = KeyStatesNow(composer);
     for (const auto state : states.Span()) {
-        const auto* row = keymap.Find(state, key.chord);
+        const auto* row = keymap.Find(state, chord);
         if (!row) continue;
         // A mode key is the text service's.
         if (keys::IsModeOperation(row->operation)) return std::nullopt;
@@ -274,7 +289,7 @@ std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const K
     }
     const bool composing = composer.IsComposing();
     // Shortcuts act on the committed text.
-    if (key.chord.IsShortcut()) {
+    if (chord.IsShortcut()) {
         if (!composing) return std::nullopt;
         return PassingOn();
     }
@@ -290,7 +305,7 @@ std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const K
             return command;
         }
     }
-    if (IsCaretKey(key.chord.key)) {
+    if (IsCaretKey(chord.key)) {
         if (!composing) return std::nullopt;
         return PassingOn();
     }
@@ -460,7 +475,8 @@ CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pag
     if (composer.IsTyping() && !predictions.empty()) {
         list.kind = CandidateList::Kind::Predictions;
         for (std::size_t i = 0; i < predictions.size(); ++i) {
-            list.rows.push_back({predictions[i].text, predictions[i].reading, static_cast<std::uint32_t>(i + 1)});
+            const std::wstring text = composer.AllFullWidth() ? ToFullWidth(predictions[i].text) : predictions[i].text;
+            list.rows.push_back({text, predictions[i].reading, static_cast<std::uint32_t>(i + 1)});
         }
         list.selected = composer.ChosenPrediction();
         list.count = list.rows.size();
@@ -477,12 +493,13 @@ CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pag
         const bool typedStart = i > 0 && (*candidates)[i - 1].group != PhraseCandidate::Group::Typed &&
                                 candidate.group == PhraseCandidate::Group::Typed;
         const bool chunkBoundary = i > 0 && (*candidates)[i - 1].chunk != candidate.chunk;
-        list.rows.push_back({candidate.text, reading, static_cast<std::uint32_t>(i < pageSize ? i + 1 : 0),
+        const std::wstring text = composer.AllFullWidth() ? ToFullWidth(candidate.text) : candidate.text;
+        list.rows.push_back({text, reading, static_cast<std::uint32_t>(i < pageSize ? i + 1 : 0),
                              candidate.slip || candidate.spellingCorrection || candidate.englishCorrection,
                              typedStart || chunkBoundary, candidate.asTyped,
                              candidate.slang, candidate.repeat});
     }
-    MarkWidths(list.rows);
+    if (!composer.AllFullWidth()) MarkWidths(list.rows);
     MarkVariantForms(list.rows, composer.KanjiSetsInUse());
     const std::size_t selected = std::min(composer.FocusedSelection(), candidates->size() - 1);
     list.selected = selected;

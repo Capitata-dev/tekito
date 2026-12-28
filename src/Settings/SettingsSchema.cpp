@@ -115,6 +115,7 @@ const Setting kSettings[] = {
     TEKITO_SWITCH(Auto, "smart_punctuation", L"smartPunctuation", english.smartPunctuation, nullptr),
     TEKITO_SWITCH(Auto, "bracket_pairs", L"bracketPairs", english.bracketPairs, nullptr),
     TEKITO_SWITCH(Auto, "spaceless_english", L"spacelessEnglish", english.spacelessEnglish, nullptr),
+    TEKITO_SWITCH(Auto, "english_all_full_width", L"englishAllFullWidth", english.allFullWidth, nullptr),
 
     // Japanese mode's own.
     TEKITO_SWITCH(Japanese, "japanese_enabled", L"japaneseEnabled", japanese.enabled, nullptr),
@@ -157,6 +158,8 @@ const Setting kSettings[] = {
                        nullptr, "japanese_symbol_width"),
     TEKITO_BOTH_NUMBER(letterWidth, 0, 1, "japanese_letter_width", L"japaneseLetterWidth", "mix_letter_width", L"mixLetterWidth",
                        nullptr, "japanese_letter_width"),
+    TEKITO_BOTH_SWITCH(allFullWidth, "japanese_all_full_width", L"japaneseAllFullWidth", "mix_all_full_width",
+                       L"mixAllFullWidth", nullptr, nullptr),
     TEKITO_BOTH_NUMBER(notationLevel, 1, 5, "japanese_notation_level", L"japaneseNotationLevel", "mix_notation_level",
                        L"mixNotationLevel", nullptr, "japanese_notation_level"),
     TEKITO_BOTH_SWITCH(prediction, "japanese_prediction_enabled", L"japanesePredictionEnabled", "mix_prediction",

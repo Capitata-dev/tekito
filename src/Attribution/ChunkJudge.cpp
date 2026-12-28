@@ -802,10 +802,15 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
     constexpr std::size_t kShortestWord = 4;
     constexpr std::size_t kMostWords = 64;
     constexpr std::size_t kLongestKeys = 120;
-    // Letters, and - for ー (to-suto). Minimum length 4 allows 2-letter acronyms
-    // or 3-letter words followed by a 2-letter particle (pcwo, bugha, fixwo).
-    if (keys.size() < 4 || keys.size() > kLongestKeys ||
-        !std::all_of(keys.begin(), keys.end(), [](wchar_t c) { return (c >= L'a' && c <= L'z') || c == L'-'; })) {
+    // Letters, digits (for Japanese numbers like 3zikaradesu), and - for ー (to-suto).
+    // Minimum length 4 allows 2-letter acronyms or 3-letter words followed by a
+    // 2-letter particle (pcwo, bugha, fixwo). At least one letter is required.
+    const auto isAllowed = [](wchar_t c) {
+        return (c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'-';
+    };
+    const bool hasLetter = std::any_of(keys.begin(), keys.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
+    if (keys.size() < 4 || keys.size() > kLongestKeys || !hasLetter ||
+        !std::all_of(keys.begin(), keys.end(), isAllowed)) {
         return std::nullopt;
     }
     const auto kanaOf = [&](std::wstring_view part) -> std::optional<std::wstring> {
@@ -816,46 +821,108 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
         }
         return kana;
     };
+    const auto hasKanaChar = [](std::wstring_view s) {
+        return std::any_of(s.begin(), s.end(), [](wchar_t c) {
+            return (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30F6);
+        });
+    };
+    // Bounded Levenshtein edit distance between two short strings (used to
+    // measure real slip edits rather than trusting leftover count alone).
+    const auto editDistance = [](std::wstring_view a, std::wstring_view b) -> std::size_t {
+        const std::size_t m = a.size();
+        const std::size_t n = b.size();
+        if (m == 0) return n;
+        if (n == 0) return m;
+        std::vector<std::size_t> prev(n + 1), cur(n + 1);
+        for (std::size_t j = 0; j <= n; ++j) prev[j] = j;
+        for (std::size_t i = 1; i <= m; ++i) {
+            cur[0] = i;
+            for (std::size_t j = 1; j <= n; ++j) {
+                const std::size_t sub = prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1);
+                cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, sub});
+            }
+            std::swap(prev, cur);
+        }
+        return prev[n];
+    };
     // What a run of keys costs as Japanese, nothing when it is not natural.
     std::map<std::pair<std::size_t, std::size_t>, std::optional<std::int64_t>> costs;
+    std::map<std::pair<std::size_t, std::size_t>, std::optional<std::int64_t>> slipCosts;
+    std::map<std::pair<std::size_t, std::size_t>, std::wstring> slipReadings;
     // Two keys or fewer are a particle (githubni) or nothing (plugin: not
     // plug + in).
     constexpr std::size_t kShortPiece = 2;
-    const auto japaneseCost = [&](std::size_t begin, std::size_t end) -> std::optional<std::int64_t> {
+    const auto japaneseCost = [&](std::size_t begin, std::size_t end, bool allowSlips) -> std::optional<std::int64_t> {
         if (begin == end) return 0;
-        if (end - begin <= kShortPiece &&
-            !IsTypedParticle(keys.substr(begin, end - begin), ParticleRole::AfterEnglish)) {
+        const auto span = keys.substr(begin, end - begin);
+        if (end - begin <= kShortPiece && !IsTypedParticle(span, ParticleRole::AfterEnglish)) {
             return std::nullopt;
         }
         // Romaji spans inside a mixed split never use foreign English letters
         // (l, q, x, v, c without ch: "mace" in "performace" is not "ませ").
-        if (ForeignLetters(keys.substr(begin, end - begin), false)) return std::nullopt;
+        if (ForeignLetters(span, false)) return std::nullopt;
         const auto key = std::make_pair(begin, end);
-        if (const auto found = costs.find(key); found != costs.end()) return found->second;
-        std::optional<std::int64_t> cost;
-        if (const auto kana = kanaOf(keys.substr(begin, end - begin)); kana && !kana->empty()) {
-            const auto found = converter_.Cost(*kana);
-            if (found && *found < thresholds_.costPerKana * static_cast<std::int64_t>(kana->size())) cost = found;
+        std::optional<std::int64_t> exactCost;
+        if (const auto found = costs.find(key); found != costs.end()) {
+            exactCost = found->second;
+        } else {
+            if (const auto kana = kanaOf(span); kana && !kana->empty() && hasKanaChar(*kana)) {
+                const auto jpFound = converter_.Cost(*kana);
+                if (jpFound && *jpFound < thresholds_.costPerKana * static_cast<std::int64_t>(kana->size())) {
+                    exactCost = jpFound;
+                }
+            }
+            costs.emplace(key, exactCost);
         }
-        costs.emplace(key, cost);
-        return cost;
+        if (exactCost || !allowSlips || !slips_ || end - begin < 4) return exactCost;
+        if (const auto found = slipCosts.find(key); found != slipCosts.end()) return found->second;
+        std::optional<std::int64_t> recovered;
+        std::wstring rawStream;
+        std::size_t leftovers = 0;
+        for (const auto& tok : ReadRomaji(table_, span)) {
+            if (tok.leftover) leftovers += tok.kana.size();
+            rawStream += tok.kana;
+        }
+        // Only recover small Japanese typing slips (1-2 leftover chars, e.g.
+        // "okurimsau" -> "おくります"), never arbitrary consonant clusters.
+        if (leftovers >= 1 && leftovers <= 2) {
+            if (const auto corrected = slips_->Convert(span, 0, {}, nullptr, false);
+                corrected && !corrected->reading.empty() && hasKanaChar(corrected->reading)) {
+                if (editDistance(rawStream, corrected->reading) <= 3) {
+                    if (const auto jpFound = converter_.Cost(corrected->reading);
+                        jpFound && *jpFound < thresholds_.costPerKana * static_cast<std::int64_t>(corrected->reading.size())) {
+                        recovered = *jpFound + thresholds_.costPerKana * 2;
+                        slipReadings.insert_or_assign(key, corrected->reading);
+                    }
+                }
+            }
+        }
+        slipCosts.emplace(key, recovered);
+        return recovered;
     };
     // The keys as Japanese, when they read as kana.
     std::optional<std::int64_t> whole;
-    if (const auto kana = kanaOf(keys); kana && !kana->empty()) whole = converter_.Cost(*kana);
+    if (const auto kana = kanaOf(keys); kana && !kana->empty() && hasKanaChar(*kana)) whole = converter_.Cost(*kana);
     // The English words in the keys, longest first.
     struct Word {
         std::size_t begin, end;
+        std::wstring written;  // non-empty when typo-recovered
+        bool corrected{false};
     };
     std::vector<Word> words;
     for (std::size_t length = keys.size() - 1; length >= 2; --length) {
         for (std::size_t begin = 0; begin + length <= keys.size() && words.size() < kMostWords; ++begin) {
             const auto word = keys.substr(begin, length);
+            const bool hasDigit = std::any_of(word.begin(), word.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; });
             // Two letters: only an acronym written by its own name that
             // reads as no romaji (okdesu: OKです, pcwo: PCを; not ai).
             if (length == 2) {
                 const auto form = forms_ ? OwnForm(std::wstring(word)) : std::nullopt;
-                if (form && !form->japaneseOnly && !kanaOf(word)) words.push_back({begin, begin + length});
+                if (form && !form->japaneseOnly && !kanaOf(word)) words.push_back({begin, begin + length, {}, false});
+                continue;
+            }
+            if (hasDigit) {
+                if (forms_ && OwnForm(std::wstring(word))) words.push_back({begin, begin + length, {}, false});
                 continue;
             }
             // Letters romaji hardly uses make a rarer word (docker, json)
@@ -878,11 +945,16 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
                     known = capitals || (length >= kShortestWord && spelling.score >= thresholds_.knownName);
                 }
             }
-            if (known) words.push_back({begin, begin + length});
+            if (known) words.push_back({begin, begin + length, {}, false});
         }
     }
     const std::int64_t wordCost = thresholds_.costPerKana * kEnglishKana;
     const auto costOf = [&](const Word& w) {
+        if (w.corrected) {
+            // Corrected common English word: penalize by 1 extra kana so exact
+            // words always win over typo-recovered candidates.
+            return thresholds_.costPerKana * kCommonEnglishTenths / 10 + thresholds_.costPerKana;
+        }
         const auto word = keys.substr(w.begin, w.end - w.begin);
         const bool common = english_.Score(word) >= thresholds_.commonWord || (forms_ && OwnForm(std::wstring(word)));
         return common ? thresholds_.costPerKana * kCommonEnglishTenths / 10 : wordCost;
@@ -903,95 +975,253 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
         int prevLastEn{0};
         int wordIdx{-1};  // >=0 if transition used words[wordIdx], -1 if Japanese span
     };
-    std::vector<std::array<std::array<std::array<DpCell, 3>, 2>, 2>> dp(len + 1);
-    dp[0][0][0][0].cost = 0;
 
-    std::vector<std::vector<std::size_t>> wordsAt(len);
-    for (std::size_t idx = 0; idx < words.size(); ++idx) {
-        wordsAt[words[idx].begin].push_back(idx);
-    }
+    const auto runDp = [&](bool allowSlips) -> std::pair<std::optional<std::int64_t>, std::vector<Word>> {
+        std::vector<std::array<std::array<std::array<DpCell, 3>, 2>, 2>> dp(len + 1);
+        dp[0][0][0][0].cost = 0;
 
-    for (std::size_t pos = 0; pos < len; ++pos) {
-        for (int hasEn = 0; hasEn < 2; ++hasEn) {
-            for (int hasJa = 0; hasJa < 2; ++hasJa) {
-                for (int lastEn = 0; lastEn < 3; ++lastEn) {
-                    const std::int64_t cur = dp[pos][hasEn][hasJa][lastEn].cost;
-                    if (cur >= kInf) continue;
-                    // Transition 1: take an English word starting at pos.
-                    if (lastEn != 1) {
-                        for (const std::size_t idx : wordsAt[pos]) {
-                            const auto& w = words[idx];
-                            const std::size_t wlen = w.end - w.begin;
-                            if (lastEn == 2 && wlen < 4) continue;
-                            const int nextLastEn = wlen >= 4 ? 2 : 1;
-                            const std::int64_t nextCost = cur + costOf(w);
-                            auto& dst = dp[w.end][1][hasJa][nextLastEn];
-                            if (nextCost < dst.cost) {
-                                dst = {nextCost, pos, hasEn, hasJa, lastEn, static_cast<int>(idx)};
+        std::vector<std::vector<std::size_t>> wordsAt(len);
+        for (std::size_t idx = 0; idx < words.size(); ++idx) {
+            wordsAt[words[idx].begin].push_back(idx);
+        }
+
+        for (std::size_t pos = 0; pos < len; ++pos) {
+            for (int hasEn = 0; hasEn < 2; ++hasEn) {
+                for (int hasJa = 0; hasJa < 2; ++hasJa) {
+                    for (int lastEn = 0; lastEn < 3; ++lastEn) {
+                        const std::int64_t cur = dp[pos][hasEn][hasJa][lastEn].cost;
+                        if (cur >= kInf) continue;
+                        // Transition 1: take an English word starting at pos.
+                        if (lastEn != 1) {
+                            for (const std::size_t idx : wordsAt[pos]) {
+                                const auto& w = words[idx];
+                                const std::size_t wlen = w.end - w.begin;
+                                if (lastEn == 2 && wlen < 4) continue;
+                                const int nextLastEn = wlen >= 4 ? 2 : 1;
+                                const std::int64_t nextCost = cur + costOf(w);
+                                auto& dst = dp[w.end][1][hasJa][nextLastEn];
+                                if (nextCost < dst.cost) {
+                                    dst = {nextCost, pos, hasEn, hasJa, lastEn, static_cast<int>(idx)};
+                                }
                             }
                         }
-                    }
-                    // Transition 2: take a Japanese span [pos, end) ending at len or at an English word start.
-                    if (lastEn == 0 && hasJa == 1) continue;
-                    for (std::size_t end = pos + 1; end <= len; ++end) {
-                        if (end < len && wordsAt[end].empty()) continue;
-                        const auto jp = japaneseCost(pos, end);
-                        if (!jp) continue;
-                        const std::int64_t nextCost = cur + *jp;
-                        auto& dst = dp[end][hasEn][1][0];
-                        if (nextCost < dst.cost) {
-                            dst = {nextCost, pos, hasEn, hasJa, lastEn, -1};
+                        // Transition 2: take a Japanese span [pos, end) ending at len or at an English word start.
+                        if (lastEn == 0 && hasJa == 1) continue;
+                        for (std::size_t end = pos + 1; end <= len; ++end) {
+                            if (end < len && wordsAt[end].empty()) continue;
+                            const auto jp = japaneseCost(pos, end, allowSlips);
+                            if (!jp) continue;
+                            const std::int64_t nextCost = cur + *jp;
+                            auto& dst = dp[end][hasEn][1][0];
+                            if (nextCost < dst.cost) {
+                                dst = {nextCost, pos, hasEn, hasJa, lastEn, -1};
+                            }
                         }
                     }
                 }
             }
         }
+
+        std::optional<std::int64_t> bestCost;
+        std::vector<Word> picked;
+        int endLastEn = -1;
+        for (int le = 0; le < 3; ++le) {
+            if (dp[len][1][1][le].cost < kInf && (!bestCost || dp[len][1][1][le].cost < *bestCost)) {
+                bestCost = dp[len][1][1][le].cost;
+                endLastEn = le;
+            }
+        }
+        if (bestCost && endLastEn >= 0) {
+            std::size_t pos = len;
+            int hasEn = 1, hasJa = 1, lastEn = endLastEn;
+            while (pos > 0) {
+                const auto& cell = dp[pos][hasEn][hasJa][lastEn];
+                if (cell.wordIdx >= 0) picked.push_back(words[static_cast<std::size_t>(cell.wordIdx)]);
+                pos = cell.prevPos;
+                hasEn = cell.prevHasEn;
+                hasJa = cell.prevHasJa;
+                lastEn = cell.prevLastEn;
+            }
+            std::reverse(picked.begin(), picked.end());
+        }
+        return {bestCost, std::move(picked)};
+    };
+
+    // Pass 1: exact English words + exact Japanese spans (fast path).
+    auto [best, chosen] = runDp(false);
+
+    // Pass 2: run when exact split failed OR only matched tiny 2-3 letter
+    // fragments (e.g. "meetinng" matching 2-letter "NG" inside "asitanomeetinng").
+    // Stage 2a tries 1-key typo recovery in embedded English words with exact
+    // Japanese spans first (fast, no slips_->Convert); Stage 2b enables 1-key
+    // Japanese span slip recovery only if Stage 2a still found no split.
+    const bool onlyTinyEnglish = best && !chosen.empty() && std::all_of(chosen.begin(), chosen.end(), [](const Word& w) {
+        return w.end - w.begin <= 3;
+    });
+    if (!best || onlyTinyEnglish) {
+        std::vector<bool> anchor(len, false);
+        std::size_t atKey = 0;
+        for (const auto& tok : ReadRomaji(table_, keys)) {
+            if (tok.leftover) {
+                for (std::size_t k = atKey; k < std::min(len, atKey + tok.keys); ++k) anchor[k] = true;
+            }
+            atKey += tok.keys;
+        }
+        for (std::size_t i = 0; i < len; ++i) {
+            const wchar_t c = keys[i];
+            if (c == L'l' || c == L'q' || c == L'x' || c == L'v' || (c == L'c' && (i + 1 == len || keys[i + 1] != L'h'))) {
+                anchor[i] = true;
+            }
+        }
+        const bool hasAnchor = std::any_of(anchor.begin(), anchor.end(), [](bool a) { return a; });
+        const std::size_t exactWordCount = words.size();
+        if (hasAnchor && words.size() < kMostWords) {
+            std::vector<bool> hasWordEnd(len + 1, false), hasWordStart(len + 1, false);
+            for (const auto& w : words) {
+                hasWordStart[w.begin] = true;
+                hasWordEnd[w.end] = true;
+            }
+            const auto isJaBoundaryEnd = [](wchar_t c) {
+                return c == L'a' || c == L'i' || c == L'u' || c == L'e' || c == L'o' || c == L'n' ||
+                       (c >= L'0' && c <= L'9') || c == L'-';
+            };
+            const auto hasExactSpan = [&](std::size_t b, std::size_t e) {
+                return std::any_of(words.begin(), words.end(), [&](const Word& w) { return w.begin == b && w.end == e; });
+            };
+            constexpr std::size_t kMinTypoSpan = 5;
+            constexpr std::size_t kMaxTypoSpan = 15;
+            // Everyday 5+ letter words like schedule (3.97), deadline (3.87),
+            // presentation (3.60), python (3.03) sit slightly below commonWord (4.0).
+            constexpr double kTypoWordScoreShort = 3.5;
+            constexpr double kTypoWordScoreLong = 3.0;
+            for (std::size_t b = 0; b + kMinTypoSpan <= len && words.size() < kMostWords; ++b) {
+                if (b > 0 && !hasWordEnd[b] && !isJaBoundaryEnd(keys[b - 1])) continue;
+                for (std::size_t e = b + kMinTypoSpan; e <= std::min(len, b + kMaxTypoSpan) && words.size() < kMostWords; ++e) {
+                    if (b == 0 && e == len) continue;  // whole string needs a Japanese part too
+                    if (e < len && !hasWordStart[e]) {
+                        const wchar_t nextC = keys[e];
+                        if (nextC == L'l' || nextC == L'q' || nextC == L'x' || nextC == L'v') continue;
+                        if (!(nextC >= L'0' && nextC <= L'9') && nextC != L'-') {
+                            const auto peek = ReadRomaji(table_, keys.substr(e, std::min<std::size_t>(3, len - e)));
+                            if (peek.empty() || peek.front().leftover) continue;
+                        }
+                    }
+                    const auto span = keys.substr(b, e - b);
+                    if (!std::all_of(span.begin(), span.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; })) continue;
+                    bool overlapsAnchor = false;
+                    for (std::size_t k = b; k < e && !overlapsAnchor; ++k) overlapsAnchor = anchor[k];
+                    if (!overlapsAnchor || hasExactSpan(b, e)) continue;
+
+                    std::wstring bestCand;
+                    double bestScore = -1.0;
+                    const auto consider = [&](const std::wstring& cand) {
+                        if (cand.size() < kMinTypoSpan) return;
+                        const double minScore = cand.size() >= 6 ? kTypoWordScoreLong : kTypoWordScoreShort;
+                        double sc = english_.Score(cand);
+                        const bool isOwn = forms_ && OwnForm(cand).has_value();
+                        if (sc < minScore && !isOwn) return;
+                        if (isOwn && sc < minScore) sc = minScore;
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            bestCand = cand;
+                        }
+                    };
+                    // 1) Adjacent transposition (meetnig -> meeting, scheduel -> schedule).
+                    for (std::size_t k = 0; k + 1 < span.size(); ++k) {
+                        if (span[k] == span[k + 1]) continue;
+                        std::wstring cand(span);
+                        std::swap(cand[k], cand[k + 1]);
+                        consider(cand);
+                    }
+                    // 2) Single-char deletion (meetinng -> meeting).
+                    if (span.size() >= kMinTypoSpan + 1) {
+                        for (std::size_t k = 0; k < span.size(); ++k) {
+                            if (k > 0 && span[k] == span[k - 1]) continue;
+                            std::wstring cand;
+                            cand.reserve(span.size() - 1);
+                            cand.append(span.substr(0, k));
+                            cand.append(span.substr(k + 1));
+                            consider(cand);
+                        }
+                    }
+                    // 3) Doubled-letter insertion (meting -> meeting).
+                    for (std::size_t k = 0; k < span.size(); ++k) {
+                        if (k > 0 && span[k] == span[k - 1]) continue;
+                        std::wstring cand;
+                        cand.reserve(span.size() + 1);
+                        cand.append(span.substr(0, k + 1));
+                        cand.push_back(span[k]);
+                        cand.append(span.substr(k + 1));
+                        consider(cand);
+                    }
+                    // 4) Near-key substitution around anchor positions (meetimg -> meeting).
+                    for (std::size_t k = 0; k < span.size(); ++k) {
+                        const bool nearAnchor = anchor[b + k] || (k > 0 && anchor[b + k - 1]) ||
+                                                (k + 1 < span.size() && anchor[b + k + 1]);
+                        if (!nearAnchor) continue;
+                        for (wchar_t alt = L'a'; alt <= L'z'; ++alt) {
+                            if (alt == span[k] || !tekito::AreQwertyNeighbors(span[k], alt)) continue;
+                            std::wstring cand(span);
+                            cand[k] = alt;
+                            consider(cand);
+                        }
+                    }
+                    if (!bestCand.empty()) {
+                        words.push_back({b, e, WordAsWritten(bestCand, true), true});
+                    }
+                }
+            }
+        }
+        // Stage 2a: exact Japanese spans + typo-recovered English words.
+        if (words.size() > exactWordCount) {
+            auto [best2a, chosen2a] = runDp(false);
+            if (best2a && (!best || *best2a < *best)) {
+                best = best2a;
+                chosen = std::move(chosen2a);
+            }
+        }
+        // Stage 2b: enable 1-slip Japanese span recovery only when still unsplit.
+        if (!best) {
+            std::tie(best, chosen) = runDp(true);
+        }
     }
 
-    std::optional<std::int64_t> best;
-    std::vector<Word> chosen;
-    int endLastEn = -1;
-    for (int le = 0; le < 3; ++le) {
-        if (dp[len][1][1][le].cost < kInf && (!best || dp[len][1][1][le].cost < *best)) {
-            best = dp[len][1][1][le].cost;
-            endLastEn = le;
-        }
-    }
-    if (best && endLastEn >= 0) {
-        std::size_t pos = len;
-        int hasEn = 1, hasJa = 1, lastEn = endLastEn;
-        while (pos > 0) {
-            const auto& cell = dp[pos][hasEn][hasJa][lastEn];
-            if (cell.wordIdx >= 0) chosen.push_back(words[static_cast<std::size_t>(cell.wordIdx)]);
-            pos = cell.prevPos;
-            hasEn = cell.prevHasEn;
-            hasJa = cell.prevHasJa;
-            lastEn = cell.prevLastEn;
-        }
-        std::reverse(chosen.begin(), chosen.end());
-    }
     // Better than the keys as Japanese by this many kana of it.
     constexpr std::int64_t kBetterByKana = 1;
     if (!best || (whole && *best + thresholds_.costPerKana * kBetterByKana >= *whole)) return std::nullopt;
-    // Nor than the keys read as Japanese with a slip undone, scaled by actual
-    // edit count so forced multi-char gibberish ("databaseno" -> "だ田橋の")
+
+    // Check whether the split used any Japanese span slip or English typo correction,
+    // and whether it contains an exact 3+ letter English word that romaji cannot read.
+    bool usedJapaneseSlip = false;
+    std::size_t checkAt = 0;
+    for (const auto& w : chosen) {
+        if (checkAt < w.begin && slipReadings.contains({checkAt, w.begin})) usedJapaneseSlip = true;
+        checkAt = w.end;
+    }
+    if (checkAt < len && slipReadings.contains({checkAt, len})) usedJapaneseSlip = true;
+    const bool hasExactUnreadableEnglish = std::any_of(chosen.begin(), chosen.end(), [&](const Word& w) {
+        if (w.corrected || w.end - w.begin < 3) return false;
+        const auto typed = keys.substr(w.begin, w.end - w.begin);
+        return !kanaOf(typed) || ForeignLetters(typed, false);
+    });
+
+    // Nor than the keys read as Japanese with a slip undone, scaled by true
+    // edit distance so forced multi-char gibberish ("databaseno" -> "だ田橋の",
+    // "meetnig" -> "みぎてに") or single-char mangling of an exact unreadable
+    // English word ("fixshitanode" -> "ふぃんしたので", "figmade" -> "ふぃんまで")
     // does not suppress a clean English+Japanese split.
     const std::int64_t slipCost = slips_ ? slips_->SlipCost(KeySlipKind::NearKey) : 0;
-    if (slips_) {
+    if (slips_ && !(hasExactUnreadableEnglish && !usedJapaneseSlip)) {
         if (const auto corrected = slips_->Convert(keys, 0, {}, nullptr, false)) {
             if (const auto cost = converter_.Cost(corrected->reading)) {
-                // Estimate how many key/kana positions were altered by slip recovery.
-                std::wstring rawKana;
+                std::wstring rawStream;
                 std::size_t leftovers = 0;
                 for (const auto& tok : ReadRomaji(table_, keys)) {
-                    if (tok.leftover) {
-                        leftovers += tok.kana.size();
-                    } else {
-                        rawKana += tok.kana;
-                    }
+                    if (tok.leftover) leftovers += tok.kana.size();
+                    rawStream += tok.kana;
                 }
-                const std::size_t edits = std::max<std::size_t>(1, leftovers);
-                if (*best >= *cost + static_cast<std::int64_t>(edits) * slipCost) {
+                const std::size_t edits = std::max({std::size_t{1}, leftovers, editDistance(rawStream, corrected->reading)});
+                if (edits < 3 && *best >= *cost + static_cast<std::int64_t>(edits) * slipCost) {
                     return std::nullopt;
                 }
             }
@@ -1000,12 +1230,18 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
     std::vector<Piece> pieces;
     std::size_t at = 0;
     const auto japanese = [&](std::size_t begin, std::size_t end) {
-        if (begin < end) pieces.push_back({false, std::wstring(keys.substr(begin, end - begin)), *kanaOf(keys.substr(begin, end - begin))});
+        if (begin >= end) return;
+        const auto span = keys.substr(begin, end - begin);
+        if (const auto it = slipReadings.find({begin, end}); it != slipReadings.end()) {
+            pieces.push_back({false, std::wstring(span), it->second});
+        } else {
+            pieces.push_back({false, std::wstring(span), *kanaOf(span)});
+        }
     };
     for (const auto& word : chosen) {
         japanese(at, word.begin);
         const auto typed = keys.substr(word.begin, word.end - word.begin);
-        pieces.push_back({true, std::wstring(typed), WordAsWritten(typed, true)});
+        pieces.push_back({true, std::wstring(typed), word.corrected ? word.written : WordAsWritten(typed, true)});
         at = word.end;
     }
     japanese(at, keys.size());

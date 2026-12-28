@@ -237,8 +237,14 @@ void JapaneseComposer::CheckSentence(bool typingOn) {
     std::vector<SentenceGuess> guesses;
     const bool learned = std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& p) { return p.learned; });
     if (converter_ && wholeSentences_ > 0 && !learned && !typingOn) {
-        SyncConverter();
-        guesses = converter_->BestSentences(conversionReading_, wholeSentences_, context_, userDictionary_);
+        if (cachedWholeReading_ == conversionReading_ && cachedWholeContext_ == context_ &&
+            !cachedWholeSentences_.empty()) {
+            guesses = std::move(cachedWholeSentences_);
+            cachedWholeReading_.clear();
+        } else {
+            SyncConverter();
+            guesses = converter_->BestSentences(conversionReading_, wholeSentences_, context_, userDictionary_);
+        }
     }
     // A name or set phrase that stays in its phrase stays in them too
     // (コカ・コーラ, not コカコーラ).
@@ -466,6 +472,41 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
         }
         return sentences.size() < std::max(reranker_->Top(), judge ? judge->Top() : 0);
     }, deltas);
+    // In longer multi-phrase sentences, low-cost notation toggles in early
+    // phrases can crowd out single-phrase content homophones in other phrases.
+    // Ensure each phrase's best uncovered single-phrase alternates (ordered by
+    // cost delta) also enter the v2 tree-batched reranker pool so both pass-1
+    // and pass-2 recombination can see every phrase.
+    if (reranker_->FormatVersion() >= 2 && parts.size() >= 2) {
+        constexpr std::size_t kExtraSingleCap = 6;
+        constexpr std::int64_t kMaxExtraDelta = 4500;
+        struct SingleEdit {
+            std::int64_t delta;
+            std::size_t phrase;
+            std::size_t pick;
+        };
+        std::vector<SingleEdit> singles;
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].size() < 2) continue;
+            const std::int64_t d = deltas ? (*deltas)[i][1] : 1000;
+            if (d <= kMaxExtraDelta) singles.push_back({d, i, 1});
+        }
+        std::stable_sort(singles.begin(), singles.end(),
+                         [](const SingleEdit& a, const SingleEdit& b) { return a.delta < b.delta; });
+        std::size_t extraAdded = 0;
+        for (const auto& se : singles) {
+            if (extraAdded >= kExtraSingleCap) break;
+            std::vector<std::size_t> picks(parts.size(), 0);
+            picks[se.phrase] = se.pick;
+            std::wstring text;
+            for (std::size_t i = 0; i < parts.size(); ++i) text += parts[i][picks[i]];
+            if (std::find(sentences.begin(), sentences.end(), text) == sentences.end()) {
+                sentences.push_back(std::move(text));
+                picked.push_back(std::move(picks));
+                ++extraAdded;
+            }
+        }
+    }
     // With the costs and an AI model: the first by rank too, those the
     // costs left out after them, for the AI alone (it more often finds what
     // was meant among both).

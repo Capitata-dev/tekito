@@ -177,6 +177,7 @@ std::wstring SettingsApp::ReportSettings(bool mixed) const {
         text += L"Kana input: " + std::wstring(onOff(s.japanese.kanaInput)) + L"\n";
     }
     text += L"Keyboard: " + std::wstring(keyboards[std::clamp(s.keyboardType, 0, 2)]) + L"\n";
+    if (o.allFullWidth) text += L"All full-width: on\n";
     text += L"Digits: " + std::wstring(digits[std::clamp(o.digitWidth, 0, 2)]) + L"\n";
     text += L"Converted numbers: " + std::wstring(numbers[std::clamp(o.numberStyle, 0, 5)]) + L"\n";
     text += L"Kanji: " + std::wstring(kanji[std::clamp(o.kanjiRange, 0, 3)]);

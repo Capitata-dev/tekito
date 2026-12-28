@@ -28,7 +28,9 @@ enum class EnglishKeyAction : std::uint8_t {
 // The keymap's row for `chord` in the states that hold now decides; without
 // one, a shortcut or a key that moves the caret ends the word, another
 // named key is the application's, and a key that types types.
+// When `vertical` is true (vertical writing), arrows rotate 90 degrees
+// clockwise while active so Left/Right step candidates and Up/Down end the word.
 [[nodiscard]] EnglishKeyAction EnglishKeyActionFor(const InputStateMachine& state, keys::KeyChord chord,
-                                                   const keys::Keymap& keymap);
+                                                   const keys::Keymap& keymap, bool vertical = false);
 
 }  // namespace tekito

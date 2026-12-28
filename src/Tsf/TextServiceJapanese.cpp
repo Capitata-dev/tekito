@@ -6,6 +6,7 @@
 #include "Tsf/TextService.h"
 #include "Tsf/TextServiceShared.h"
 
+#include "Foundation/TextWidth.h"
 #include "Japanese/Composition/JapaneseData.h"
 #include "Japanese/Dictionary/JapaneseUserDictionary.h"
 #include "Japanese/Dictionary/Meanings.h"
@@ -98,6 +99,7 @@ bool TextService::TranslateEnglishSegmentKey(WPARAM wParam, KeyInput& input) {
 
 void TextService::EndEnglishSegment() {
     englishSegment_ = false;
+    english_.SetOptions(userdata::EnglishTypingOptionsFor(userSettings_));
     if (TypesJapanese(mode_)) english_.Machine().SetInputMode(InputMode::Direct);
 }
 
@@ -125,13 +127,14 @@ bool TextService::TranslateJapaneseKey(WPARAM wParam, LPARAM lParam, KeyInput& i
     // With the candidate list open its digits still choose.
     const bool keypad = (wParam >= VK_NUMPAD0 && wParam <= VK_DIVIDE) && wParam != VK_SEPARATOR;
     const auto& modeOptions = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed);
-    if (modeOptions.numpadDirect && keypad && !HasCommandModifier() && !Composer().IsCandidateListOpen()) {
+    if (modeOptions.numpadDirect && !modeOptions.allFullWidth && keypad && !HasCommandModifier() && !Composer().IsCandidateListOpen()) {
         if (!Composer().IsComposing()) return false;
         input.type = KeyInput::Type::EndComposition;
         return true;
     }
     japanese::KeyOptions options = userdata::JapaneseKeyOptions(userSettings_, mode_ == InputMode::Mixed);
     options.pageSize = japanesePage_;
+    options.vertical = verticalWriting_;
     options.keymap = &keymap_;
     auto press = JapaneseKeyPressFor(wParam, modeOptions.ignoreCapsLock,
                                      userSettings_.japanese.kanaInput && mode_ == InputMode::Japanese);
@@ -193,7 +196,9 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
                 if (FAILED(hr)) return hr;
             }
             candidateWindow_.Hide();
-            return InsertPairAtSelection(context, editCookie, pair->first, pair->second);
+            const bool wide = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).allFullWidth;
+            return InsertPairAtSelection(context, editCookie, wide ? ToFullWidth(pair->first) : pair->first,
+                                         wide ? ToFullWidth(pair->second) : pair->second);
         }
     }
     if (command.action == Action::Insert) {
@@ -217,7 +222,10 @@ HRESULT TextService::HandleJapaneseKey(ITfContext* context, TfEditCookie editCoo
     if (readingBefore.size() > peakJapaneseReading_.size()) peakJapaneseReading_ = readingBefore;
     const auto outcome = japanese::ApplyKey(Composer(), command);
     if (outcome.hidden) HideJapaneseWord(outcome.hidden->first, outcome.hidden->second);
-    if (!outcome.outside.empty()) return InsertAtSelection(context, editCookie, outcome.outside);
+    if (!outcome.outside.empty()) {
+        const bool wide = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).allFullWidth;
+        return InsertAtSelection(context, editCookie, wide ? ToFullWidth(outcome.outside) : outcome.outside);
+    }
     if (outcome.committed) {
         // A prediction chosen with a click.
         candidateWindow_.Hide();
@@ -377,6 +385,7 @@ HRESULT TextService::ShowJapanesePreedit(ITfContext* context, TfEditCookie editC
     if (FAILED(hr)) return hr;
     hr = ReplaceJapaneseComposition(context, editCookie);
     if (FAILED(hr)) return hr;
+    RefreshVerticalWriting(context, editCookie);
     ShowJapaneseCandidates(context, editCookie);
     ScheduleJapaneseRedisplay();
     return S_OK;
@@ -536,7 +545,8 @@ void TextService::MarkMeanings(std::vector<Candidate>& candidates, std::size_t f
     const auto& meanings = japanese::ProcessMeanings();
     const auto language = MeaningLanguage();
     for (std::size_t i = first; i < candidates.size() && i < first + count; ++i) {
-        candidates[i].hasMeaning = meanings.Lookup(candidates[i].text, reading, language).has_value();
+        const std::wstring lookup = english_.Options().allFullWidth ? ToHalfWidthAsciiText(candidates[i].text) : candidates[i].text;
+        candidates[i].hasMeaning = meanings.Lookup(lookup, reading, language).has_value();
     }
 }
 
@@ -570,13 +580,17 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
     if (list.kind == Kind::None) {
         candidateWindow_.SetStyle(userSettings_.candidateWindowStyle);
         candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
+        candidateWindow_.SetVertical(verticalWriting_);
         candidateWindow_.Show(JapaneseCandidateAnchor(context, editCookie), {}, CandidateWindow::kNoSelection, 0, 0, {},
                               caption);
         return;
     }
     const auto& selected = list.selected;
+    const auto lookupWord = [&](const std::wstring& w) {
+        return Composer().AllFullWidth() ? ToHalfWidthAsciiText(w) : w;
+    };
     const CandidateDetail detail = selected && *selected < list.rows.size()
-                                       ? MeaningFor(list.rows[*selected].text, list.rows[*selected].reading)
+                                       ? MeaningFor(lookupWord(list.rows[*selected].text), list.rows[*selected].reading)
                                        : CandidateDetail{};
     std::vector<Candidate> rows;
     rows.reserve(list.rows.size());
@@ -607,7 +621,7 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
             row.hasMeaning = (selected && i == *selected)
                                  ? !detail.senses.empty()
                                  : japanese::ProcessMeanings()
-                                       .Lookup(list.rows[i].text, list.rows[i].reading, MeaningLanguage())
+                                       .Lookup(lookupWord(list.rows[i].text), list.rows[i].reading, MeaningLanguage())
                                        .has_value();
         }
         rows.push_back(std::move(row));
@@ -624,6 +638,7 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
     candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
     candidateWindow_.SetRainbow(userSettings_.rainbowAccent);
     candidateWindow_.SetJapanese(userdata::UseJapaneseUi(userSettings_.uiLanguage));
+    candidateWindow_.SetVertical(verticalWriting_);
     candidateWindow_.Show(anchor, rows, selected ? *selected : CandidateWindow::kNoSelection, list.pageStart,
                           list.count, detail, caption, list.columnRows, list.page, list.pages);
 }
@@ -648,10 +663,20 @@ HRESULT TextService::WriteJapaneseCommit(ITfContext* context, TfEditCookie editC
     // Mix: Japanese after English takes back the space typed after it,
     // unless Settings spaces English from Japanese.
     const bool takeSpace = Composer().TakeSpaceBefore();
+    const bool allWide = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).allFullWidth;
     if (userdata::SpacesEnglish(userSettings_, mode_ == InputMode::Mixed) && !text.empty()) {
-        text = japanese::JapaneseComposer::SpacedEnglish(CommitContext(context, editCookie), text);
+        if (allWide) {
+            const std::wstring spaced = japanese::JapaneseComposer::SpacedEnglish(
+                ToHalfWidthAsciiText(CommitContext(context, editCookie)), ToHalfWidthAsciiText(text));
+            if (spaced.size() > text.size() && spaced.front() == L' ') text.insert(text.begin(), L'\u3000');
+        } else {
+            text = japanese::JapaneseComposer::SpacedEnglish(CommitContext(context, editCookie), text);
+        }
     } else if (takeSpace && !text.empty()) {
         TakeBackSpaceBefore(context, editCookie);
+    }
+    if (allWide && !text.empty()) {
+        text = ToFullWidth(text);
     }
     if (privateField_) {
         lastJapaneseCommit_.clear();

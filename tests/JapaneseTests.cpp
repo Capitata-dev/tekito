@@ -4885,15 +4885,252 @@ void TestJaMixBoost(const RomajiTable& table, const MiniPack& pack) {
         }
 
         // Post-English standalone 1-kana particle stays hiragana ("upload" + "ni" -> "uploadに").
-        tekito::mix::MixComposer mix(&table);
-        mix.SetConverter(&converter);
-        mix.SetChunkJudge(&judge);
-        for (wchar_t c : std::wstring_view(L"upload")) mix.Insert(c);
-        mix.Convert();
-        for (wchar_t c : std::wstring_view(L"ni")) mix.Insert(c);
-        mix.Convert();
-        const std::wstring committed = mix.Commit();
-        RequireText(committed, L"uploadに", "standalone post-English particle stays hiragana (not 2)");
+        {
+            tekito::mix::MixComposer mix(&table);
+            mix.SetConverter(&converter);
+            mix.SetChunkJudge(&judge);
+            for (wchar_t c : std::wstring_view(L"upload")) mix.Insert(c);
+            mix.Convert();
+            for (wchar_t c : std::wstring_view(L"ni")) mix.Insert(c);
+            mix.Convert();
+            const std::wstring committed = mix.Commit();
+            RequireText(committed, L"uploadに", "standalone post-English particle stays hiragana (not 2)");
+        }
+
+        // Joined JP+EN Split with digits, embedded 1-typo English words, 1-slip
+        // Japanese spans, and post-English standalone particles.
+        {
+            const auto miniPack = tekito::FindDataPack(TEKITO_TEST_DATA_DIR, L"japanese-mini");
+            const auto parts = tekito::japanese::UserPartsOfSpeech::Load(miniPack / L"pos.tsv");
+            Require(parts.Number().has_value(), "japanese-mini pos.tsv has number POS");
+            tekito::japanese::JapaneseConverter numConverter(pack.dictionary, pack.matrix);
+            if (parts.Number()) {
+                numConverter.SetNumberWord(tekito::japanese::JapaneseConverter::NumberWord{
+                    parts.Number()->left, parts.Number()->right, parts.Number()->cost});
+            }
+            const tekito::japanese::KeyConverter numKeys(pack.dictionary, pack.matrix, numConverter, table);
+            tekito::japanese::ChunkJudge numJudge(table, numConverter, &numKeys, scores, nullptr);
+            UseTestWeights(numJudge);
+
+            // Digits inside Japanese span do not break Split, while pure digits
+            // after an English word ("github123") never split as Japanese.
+            const auto withDigit = numJudge.Split(L"kyouhameetingha3kennaru");
+            Require(withDigit.has_value() && withDigit->size() == 3 && !(*withDigit)[0].english &&
+                        (*withDigit)[1].english && (*withDigit)[1].text == L"meeting" && !(*withDigit)[2].english &&
+                        ((*withDigit)[2].text == L"は3けんある" || (*withDigit)[2].text == L"は３けんある"),
+                    "Split preserves digits inside Japanese spans");
+            Require(!numJudge.Split(L"github123").has_value(), "pure digits after English do not split as Japanese");
+
+            // 1-key English typos (doubled char, adjacent swap) embedded in joined JP+EN.
+            const auto dupTypo = numJudge.Split(L"kyouhameetinngha3kennaru");
+            Require(dupTypo.has_value() && dupTypo->size() == 3 && (*dupTypo)[1].english &&
+                        (*dupTypo)[1].text == L"meeting",
+                    "Split recovers extra-char English typo (meetinng -> meeting)");
+            const auto swapTypo = numJudge.Split(L"kyouhameetnigha3kennaru");
+            Require(swapTypo.has_value() && swapTypo->size() == 3 && (*swapTypo)[1].english &&
+                        (*swapTypo)[1].text == L"meeting",
+                    "Split recovers adjacent-swap English typo (meetnig -> meeting)");
+            const auto schedTypo = numJudge.Split(L"kyouhascheduelwohenkansimasu");
+            Require(schedTypo.has_value() && schedTypo->size() == 3 && (*schedTypo)[1].english &&
+                        (*schedTypo)[1].text == L"schedule",
+                    "Split recovers adjacent-swap English typo (scheduel -> schedule)");
+
+            // 1-key slip inside a Japanese span of a joined JP+EN chunk.
+            const auto jpSlipSwap = numJudge.Split(L"kyouhameetingwohenkansimsau");
+            Require(jpSlipSwap.has_value() && jpSlipSwap->size() == 3 && (*jpSlipSwap)[1].english &&
+                        (*jpSlipSwap)[1].text == L"meeting" && !(*jpSlipSwap)[2].english &&
+                        (*jpSlipSwap)[2].text == L"をへんかんします",
+                    "Split recovers 1-key swap in Japanese tail (wohenkansimsau -> をへんかんします)");
+
+            // Joined post-English particle between two English words stays hiragana
+            // (not converted at BOS to "2"), and ReadRunAgain does not overwrite a
+            // settled English+particle split after a Japanese chunk.
+            tekito::mix::MixComposer mix(&table);
+            mix.SetConverter(&numConverter);
+            mix.SetChunkJudge(&numJudge);
+            mix.SetRunTogether(&numJudge);
+            for (wchar_t c : std::wstring_view(L"kyouhagithubnipushsimasu")) mix.Insert(c);
+            mix.Convert();
+            const std::wstring joinedParticle = mix.Commit();
+            Require(joinedParticle.find(L"にpush") != std::wstring::npos,
+                    "joined post-English particle stays hiragana に (not 2)");
+
+            mix.ForgetContext();
+            for (wchar_t c : std::wstring_view(L"kyouha")) mix.Insert(c);
+            mix.Convert();
+            for (wchar_t c : std::wstring_view(L"schedulega")) mix.Insert(c);
+            mix.Convert();
+            const std::wstring heldSplit = mix.Commit();
+            Require(heldSplit.find(L"scheduleが") != std::wstring::npos,
+                    "ReadRunAgain preserves English+particle split after a Japanese chunk");
+        }
+    }
+}
+
+void TestVerticalKeys(const RomajiTable& table, const MiniPack& pack) {
+    using tekito::japanese::ApplyKey;
+    using tekito::japanese::KeyCommand;
+    using tekito::japanese::KeyOptions;
+    using tekito::japanese::KeyPress;
+    using tekito::japanese::TranslateKey;
+    using tekito::keys::Key;
+    using Action = KeyCommand::Action;
+
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    JapaneseComposer composer(&table);
+    composer.SetConverter(&converter);
+
+    KeyOptions vertical;
+    vertical.vertical = true;
+    vertical.pageSize = 3;
+
+    // Idle: vertical option does not hijack arrow keys.
+    Require(!TranslateKey(composer, KeyPress::Of(Key::Up), vertical).has_value() &&
+                !TranslateKey(composer, KeyPress::Of(Key::Left), vertical).has_value(),
+            "vertical mode leaves idle arrow keys to the application");
+
+    // Typing: Up/Down move caret along the vertical text line.
+    Type(composer, L"kikaigatomaru");
+    const auto upCmd = TranslateKey(composer, KeyPress::Of(Key::Up), vertical);
+    const auto downCmd = TranslateKey(composer, KeyPress::Of(Key::Down), vertical);
+    Require(upCmd && upCmd->action == Action::MoveCaret && upCmd->delta == -1,
+            "vertical Up moves caret backward while typing");
+    Require(downCmd && downCmd->action == Action::MoveCaret && downCmd->delta == 1,
+            "vertical Down moves caret forward while typing");
+
+    // Predictions while typing: Left/Right step predictions across vertical columns.
+    tekito::japanese::JapaneseLearningStore learning;
+    learning.RecordChoice(L"きかいです", L"機械です", L"機械です");
+    learning.RecordChoice(L"きかいかい", L"機会買い", L"機会買い");
+    composer.SetLearning(&learning);
+    composer.SetPredictionEnabled(true);
+    composer.Clear();
+    Type(composer, L"kikai");
+    Require(!composer.Predictions().empty(), "predictions available for vertical arrow test");
+    const auto predNext = TranslateKey(composer, KeyPress::Of(Key::Left), vertical);
+    Require(predNext && predNext->action == Action::NextPrediction,
+            "vertical Left steps to next prediction");
+    (void)ApplyKey(composer, *predNext);
+    const auto predPrev = TranslateKey(composer, KeyPress::Of(Key::Right), vertical);
+    Require(predPrev && predPrev->action == Action::PreviousPrediction,
+            "vertical Right steps to previous prediction");
+    composer.SetPredictionEnabled(false);
+    composer.SetLearning(nullptr);
+    composer.Clear();
+
+    // Converted (page 1): Up/Down move phrase focus, Shift+Up/Down resize, Left/Right step candidates.
+    Type(composer, L"kikaigatomaru");
+    composer.Convert();
+    Require(composer.Segments().size() >= 2, "converted into multiple phrases");
+    const auto focusNext = TranslateKey(composer, KeyPress::Of(Key::Down), vertical);
+    const auto focusPrev = TranslateKey(composer, KeyPress::Of(Key::Up), vertical);
+    const auto shrink = TranslateKey(composer, KeyPress::Of(Key::Up, tekito::keys::kShift), vertical);
+    const auto grow = TranslateKey(composer, KeyPress::Of(Key::Down, tekito::keys::kShift), vertical);
+    const auto candNext = TranslateKey(composer, KeyPress::Of(Key::Left), vertical);
+    const auto candPrev = TranslateKey(composer, KeyPress::Of(Key::Right), vertical);
+    Require(focusNext && focusNext->action == Action::MoveFocus && focusNext->delta == 1,
+            "vertical Down moves to next phrase");
+    Require(focusPrev && focusPrev->action == Action::MoveFocus && focusPrev->delta == -1,
+            "vertical Up moves to previous phrase");
+    Require(shrink && shrink->action == Action::Resize && shrink->delta == -1,
+            "vertical Shift+Up shrinks focused phrase");
+    Require(grow && grow->action == Action::Resize && grow->delta == 1,
+            "vertical Shift+Down grows focused phrase");
+    Require(candNext && candNext->action == Action::NextCandidate,
+            "vertical Left steps to next candidate");
+    Require(candPrev && candPrev->action == Action::PreviousCandidate,
+            "vertical Right steps to previous candidate");
+
+    // Page 2+ multi-tier grid: Up/Down jump tiers by pageSize, Left/Right step within a tier.
+    composer.ShowCandidates();
+    if (const auto* cands = composer.FocusedCandidates(); cands && cands->size() > vertical.pageSize + 1) {
+        for (std::size_t i = 0; i < vertical.pageSize; ++i) composer.NextCandidate();
+        Require(composer.IsCandidateListOpen() && composer.FocusedSelection() == vertical.pageSize,
+                "stepped onto page 2 with list open");
+        const auto tierUp = TranslateKey(composer, KeyPress::Of(Key::Up), vertical);
+        const auto tierNextCand = TranslateKey(composer, KeyPress::Of(Key::Left), vertical);
+        Require(tierUp && tierUp->action == Action::PreviousCandidate &&
+                    tierUp->delta == static_cast<int>(vertical.pageSize),
+                "vertical Up on page 2+ steps up a tier by pageSize");
+        Require(tierNextCand && tierNextCand->action == Action::NextCandidate,
+                "vertical Left on page 2+ steps to next candidate in tier");
+    }
+}
+
+void TestAllFullWidth(const RomajiTable& table, const MiniPack& pack) {
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    const auto hasHalfWidth = [](std::wstring_view text) {
+        for (const wchar_t c : text) {
+            if ((c >= 0x20 && c <= 0x7E) || (c >= 0xFF61 && c <= 0xFF9F)) return true;
+        }
+        return false;
+    };
+
+    // Japanese mode: allFullWidth overrides half-width digit/symbol/letter
+    // flags and widens segments, commits, last-commit text, and candidates.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetHalfWidthDigits(true);
+        composer.SetHalfWidthSymbols(true);
+        composer.SetHalfWidthLetters(true);
+        composer.SetAllFullWidth(true);
+
+        Type(composer, L"123!");
+        std::wstring shown;
+        for (const auto& seg : composer.Segments()) shown += seg.text;
+        RequireText(shown, L"\xFF11\xFF12\xFF13\xFF01", "Japanese allFullWidth widens preedit digits and symbols");
+        const std::wstring committed = composer.Commit();
+        RequireText(committed, L"\xFF11\xFF12\xFF13\xFF01", "Japanese allFullWidth widens committed digits and symbols");
+        Require(composer.LastCommit() && *composer.LastCommit() == committed,
+                "LastCommit keeps full-width text so undo matches the document");
+
+        // Candidate list rows also contain no half-width ASCII or half-width katakana.
+        Type(composer, L"nakano");
+        composer.Convert();
+        composer.ShowCandidates();
+        const auto view = tekito::japanese::CandidateListFor(composer, 9);
+        Require(!view.rows.empty(), "allFullWidth still shows Japanese candidates");
+        for (const auto& row : view.rows) {
+            Require(!hasHalfWidth(row.text), "allFullWidth candidate rows contain no half-width characters");
+            Require(row.width == tekito::japanese::CandidateList::Row::Width::None,
+                    "allFullWidth omits redundant width tags");
+        }
+        composer.Clear();
+
+        // Shift+letter English input inside Japanese mode outputs full-width.
+        Type(composer, L"ABC");
+        std::wstring engShown;
+        for (const auto& seg : composer.Segments()) engShown += seg.text;
+        RequireText(engShown, L"\xFF21\xFF22\xFF23", "allFullWidth widens uppercase Latin in Japanese mode");
+        RequireText(composer.Commit(), L"\xFF21\xFF22\xFF23", "allFullWidth commits uppercase Latin in full-width");
+    }
+
+    // Mix mode: English words, spaces, and Japanese chunks all output full-width.
+    {
+        struct Words final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return word == L"hello" ? 5.0 : 0.0;
+            }
+        } words;
+        const tekito::japanese::ChunkJudge judge(table, converter, nullptr, words, nullptr);
+        const tekito::japanese::KeyConverter keys(pack.dictionary, pack.matrix, converter, table);
+        MixComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetKeyConverter(&keys);
+        composer.SetChunkJudge(&judge);
+        composer.SetAllFullWidth(true);
+
+        Type(composer, L"hello");
+        composer.Convert();
+        std::wstring shown;
+        for (const auto& seg : composer.Segments()) shown += seg.text;
+        Require(!shown.empty() && !hasHalfWidth(shown), "Mix allFullWidth widens English segments");
+        Type(composer, L"nakano");
+        composer.Convert();
+        const std::wstring committed = composer.Commit();
+        Require(!committed.empty() && !hasHalfWidth(committed),
+                "Mix allFullWidth commits English, spaces, and Japanese without half-width characters");
     }
 }
 
@@ -4950,6 +5187,8 @@ int main(int argc, char** argv) {
     TestReconstructLearnerAndDictOverhaul(*table, *pack);
     TestChaoticUserJourneys(*table, *pack);
     TestJaMixBoost(*table, *pack);
+    TestVerticalKeys(*table, *pack);
+    TestAllFullWidth(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

@@ -4,6 +4,7 @@
 #include "Foundation/DataPacks.h"
 #include "Foundation/KeyboardGeometry.h"
 #include "Foundation/KeyboardLayoutParser.h"
+#include "Foundation/TextWidth.h"
 #include "English/ExternalLexiconProvider.h"
 #include "English/ExternalSlangProvider.h"
 #include "English/ExternalRankingProviders.h"
@@ -1021,6 +1022,129 @@ void TestEnglishTyping() {
                     std::any_of(learned.Preferences().begin(), learned.Preferences().end(),
                                 [](const auto& preference) { return preference.rawText == L"ef" && preference.alpha > 0.0; }),
                 "so is one reached by pressing Space again");
+    }
+}
+
+void TestFullWidthTyping() {
+    using Kind = tekito::EnglishInput::Kind;
+    using tekito::keys::Key;
+    const FixedEngine engine;
+    const auto input = [](Kind kind, wchar_t character = 0) {
+        tekito::EnglishInput in;
+        in.kind = kind;
+        in.character = character;
+        return in;
+    };
+
+    // TextWidth helpers: ASCII, space, half-width katakana with voiced marks,
+    // and round-trip normalization back to ASCII.
+    Require(tekito::ToFullWidth(L"Abc 123!?") == L"\xFF21\xFF42\xFF43\x3000\xFF11\xFF12\xFF13\xFF01\xFF1F",
+            "ToFullWidth widens ASCII letters, digits, symbols and space");
+    Require(tekito::ToFullWidth(L"\xFF71\xFF76\xFF9E\xFF8A\xFF9F\xFF73\xFF9E\xFF70\xFF61\xFF62\xFF63\xFF64\xFF65") ==
+                L"\x30A2\x30AC\x30D1\x30F4\x30FC\x3002\x300C\x300D\x3001\x30FB",
+            "ToFullWidth widens half-width katakana and combines voiced marks");
+    Require(tekito::ToFullWidth(L"日本語abc") == L"日本語\xFF41\xFF42\xFF43",
+            "ToFullWidth leaves kanji and kana unchanged");
+    Require(tekito::ToHalfWidthAsciiText(L"\xFF21\xFF42\x3000\xFF11\xFF01日本語") == L"Ab 1!日本語",
+            "ToHalfWidthAsciiText normalizes full-width ASCII and space back to ASCII");
+
+    // English Auto mode with allFullWidth: words, candidates, boundaries,
+    // idle digits/symbols/spaces, and word-before revision all stay full-width.
+    {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        tekito::EnglishTypingOptions options;
+        options.allFullWidth = true;
+        typing.SetOptions(options);
+        StringDocument document;
+        const auto typeKeys = [&](std::wstring_view keys) {
+            for (const wchar_t key : keys) {
+                const auto in = typing.TranslateCharacter(key);
+                Require(in.has_value(), "allFullWidth intercepts printable ASCII keys");
+                Require(typing.Handle(document, *in) == tekito::EnglishOutcome::Taken,
+                        "allFullWidth handles typed keys");
+            }
+        };
+
+        typeKeys(L"hi");
+        Require(document.composition == L"\xFF48\xFF49", "English word shows in full-width as typed");
+        const auto rows = typing.Rows();
+        Require(rows.size() == 2 && rows[0].text == L"\xFF48\xFF49" && rows[1].text == L"\xFF46\xFF49\xFF58\xFF45\xFF44",
+                "English candidate rows show in full-width");
+        Require(typing.Machine().Candidates()[0].text == L"hi",
+                "internal candidates remain ASCII for lookups and learning");
+
+        Require(typing.Handle(document, input(Kind::Convert)) == tekito::EnglishOutcome::Taken &&
+                    document.composition == L"\xFF48\xFF49\x3000",
+                "Space adds a full-width space after the word");
+        typeKeys(L"7");
+        Require(!document.composing && document.text == L"\xFF48\xFF49\x3000\xFF17",
+                "a digit after a word finishes the word and inserts full-width");
+        const auto idleSpace = typing.TranslateKey({Key::Space, 0}, L' ', tekito::keys::DefaultKeymap(), true);
+        Require(idleSpace && idleSpace->kind == Kind::FullWidthChar &&
+                    typing.Handle(document, *idleSpace) == tekito::EnglishOutcome::Taken,
+                "idle Space inserts a full-width space");
+        Require(document.text == L"\xFF48\xFF49\x3000\xFF17\x3000", "document holds full-width space");
+        const auto idleDot = typing.TranslateCharacter(L'.');
+        Require(idleDot && idleDot->kind == Kind::FullWidthChar &&
+                    typing.Handle(document, *idleDot) == tekito::EnglishOutcome::Taken,
+                "idle punctuation inserts full-width");
+        Require(document.text == L"\xFF48\xFF49\x3000\xFF17\x3000\xFF0E", "document holds full-width period");
+
+        // Word-before revision still matches full-width text in the document.
+        StringDocument beforeDoc;
+        beforeDoc.text = tekito::ToFullWidth(L"I have to ");
+        tekito::EnglishTyping beforeTyping;
+        beforeTyping.SetEngine(&engine);
+        beforeTyping.SetOptions(options);
+        for (const wchar_t key : std::wstring_view(L"urn")) {
+            (void)beforeTyping.Handle(beforeDoc, *beforeTyping.TranslateCharacter(key));
+        }
+        (void)beforeTyping.Handle(beforeDoc, input(Kind::Convert));
+        for (const wchar_t key : std::wstring_view(L"the")) {
+            (void)beforeTyping.Handle(beforeDoc, *beforeTyping.TranslateCharacter(key));
+        }
+        const auto revisedRows = beforeTyping.Rows();
+        Require(revisedRows.size() == 3 && revisedRows[1].text == tekito::ToFullWidth(L"run the"),
+                "word-before revision works over full-width document text");
+        tekito::EnglishInput pick = input(Kind::CandidateSelection);
+        pick.candidateIndex = 1;
+        Require(beforeTyping.Handle(beforeDoc, pick) == tekito::EnglishOutcome::Taken &&
+                    beforeDoc.text == tekito::ToFullWidth(L"I have to run ") &&
+                    beforeDoc.composition == tekito::ToFullWidth(L"the"),
+                "picking word-before revision replaces the previous full-width word");
+
+        // Direct mode never intercepts keys even when allFullWidth is enabled.
+        typing.Reset();
+        typing.Machine().SetInputMode(tekito::InputMode::Direct);
+        Require(!typing.TranslateKey({Key::Space, 0}, L' ', tekito::keys::DefaultKeymap(), true),
+                "Direct mode passes Space through untouched");
+    }
+
+    // Settings schema and SQLite persistence keep each mode's toggle separate.
+    {
+        const auto path = std::filesystem::temp_directory_path() / L"tekito-all-full-width-settings.db";
+        std::error_code error;
+        std::filesystem::remove(path, error);
+        tekito::userdata::UserSettings saved;
+        Require(!saved.english.allFullWidth && !saved.japanese.allFullWidth && !saved.mix.allFullWidth,
+                "allFullWidth defaults to off in every mode");
+        tekito::userdata::FindSetting(L"englishAllFullWidth")->set(saved, 1);
+        tekito::userdata::FindSetting(L"japaneseAllFullWidth")->set(saved, 1);
+        Require(saved.english.allFullWidth && saved.japanese.allFullWidth && !saved.mix.allFullWidth,
+                "allFullWidth settings are independent per mode");
+        {
+            tekito::userdata::SqliteUserDictionaryRepository repo(path);
+            Require(repo.Open() && repo.SaveSettings(saved), "allFullWidth settings save to SQLite");
+        }
+        tekito::userdata::UserSettings loaded;
+        {
+            tekito::userdata::SqliteUserDictionaryRepository repo(path);
+            Require(repo.Open() && repo.LoadSettings(loaded), "allFullWidth settings load from SQLite");
+        }
+        Require(loaded.english.allFullWidth && loaded.japanese.allFullWidth && !loaded.mix.allFullWidth,
+                "allFullWidth settings round-trip through SQLite");
+        std::filesystem::remove(path, error);
     }
 }
 
@@ -4169,6 +4293,53 @@ void TestCustomKeyboardLayouts() {
     Require(tekito::IsDefaultKeyboardLayout(), "ResetKeyboardLayoutToDefault restores default QWERTY");
 }
 
+void TestEnglishVerticalKeys() {
+    using tekito::EnglishKeyAction;
+    using tekito::EnglishKeyActionFor;
+    using tekito::keys::Key;
+    using tekito::keys::KeyChord;
+
+    const auto& keymap = tekito::keys::DefaultKeymap();
+    tekito::InputStateMachine state;
+
+    // Idle: vertical mode leaves arrows to the application.
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, true) == EnglishKeyAction::Application &&
+                EnglishKeyActionFor(state, KeyChord{Key::Up, 0}, keymap, true) == EnglishKeyAction::Application,
+            "English vertical mode leaves idle arrow keys to the application");
+
+    // Active word with candidates: Left/Right step candidates across vertical columns,
+    // while Up/Down end the word along the vertical text line.
+    const auto cand = [](const wchar_t* text, bool orig = false) {
+        tekito::Candidate c;
+        c.text = text;
+        c.isOriginal = orig;
+        return c;
+    };
+    // Before cycling: all arrow keys end the word cleanly.
+    state.BeginOrUpdate(L"wrold", {cand(L"wrold", true), cand(L"world"), cand(L"would")});
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, true) == EnglishKeyAction::EndWord &&
+                EnglishKeyActionFor(state, KeyChord{Key::Down, 0}, keymap, true) == EnglishKeyAction::EndWord,
+            "English vertical arrows before cycling end the word");
+
+    // While cycling: Left/Right step candidates across vertical columns,
+    // while Up/Down end the word along the vertical text line.
+    [[maybe_unused]] auto stepped = state.OnTab();
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, true) == EnglishKeyAction::NextCandidate,
+            "English vertical Left steps to next candidate");
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Right, 0}, keymap, true) == EnglishKeyAction::PreviousCandidate,
+            "English vertical Right steps to previous candidate");
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Up, 0}, keymap, true) == EnglishKeyAction::EndWord,
+            "English vertical Up ends word and passes through");
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Down, 0}, keymap, true) == EnglishKeyAction::EndWord,
+            "English vertical Down ends word and passes through");
+
+    // Horizontal (default): Down/Up step candidates, Left/Right end word.
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Down, 0}, keymap, false) == EnglishKeyAction::NextCandidate &&
+                EnglishKeyActionFor(state, KeyChord{Key::Up, 0}, keymap, false) == EnglishKeyAction::PreviousCandidate &&
+                EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, false) == EnglishKeyAction::EndWord,
+            "English horizontal arrow mapping stays unchanged");
+}
+
 int main() {
     TestKeymap();
     TestRunTogether();
@@ -4183,6 +4354,7 @@ int main() {
     TestShiftSpaceAndRestore();
     TestEnglishKeys();
     TestEnglishTyping();
+    TestFullWidthTyping();
     TestUserDataRoot();
     TestLiveWords();
     TestTabAndShiftTabCandidateSelection();
@@ -4235,6 +4407,7 @@ int main() {
     TestSettingsCodeDecode();
     TestEnglishAutoBoost();
     TestCustomKeyboardLayouts();
+    TestEnglishVerticalKeys();
     TestRuntimeModeState();
     std::cout << "All TEKITO core tests passed.\n";
     return 0;

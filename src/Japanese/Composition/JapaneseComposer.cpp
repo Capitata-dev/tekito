@@ -1,6 +1,8 @@
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Composition/ComposerShared.h"
 
+#include "Foundation/TextWidth.h"
+
 // The composer itself: settings, committing, the context after what was
 // committed, and what the composition shows. The rest is in the Composer*.cpp
 // files by module.
@@ -64,6 +66,12 @@ std::wstring JapaneseComposer::Preedit() const {
 }
 
 std::vector<PreeditSegment> JapaneseComposer::Segments() const {
+    const auto finish = [&](std::vector<PreeditSegment> segments) {
+        if (allFullWidth_) {
+            for (auto& segment : segments) segment.text = ToFullWidth(segment.text);
+        }
+        return segments;
+    };
     std::vector<PreeditSegment> segments;
     if (!IsConverted()) {
         if (const auto address = AddressShown()) {
@@ -80,7 +88,7 @@ std::vector<PreeditSegment> JapaneseComposer::Segments() const {
             // Not taken as anything yet, even shown as letters.
             segments.push_back({LettersShown().value_or(DisplayTyping()), false, false});
         }
-        return segments;
+        return finish(std::move(segments));
     }
     // Live conversion waiting to show: each phrase as its kana, marked when
     // it will change, then the keys still pending.
@@ -114,7 +122,7 @@ std::vector<PreeditSegment> JapaneseComposer::Segments() const {
             }
             segments.push_back({keys + tailPending, false, false});
         }
-        return segments;
+        return finish(std::move(segments));
     }
     const auto english = [](const PhraseCandidate& candidate) { return candidate.kind == PhraseCandidate::Kind::English; };
     if (const auto* whole = WholeChoice()) {
@@ -135,7 +143,7 @@ std::vector<PreeditSegment> JapaneseComposer::Segments() const {
     }
     // Live: the keys still pending follow, as typed.
     if (preview_ && !pending_.empty()) segments.push_back({PendingText(), false, false});
-    return segments;
+    return finish(std::move(segments));
 }
 
 const std::vector<PhraseCandidate>* JapaneseComposer::FocusedCandidates() const noexcept {
@@ -199,8 +207,9 @@ std::wstring JapaneseComposer::CommitChunk() {
         context_ = 0;
         RememberWords(prediction.text);
         ClearChunk();
-        keep(prediction.text);
-        return prediction.text;
+        std::wstring out = allFullWidth_ ? ToFullWidth(prediction.text) : prediction.text;
+        keep(out);
+        return out;
     }
     if (const auto* whole = WholeChoice()) {
         if (learning_) learning_->RecordChoice(whole->reading, whole->text, whole->text);
@@ -209,6 +218,7 @@ std::wstring JapaneseComposer::CommitChunk() {
         SetSentenceStart(EndsSentence(text));
         RememberWords(text);
         ClearChunk();
+        if (allFullWidth_) text = ToFullWidth(text);
         keep(text);
         return text;
     }
@@ -242,6 +252,7 @@ std::wstring JapaneseComposer::CommitChunk() {
     if (!text.empty()) SetSentenceStart(EndsSentence(text));
     RememberWords(text);
     ClearChunk();
+    if (allFullWidth_) text = ToFullWidth(text);
     keep(text);
     return text;
 }
@@ -317,7 +328,7 @@ std::wstring JapaneseComposer::CommitToFocus() {
     readingKeys_ = std::move(restKeys);
     phrases_ = std::move(rest);
     focus_ = 0;
-    return text;
+    return allFullWidth_ ? ToFullWidth(text) : text;
 }
 
 bool JapaneseComposer::Reconvert(std::wstring_view text) {

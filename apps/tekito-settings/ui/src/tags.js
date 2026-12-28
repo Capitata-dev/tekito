@@ -80,6 +80,7 @@ export const settingTags = {
   // 表記
   punctuation: [...JM, "notation"],
   numbers: [...JM, "notation"],
+  allFullWidth: [...ALL, "notation"],
   widths: [...JM, "notation"],
   kanji: [...JM, "notation", "convert"],
   spacing: [...JM, "notation"],

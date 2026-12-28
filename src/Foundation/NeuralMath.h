@@ -17,6 +17,9 @@ enum class Simd { None, Ssse3, Avx2, AvxVnni };
 // The sum of exp(x[i] - shift), x[i] <= shift.
 [[nodiscard]] float SumExp(const float* x, std::size_t n, float shift) noexcept;
 
+// In-place softmax: x[i] = exp(x[i] - maxVal) / sum_j exp(x[j] - maxVal).
+void SoftmaxInPlace(float* x, std::size_t n, float maxVal) noexcept;
+
 // Precomputes 128 * sum_i(matrix[r * n + i]) per row so AVX-VNNI dot products
 // can skip per-call weight row-sum accumulation.
 void ComputeRowBias(const std::int8_t* matrix, std::size_t rows, std::size_t n, std::vector<std::int32_t>& out);

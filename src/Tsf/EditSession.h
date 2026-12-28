@@ -58,6 +58,9 @@ struct KeyInput {
         // English: `character` opens a bracket that comes with its closing
         // one (UserSettings::bracketPairs).
         BracketPair,
+        // English with all-full-width on: ends any word and inserts the
+        // character directly in full-width.
+        FullWidthChar,
     } type;
     wchar_t character{0};
     japanese::KeyCommand japaneseKey;

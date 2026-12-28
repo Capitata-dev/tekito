@@ -193,6 +193,10 @@ private:
                                                           bool causalChain, Scratch& scratch,
                                                           bool keepIntermediateSsm = true,
                                                           std::span<const std::uint8_t> keepSsm = {}) const;
+    // Tree-batched layer-major forward pass for pure-attention models
+    // (ssmLayers_ == 0): evaluates all uncomputed trie nodes in one pass over
+    // the layers (reading model weights once instead of once per trie depth).
+    void EvaluateAttentionTree(Memory& store, std::span<const std::uint8_t> needState, Scratch& scratch) const;
     [[nodiscard]] double ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept;
     [[nodiscard]] bool IsBytePiece(std::uint32_t piece) const noexcept {
         return piece < isBytePiece_.size() && isBytePiece_[piece] != 0;

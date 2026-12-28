@@ -1,5 +1,6 @@
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Composition/ComposerShared.h"
+#include "Japanese/Text/Particles.h"
 
 // English typed into Japanese: words run into the kana, English typed
 // where romaji leaves letters, and how English is spaced and written.
@@ -84,10 +85,22 @@ std::optional<std::wstring> JapaneseComposer::RunTogetherEnglish(bool* foreign) 
                     read.push_back({EnglishForModel(piece.text, HasCapital(piece.text))});
                     continue;
                 }
+                const std::wstring typedKana = ApplyTypingStyle(piece.text);
+                // A standalone 1-kana particle right after an English piece or
+                // settled English chunk (GitHub + ni + push, Slack + de) stays
+                // hiragana rather than converting at BOS to "2" or "画".
+                const bool afterEnglish = (i > 0 && parts[i - 1].english) || (start == 0 && i == 0 && AfterEnglishChunk());
+                if (afterEnglish && typedKana.size() == 1 && IsParticle(typedKana.front(), ParticleRole::AfterEnglish)) {
+                    choices.push_back({typedKana});
+                    read.push_back({typedKana});
+                    continue;
+                }
                 // A piece after another is inside the sentence, not at its start.
                 const bool inside = i > 0 || start > 0;
                 if (inside && converter_) converter_->SetAtSentenceStart(false);
-                const auto phrases = ConvertReading(ApplyTypingStyle(piece.text), 0, i == 0 ? context : 0, WordsWithEnglish());
+                const std::uint16_t pieceContext =
+                    i == 0 ? context : (parts[i - 1].english ? PostEnglishContext() : 0);
+                const auto phrases = ConvertReading(typedKana, 0, pieceContext, WordsWithEnglish());
                 if (inside) UpdateJoinedStart();
                 if (std::any_of(phrases.begin(), phrases.end(), [](const Phrase& phrase) {
                         return phrase.candidates.empty();

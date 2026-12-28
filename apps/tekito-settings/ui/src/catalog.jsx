@@ -35,7 +35,7 @@ export const pageGroups = {
 export const sharedJapaneseMixSuffixes = [
   "LiveConversion", "LiveRefine", "SentenceCheck", "ConvertFromEnd", "LetterDelay", "KanjiDelay", "KanjiMarker",
   "PredictionEnabled", "SlipAutoApply", "SoundReadings", "Punctuation", "NumberStyle", "DigitWidth",
-  "RoughNumbersKanji", "LetterWidth", "SymbolWidth", "SpaceWidth", "KanjiRange", "KanjiGrade", "KanjiNames",
+  "RoughNumbersKanji", "LetterWidth", "SymbolWidth", "SpaceWidth", "AllFullWidth", "KanjiRange", "KanjiGrade", "KanjiNames",
   "EnglishSpacing", "KanjiVariants", "FirstPageSymbol", "TypedForms", "ChunkCandidates", "ShowTypedKeys",
   "BracketPairs", "IgnoreCapsLock", "NumpadDirect", "EscStepsBack", "ShiftEnterToFocus",
 ];
@@ -164,8 +164,10 @@ export function catalog(ctx) {
             options={j.numbers.options.map(([name, example], index) => [index + 1, name, example])} />
         ),
       }),
+      both("allFullWidth", "notation", "text_format", t.allFullWidth, "AllFullWidth"),
       row({
         id: id("widths"), page, group: "notation", tag: "widths", title: t.widths.title,
+        show: !s[key("AllFullWidth")],
         keys: [key("LetterWidth"), key("SymbolWidth"), key("SpaceWidth")],
         render: () => <WidthsRow settings={s} setSetting={set} prefix={prefix} />,
       }),
@@ -262,6 +264,7 @@ export function catalog(ctx) {
     }),
     toggle("auto.phonetic", "auto", "predict", "record_voice_over", a.phonetic, "japanesePhoneticSuggestionsEnabled",
       { detail: true, tag: "phonetic" }),
+    toggle("auto.allFullWidth", "auto", "notation", "text_format", t.allFullWidth, "englishAllFullWidth", { tag: "allFullWidth" }),
     toggle("auto.doubleSpace", "auto", "notation", "space_bar", a.doubleSpace, "doubleSpacePeriod", { detail: true, tag: "doubleSpace" }),
     toggle("auto.smart", "auto", "notation", "format_quote", a.smart, "smartPunctuation", { detail: true, tag: "smart" }),
     toggle("auto.brackets", "auto", "keys", "data_object", g.brackets, "bracketPairs", { detail: true, tag: "brackets" }),

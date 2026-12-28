@@ -399,6 +399,7 @@ int wmain(int argc, wchar_t** argv) {
     bool form = false;
     bool kanji = false;
     bool page = false;
+    bool vertical = false;
     const wchar_t* listFile = nullptr;
     bool chunks = false;
     int badge = 0;
@@ -417,6 +418,7 @@ int wmain(int argc, wchar_t** argv) {
         if (wcscmp(argv[i], L"kanji-list") == 0) kanji = true;
         // A page of twelve Japanese candidates, as Japanese mode shows.
         if (wcscmp(argv[i], L"page") == 0) page = true;
+        if (wcscmp(argv[i], L"vertical") == 0) vertical = true;
         if (wcscmp(argv[i], L"list") == 0 && i + 1 < argc) listFile = argv[++i];
         if (wcscmp(argv[i], L"chunks") == 0) chunks = true;
         if (wcscmp(argv[i], L"doc") == 0) g_documentBackdrop = true;
@@ -465,6 +467,7 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t language[8]{};
     const bool japaneseUi = GetEnvironmentVariableW(L"TEKITO_PREVIEW_LANGUAGE", language, 8) > 0 && wcscmp(language, L"ja") == 0;
     if (japaneseUi) window.SetJapanese(true);
+    if (vertical) window.SetVertical(true);
     auto candidates = page ? SamplePageCandidates() : chunks ? SampleChunkCandidates() : kanji ? SampleKanjiCandidates() : SampleCandidates(longList);
     if (meaning) {
         // Rows with a meaning show the dictionary sign.
@@ -478,8 +481,8 @@ int wmain(int argc, wchar_t** argv) {
                    L"行く、去る：去っていく"},
                   L"go の過去形"};
     }
-    // Caret under "wrold" on the document's third line.
-    RECT caret{232, 280, 234, 302};
+    // Caret under "wrold" on the document's third line (or right-hand column in vertical mode).
+    RECT caret = vertical ? RECT{900, 260, 922, 262} : RECT{232, 280, 234, 302};
     LARGE_INTEGER frequency{};
     LARGE_INTEGER shown{};
     QueryPerformanceFrequency(&frequency);

@@ -364,6 +364,10 @@ public:
     // default full-width (Settings makes them half-width). Converting offers
     // the other width next.
     void SetHalfWidthLetters(bool half) noexcept { halfWidthLetters_ = half; }
+    // Letters, digits, symbols, spaces and half-width katakana are all output
+    // in full-width.
+    void SetAllFullWidth(bool on) noexcept { allFullWidth_ = on; }
+    [[nodiscard]] bool AllFullWidth() const noexcept { return allFullWidth_; }
     // Hiragana or Katakana: how new text is shown while typing.
     void SetInputForm(KanaForm form) noexcept;
     [[nodiscard]] KanaForm InputForm() const noexcept { return inputForm_; }
@@ -625,6 +629,10 @@ protected:
         int letterCase{0};
         // The list has been given what the keys mean with a slip undone.
         bool slipsAdded{false};
+        // Loanwords, long-vowel words, other widths, and special candidates
+        // (dates/emoji/symbols) were added; deferred during live typing until
+        // the user starts picking candidates.
+        bool extrasAdded{true};
         // The sentence check or the AI chose a candidate further down, now
         // first (PutShownFirst): a Mix chunk keeps it on Enter, as one picked.
         bool chosenByCheck{false};
@@ -654,7 +662,8 @@ protected:
     // reading from `from` on, converted (letters after a capital as typed).
     [[nodiscard]] std::vector<Phrase> ConvertReading(const std::wstring& reading, std::size_t from,
                                                      std::uint16_t context,
-                                                     const std::vector<std::wstring>& words) const;
+                                                     const std::vector<std::wstring>& words,
+                                                     bool wantWholeSentences = false) const;
     [[nodiscard]] static std::vector<PhraseCandidate> AsciiCandidates(std::wstring_view text);
     // Splits the unit around reading position `offset` so a unit boundary
     // falls there; returns the index of the unit that starts there.
@@ -794,7 +803,7 @@ protected:
     void AddOtherWidth(std::vector<PhraseCandidate>& candidates) const;
     // Pending keys as shown: letters and symbols in their widths.
     [[nodiscard]] std::wstring PendingText() const;
-    void AddPhrases(std::vector<Phrase> phrases, const std::wstring& reading);
+    void AddPhrases(std::vector<Phrase> phrases, const std::wstring& reading, bool livePreview = false);
     void UpdatePredictions();
     // The English word after the first candidate that starts in katakana.
     // `reading`: the phrase's kana, looked up too when the dictionary did
@@ -849,6 +858,11 @@ protected:
         (void)before;
         return contextWords_;
     }
+    // Whether an English chunk was settled right before the current typing
+    // buffer (Mix: `spaceAfterEnglish_`), and the noun right-ID to pass as
+    // left context to Japanese pieces following English.
+    [[nodiscard]] virtual bool AfterEnglishChunk() const noexcept { return false; }
+    [[nodiscard]] virtual std::uint16_t PostEnglishContext() const noexcept { return letterContext_; }
 
     // Live conversion: the typed kana converted again, the settled phrases
     // kept as they are, and all but the last kOpenPhrases settled.
@@ -1053,6 +1067,7 @@ protected:
     bool roughKanji_{true};
     bool halfWidthSymbols_{false};
     bool halfWidthLetters_{false};
+    bool allFullWidth_{false};
     // A capital started letters as typed (Google Japanese Input's "Shift
     // for alphanumeric"); the capitals typed in a row.
     bool asciiMode_{false};
@@ -1062,6 +1077,9 @@ protected:
     // corrected one after a romaji correction (Esc still goes back to what
     // was typed).
     std::wstring conversionReading_;
+    mutable std::wstring cachedWholeReading_;
+    mutable std::uint16_t cachedWholeContext_{0};
+    mutable std::vector<SentenceGuess> cachedWholeSentences_;
     std::vector<CheckedPhrase> lastChecked_;
     mutable CheckedSentences lastCheckedSentences_;
     mutable std::uint64_t checks_{0};

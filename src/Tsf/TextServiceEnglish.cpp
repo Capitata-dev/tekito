@@ -27,6 +27,7 @@ KeyInput KeyInputFor(const EnglishInput& english) {
     case Kind::SpecialEnd: input.type = Type::SpecialEnd; break;
     case Kind::SmartPunctuation: input.type = Type::SmartPunctuation; break;
     case Kind::BracketPair: input.type = Type::BracketPair; break;
+    case Kind::FullWidthChar: input.type = Type::FullWidthChar; break;
     }
     input.character = english.character;
     input.punctuationRole = english.punctuationRole;
@@ -52,6 +53,7 @@ std::optional<EnglishInput> EnglishInputFor(const KeyInput& input) {
     case Type::SpecialEnd: english.kind = Kind::SpecialEnd; break;
     case Type::SmartPunctuation: english.kind = Kind::SmartPunctuation; break;
     case Type::BracketPair: english.kind = Kind::BracketPair; break;
+    case Type::FullWidthChar: english.kind = Kind::FullWidthChar; break;
     default: return std::nullopt;
     }
     english.character = input.character;
@@ -131,7 +133,8 @@ bool TextService::TranslateEnglishKey(WPARAM wParam, KeyInput& input) {
     }
     // Symbols' spellings and sums do not end an English word typed inside
     // Japanese, which ends on its own keys.
-    const auto english = english_.TranslateKey(KeyChordFor(wParam), typed, keymap_, !TypesJapanese(mode_));
+    const auto english =
+        english_.TranslateKey(KeyChordFor(wParam), typed, keymap_, !TypesJapanese(mode_), verticalWriting_);
     if (!english) return false;
     input = KeyInputFor(*english);
     return true;
@@ -196,6 +199,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
     const bool privateWindow = ContextIsPrivate(context, editCookie);
     privateField_ = privateWindow || secret;
     if (privateField_) typedTail_.clear();
+    RefreshVerticalWriting(context, editCookie);
     // The mode icon shows a private window where nothing is learned.
     const bool shown = privateWindow && userSettings_.noLearningInPrivate && userSettings_.learningEnabled;
     if (shown != privateWindowShown_) {
@@ -224,6 +228,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
         if (resolved && (!hasCandidateAnchor_ || !EqualRect(&anchor, &candidateAnchor_))) {
             candidateAnchor_ = anchor;
             hasCandidateAnchor_ = true;
+            candidateWindow_.SetVertical(verticalWriting_);
             candidateWindow_.Show(anchor, EnglishRows(), english_.Machine().SelectedIndex(), english_.Machine().PageStart(),
                                   english_.Machine().VisibleCount(), SelectedEnglishMeaning(), {}, 0, english_.Machine().PageIndex(),
                                   english_.Machine().PageCount());
@@ -242,6 +247,9 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
             }
         }
         englishSegment_ = true;
+        auto englishOptions = userdata::EnglishTypingOptionsFor(userSettings_);
+        englishOptions.allFullWidth = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).allFullWidth;
+        english_.SetOptions(englishOptions);
         english_.Machine().SetInputMode(InputMode::Convert);
     }
     if (input.type == KeyInput::Type::JapaneseRefine) {
@@ -371,8 +379,11 @@ void TextService::TakeBackSpaceBefore(ITfContext* context, TfEditCookie editCook
     }
     LONG moved = 0;
     if (FAILED(space->Collapse(editCookie, TF_ANCHOR_START)) ||
-        FAILED(space->ShiftStart(editCookie, -1, &moved, nullptr)) || moved != -1 ||
-        ReadRangeText(space.Get(), editCookie) != L" ") {
+        FAILED(space->ShiftStart(editCookie, -1, &moved, nullptr)) || moved != -1) {
+        return;
+    }
+    const std::wstring before = ReadRangeText(space.Get(), editCookie);
+    if (before != L" " && !(userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).allFullWidth && before == L"　")) {
         return;
     }
     (void)space->SetText(editCookie, 0, L"", 0);

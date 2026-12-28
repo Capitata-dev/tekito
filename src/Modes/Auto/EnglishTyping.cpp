@@ -1,6 +1,7 @@
 #include "Modes/Auto/EnglishTyping.h"
 
 #include "English/UserLearning.h"
+#include "Foundation/TextWidth.h"
 #include "Modes/Auto/EnglishKeys.h"
 #include "Modes/Auto/EnglishText.h"
 
@@ -26,12 +27,58 @@ EnglishOutcome Done(bool worked) { return worked ? EnglishOutcome::Taken : Engli
 
 bool PutsWordBeforeRight(const Candidate& candidate) { return !candidate.wordBeforeMeant.empty(); }
 
+// Adapts an EnglishDocument for full-width output while keeping internal
+// spelling, context lookup, and undo logic operating on normal ASCII.
+class FullWidthEnglishDocument final : public EnglishDocument {
+public:
+    explicit FullWidthEnglishDocument(EnglishDocument& inner) : inner_(inner) {}
+
+    std::wstring TextBeforeCaret() override { return ToHalfWidthAsciiText(inner_.TextBeforeCaret()); }
+    std::wstring RecentlyTyped() override { return ToHalfWidthAsciiText(inner_.RecentlyTyped()); }
+    bool ReadAroundComposition(std::wstring& before, std::wstring& after) override {
+        const bool ok = inner_.ReadAroundComposition(before, after);
+        before = ToHalfWidthAsciiText(before);
+        after = ToHalfWidthAsciiText(after);
+        return ok;
+    }
+    bool HasComposition() override { return inner_.HasComposition(); }
+    bool StartComposition() override { return inner_.StartComposition(); }
+    bool StartCompositionBefore(std::size_t count) override { return inner_.StartCompositionBefore(count); }
+    bool ReplaceComposition(const std::wstring& text) override { return inner_.ReplaceComposition(ToFullWidth(text)); }
+    bool EndComposition() override { return inner_.EndComposition(); }
+    void ClearCompositionUnderline() override { inner_.ClearCompositionUnderline(); }
+    bool Insert(const std::wstring& text) override { return inner_.Insert(ToFullWidth(text)); }
+    bool InsertPair(const std::wstring& open, const std::wstring& close) override {
+        return inner_.InsertPair(ToFullWidth(open), ToFullWidth(close));
+    }
+    bool ReplaceBeforeCaret(std::size_t count, const std::wstring& text) override {
+        return inner_.ReplaceBeforeCaret(count, ToFullWidth(text));
+    }
+    void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+        inner_.RestoreBeforeCaret(ToFullWidth(shown), ToFullWidth(typed));
+    }
+    bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& text) override {
+        return inner_.ReplaceBeforeComposition(ToFullWidth(shown), ToFullWidth(text));
+    }
+    bool ShowCandidates() override { return inner_.ShowCandidates(); }
+    void HideCandidates() override { inner_.HideCandidates(); }
+
+private:
+    EnglishDocument& inner_;
+};
+
 }  // namespace
 
 std::optional<EnglishInput> EnglishTyping::TranslateKey(keys::KeyChord chord, wchar_t typed,
-                                                        const keys::Keymap& keymap, bool specialEnds) const {
-    switch (EnglishKeyActionFor(machine_, chord, keymap)) {
-    case EnglishKeyAction::Application: return std::nullopt;
+                                                        const keys::Keymap& keymap, bool specialEnds,
+                                                        bool vertical) const {
+    switch (EnglishKeyActionFor(machine_, chord, keymap, vertical)) {
+    case EnglishKeyAction::Application:
+        if (options_.allFullWidth && machine_.Mode() != InputMode::Direct && !machine_.IsActive() &&
+            !chord.IsShortcut() && typed >= 0x20 && typed <= 0x7E) {
+            return Of(Kind::FullWidthChar, typed);
+        }
+        return std::nullopt;
     case EnglishKeyAction::Typing: break;
     case EnglishKeyAction::Convert: return Of(Kind::Convert);
     case EnglishKeyAction::NextCandidate: return Of(Kind::NextCandidate);
@@ -74,24 +121,37 @@ std::optional<EnglishInput> EnglishTyping::TranslateCharacter(wchar_t character)
     }
     PunctuationRole role{};
     if (TryClassifyPunctuation(character, role)) {
-        if (!machine_.IsActive()) return std::nullopt;
+        if (!machine_.IsActive()) {
+            return options_.allFullWidth && character >= 0x20 && character <= 0x7E
+                       ? std::optional<EnglishInput>(Of(Kind::FullWidthChar, character))
+                       : std::nullopt;
+        }
         auto input = Of(Kind::Punctuation, character);
         input.punctuationRole = role;
         return input;
     }
     if (!IsWordCharacter(character)) {
         // Digits and symbols are not part of a word: finish the word being
-        // typed as it stands and let the character through.
+        // typed as it stands and let the character through (or emit full-width).
+        if (options_.allFullWidth && character >= 0x20 && character <= 0x7E) {
+            return Of(Kind::FullWidthChar, character);
+        }
         if (!machine_.IsActive()) return std::nullopt;
         return Of(Kind::EndWord);
     }
-    if (!machine_.IsActive() && !std::iswalpha(character)) return std::nullopt;  // no word starts with '
+    if (!machine_.IsActive() && !std::iswalpha(character)) {
+        return options_.allFullWidth && character >= 0x20 && character <= 0x7E
+                   ? std::optional<EnglishInput>(Of(Kind::FullWidthChar, character))
+                   : std::nullopt;  // no word starts with '
+    }
     return Of(Kind::Printable, character);
 }
 
 std::optional<EnglishInput> EnglishTyping::ResolveSpecial(const EnglishInput& input,
                                                           std::wstring_view preceding) const {
-    if (input.kind != Kind::SpecialEnd || SpecialEnding(preceding, input.character)) return input;
+    const std::wstring normalized = options_.allFullWidth ? ToHalfWidthAsciiText(preceding) : std::wstring{};
+    const std::wstring_view context = options_.allFullWidth ? std::wstring_view(normalized) : preceding;
+    if (input.kind != Kind::SpecialEnd || SpecialEnding(context, input.character)) return input;
     return TranslateCharacter(input.character);
 }
 
@@ -134,6 +194,7 @@ std::vector<Candidate> EnglishTyping::Rows() const {
     auto rows = machine_.Candidates();
     for (auto& row : rows) {
         if (PutsWordBeforeRight(row)) row.text = row.wordBeforeMeant + row.text;
+        if (options_.allFullWidth) row.text = ToFullWidth(row.text);
     }
     return rows;
 }
@@ -379,12 +440,17 @@ EnglishOutcome EnglishTyping::Printable(EnglishDocument& document, wchar_t chara
     return EnglishOutcome::Taken;
 }
 
-EnglishOutcome EnglishTyping::Handle(EnglishDocument& document, const EnglishInput& input) {
+EnglishOutcome EnglishTyping::Handle(EnglishDocument& rawDocument, const EnglishInput& input) {
+    FullWidthEnglishDocument fullWidthDoc(rawDocument);
+    EnglishDocument& document = options_.allFullWidth ? static_cast<EnglishDocument&>(fullWidthDoc) : rawDocument;
     const std::wstring markFixShown = std::exchange(markFixShown_, {});
     const std::wstring markFixTyped = std::exchange(markFixTyped_, {});
     switch (input.kind) {
     case Kind::SpecialEnd: return SpecialEnd(document, input.character);
     case Kind::SmartPunctuation: return SmartPunctuation(document, input.character);
+    case Kind::FullWidthChar:
+        if (!FinishWord(document)) return EnglishOutcome::Failed;
+        return Done(document.Insert(std::wstring(1, input.character)));
     case Kind::BracketPair: {
         // The word being typed ends as it is shown.
         if (!FinishWord(document)) return EnglishOutcome::Failed;

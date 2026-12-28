@@ -35,6 +35,20 @@ constexpr GUID kGuidPropInputScope = {0x1713dd5a,
                                       0x4a5b,
                                       {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
 
+// Standard TSF text-store attributes (tsattrs.h) for vertical writing.
+constexpr GUID kGuidAttrTextVerticalWriting = {0x6bba8195,
+                                               0x046f,
+                                               0x4ea9,
+                                               {0xb3, 0x11, 0x97, 0xfd, 0x66, 0xc4, 0x27, 0x4b}};
+constexpr GUID kGuidAttrTextOrientation = {0x6bab707f,
+                                           0x8785,
+                                           0x4c39,
+                                           {0x8b, 0x52, 0x96, 0xf8, 0x78, 0x30, 0x3f, 0xfb}};
+constexpr GUID kGuidAttrFontFaceName = {0xb536aeb6,
+                                        0x053b,
+                                        0x4eb8,
+                                        {0xb6, 0x5a, 0x50, 0xda, 0x1e, 0x81, 0xe7, 0x2e}};
+
 // Security-sensitive fields (passwords and PINs) where every mode stays off.
 inline bool IsPasswordOrPinInputScope(InputScope scope) {
     switch (scope) {
@@ -246,6 +260,120 @@ inline std::optional<japanese::KanaForm> FieldKanaForm(ITfContext* context, TfEd
         if (scope == IS_HIRAGANA) return japanese::KanaForm::Hiragana;
     }
     return std::nullopt;
+}
+
+// Detects vertical writing (tategaki) at the composition or caret using:
+//  1) TSF text-store attributes (VerticalWriting, Orientation, @-font face),
+//  2) adjacent-glyph bounding boxes via GetTextExt when composing >= 2 chars,
+//  3) horizontal system caret aspect ratio as a fallback when attributes are absent.
+inline bool DetectContextVerticalWriting(ITfContext* context, ITfComposition* composition,
+                                         TfEditCookie editCookie, std::wstring_view compositionText) {
+    if (!context) return false;
+
+    ComPtr<ITfRange> range;
+    if (composition) {
+        (void)composition->GetRange(range.Put());
+    }
+    if (!range) {
+        TF_SELECTION selection{};
+        ULONG fetched = 0;
+        if (SUCCEEDED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) &&
+            fetched == 1 && selection.range) {
+            range.Attach(selection.range);
+        }
+    }
+
+    bool explicitHorizontal = false;
+    if (range) {
+        auto queryAttr = [&](REFGUID attrId, VARIANT& out) -> bool {
+            ComPtr<ITfReadOnlyProperty> property;
+            if (FAILED(context->GetAppProperty(attrId, property.Put())) || !property) return false;
+            VariantInit(&out);
+            if (FAILED(property->GetValue(editCookie, range.Get(), &out))) {
+                VariantClear(&out);
+                return false;
+            }
+            return true;
+        };
+
+        VARIANT value{};
+        if (queryAttr(kGuidAttrTextVerticalWriting, value)) {
+            if (value.vt == VT_BOOL) {
+                const bool vertical = value.boolVal != VARIANT_FALSE;
+                VariantClear(&value);
+                if (vertical) return true;
+                explicitHorizontal = true;
+            } else {
+                VariantClear(&value);
+            }
+        }
+        if (queryAttr(kGuidAttrTextOrientation, value)) {
+            if (value.vt == VT_I4) {
+                const LONG angle = ((value.lVal % 3600) + 3600) % 3600;
+                VariantClear(&value);
+                if (angle == 2700 || angle == 900) return true;
+                if (angle == 0) explicitHorizontal = true;
+            } else {
+                VariantClear(&value);
+            }
+        }
+        if (queryAttr(kGuidAttrFontFaceName, value)) {
+            const bool atFont = value.vt == VT_BSTR && value.bstrVal && value.bstrVal[0] == L'@';
+            VariantClear(&value);
+            if (atFont) return true;
+        }
+    }
+
+    // Check adjacent characters' screen geometry inside the active composition.
+    if (composition && range && compositionText.size() >= 2) {
+        const std::size_t firstLen =
+            (compositionText.size() >= 2 && IS_HIGH_SURROGATE(compositionText[0])) ? 2 : 1;
+        const std::size_t secondLen =
+            (compositionText.size() >= firstLen + 2 && IS_HIGH_SURROGATE(compositionText[firstLen])) ? 2 : 1;
+        if (compositionText.size() >= firstLen + secondLen) {
+            ComPtr<ITfContextView> view;
+            if (SUCCEEDED(context->GetActiveView(view.Put())) && view) {
+                auto charRect = [&](LONG offset, LONG len, RECT& out) -> bool {
+                    ComPtr<ITfRange> part;
+                    LONG moved = 0;
+                    BOOL clipped = FALSE;
+                    return SUCCEEDED(range->Clone(part.Put())) &&
+                           SUCCEEDED(part->Collapse(editCookie, TF_ANCHOR_START)) &&
+                           SUCCEEDED(part->ShiftEnd(editCookie, offset + len, &moved, nullptr)) &&
+                           SUCCEEDED(part->ShiftStart(editCookie, offset, &moved, nullptr)) &&
+                           SUCCEEDED(view->GetTextExt(editCookie, part.Get(), &out, &clipped)) &&
+                           out.right > out.left && out.bottom > out.top;
+                };
+                RECT first{};
+                RECT second{};
+                if (charRect(0, static_cast<LONG>(firstLen), first) &&
+                    charRect(static_cast<LONG>(firstLen), static_cast<LONG>(secondLen), second)) {
+                    const LONG cx1 = (first.left + first.right) / 2;
+                    const LONG cy1 = (first.top + first.bottom) / 2;
+                    const LONG cx2 = (second.left + second.right) / 2;
+                    const LONG cy2 = (second.top + second.bottom) / 2;
+                    const LONG dx = std::abs(cx2 - cx1);
+                    const LONG dy = cy2 - cy1;
+                    const LONG h1 = first.bottom - first.top;
+                    const LONG wMax = std::max(first.right - first.left, second.right - second.left);
+                    if (dy > dx && dy >= h1 / 2 && dx <= std::max<LONG>(wMax, 4)) return true;
+                    if (dx > std::abs(dy) && dx >= wMax / 2) return false;
+                }
+            }
+        }
+    }
+
+    if (!explicitHorizontal) {
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        if (GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), nullptr), &info) &&
+            info.hwndCaret) {
+            const LONG cw = info.rcCaret.right - info.rcCaret.left;
+            const LONG ch = info.rcCaret.bottom - info.rcCaret.top;
+            if (ch >= 1 && ch <= 4 && cw >= 10 && cw >= ch * 4) return true;
+        }
+    }
+    return false;
 }
 
 // No document, one the application marks read-only, or one where the

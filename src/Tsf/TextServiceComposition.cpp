@@ -239,7 +239,7 @@ HRESULT TextService::InsertPairAtSelection(ITfContext* context, TfEditCookie edi
         for (std::size_t i = 0; i < close.size(); ++i) {
             INPUT down{};
             down.type = INPUT_KEYBOARD;
-            down.ki.wVk = VK_LEFT;
+            down.ki.wVk = verticalWriting_ ? VK_UP : VK_LEFT;
             INPUT up = down;
             up.ki.dwFlags = KEYEVENTF_KEYUP;
             keys.push_back(down);

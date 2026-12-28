@@ -50,6 +50,9 @@ struct EnglishInput {
         // `character` opens a bracket that comes with its closing one
         // (EnglishTypingOptions::bracketPairs).
         BracketPair,
+        // `character` ends any active word and is inserted directly in
+        // full-width (EnglishTypingOptions::allFullWidth).
+        FullWidthChar,
     };
     Kind kind{Kind::Printable};
     wchar_t character{0};
@@ -118,6 +121,8 @@ struct EnglishTypingOptions {
     // The word before, looked at again once this one is typed, offered put
     // right as a candidate (Candidate::wordBefore).
     bool wordBefore{true};
+    // Letters, digits, symbols and spaces are all output in full-width.
+    bool allFullWidth{false};
     // How words are put right and offered; `conversion.special` also says
     // which symbols' spellings and sums are offered.
     ConversionOptions conversion;
@@ -141,7 +146,8 @@ public:
     // `specialEnds`: a symbol's spelling or a sum may end at the caret (not
     // in an English word typed inside Japanese, which ends on its own keys).
     [[nodiscard]] std::optional<EnglishInput> TranslateKey(keys::KeyChord chord, wchar_t typed,
-                                                           const keys::Keymap& keymap, bool specialEnds) const;
+                                                           const keys::Keymap& keymap, bool specialEnds,
+                                                           bool vertical = false) const;
     // A character key: part of a word, punctuation, or anything else.
     [[nodiscard]] std::optional<EnglishInput> TranslateCharacter(wchar_t character) const;
     // A SpecialEnd looked at against the text before the caret: kept when a
