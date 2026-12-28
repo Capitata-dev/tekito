@@ -4885,15 +4885,85 @@ void TestJaMixBoost(const RomajiTable& table, const MiniPack& pack) {
         }
 
         // Post-English standalone 1-kana particle stays hiragana ("upload" + "ni" -> "uploadに").
-        tekito::mix::MixComposer mix(&table);
-        mix.SetConverter(&converter);
-        mix.SetChunkJudge(&judge);
-        for (wchar_t c : std::wstring_view(L"upload")) mix.Insert(c);
-        mix.Convert();
-        for (wchar_t c : std::wstring_view(L"ni")) mix.Insert(c);
-        mix.Convert();
-        const std::wstring committed = mix.Commit();
-        RequireText(committed, L"uploadに", "standalone post-English particle stays hiragana (not 2)");
+        {
+            tekito::mix::MixComposer mix(&table);
+            mix.SetConverter(&converter);
+            mix.SetChunkJudge(&judge);
+            for (wchar_t c : std::wstring_view(L"upload")) mix.Insert(c);
+            mix.Convert();
+            for (wchar_t c : std::wstring_view(L"ni")) mix.Insert(c);
+            mix.Convert();
+            const std::wstring committed = mix.Commit();
+            RequireText(committed, L"uploadに", "standalone post-English particle stays hiragana (not 2)");
+        }
+
+        // Joined JP+EN Split with digits, embedded 1-typo English words, 1-slip
+        // Japanese spans, and post-English standalone particles.
+        {
+            const auto miniPack = tekito::FindDataPack(TEKITO_TEST_DATA_DIR, L"japanese-mini");
+            const auto parts = tekito::japanese::UserPartsOfSpeech::Load(miniPack / L"pos.tsv");
+            Require(parts.Number().has_value(), "japanese-mini pos.tsv has number POS");
+            tekito::japanese::JapaneseConverter numConverter(pack.dictionary, pack.matrix);
+            if (parts.Number()) {
+                numConverter.SetNumberWord(tekito::japanese::JapaneseConverter::NumberWord{
+                    parts.Number()->left, parts.Number()->right, parts.Number()->cost});
+            }
+            const tekito::japanese::KeyConverter numKeys(pack.dictionary, pack.matrix, numConverter, table);
+            tekito::japanese::ChunkJudge numJudge(table, numConverter, &numKeys, scores, nullptr);
+            UseTestWeights(numJudge);
+
+            // Digits inside Japanese span do not break Split, while pure digits
+            // after an English word ("github123") never split as Japanese.
+            const auto withDigit = numJudge.Split(L"kyouhameetingha3kennaru");
+            Require(withDigit.has_value() && withDigit->size() == 3 && !(*withDigit)[0].english &&
+                        (*withDigit)[1].english && (*withDigit)[1].text == L"meeting" && !(*withDigit)[2].english &&
+                        ((*withDigit)[2].text == L"は3けんある" || (*withDigit)[2].text == L"は３けんある"),
+                    "Split preserves digits inside Japanese spans");
+            Require(!numJudge.Split(L"github123").has_value(), "pure digits after English do not split as Japanese");
+
+            // 1-key English typos (doubled char, adjacent swap) embedded in joined JP+EN.
+            const auto dupTypo = numJudge.Split(L"kyouhameetinngha3kennaru");
+            Require(dupTypo.has_value() && dupTypo->size() == 3 && (*dupTypo)[1].english &&
+                        (*dupTypo)[1].text == L"meeting",
+                    "Split recovers extra-char English typo (meetinng -> meeting)");
+            const auto swapTypo = numJudge.Split(L"kyouhameetnigha3kennaru");
+            Require(swapTypo.has_value() && swapTypo->size() == 3 && (*swapTypo)[1].english &&
+                        (*swapTypo)[1].text == L"meeting",
+                    "Split recovers adjacent-swap English typo (meetnig -> meeting)");
+            const auto schedTypo = numJudge.Split(L"kyouhascheduelwohenkansimasu");
+            Require(schedTypo.has_value() && schedTypo->size() == 3 && (*schedTypo)[1].english &&
+                        (*schedTypo)[1].text == L"schedule",
+                    "Split recovers adjacent-swap English typo (scheduel -> schedule)");
+
+            // 1-key slip inside a Japanese span of a joined JP+EN chunk.
+            const auto jpSlipSwap = numJudge.Split(L"kyouhameetingwohenkansimsau");
+            Require(jpSlipSwap.has_value() && jpSlipSwap->size() == 3 && (*jpSlipSwap)[1].english &&
+                        (*jpSlipSwap)[1].text == L"meeting" && !(*jpSlipSwap)[2].english &&
+                        (*jpSlipSwap)[2].text == L"をへんかんします",
+                    "Split recovers 1-key swap in Japanese tail (wohenkansimsau -> をへんかんします)");
+
+            // Joined post-English particle between two English words stays hiragana
+            // (not converted at BOS to "2"), and ReadRunAgain does not overwrite a
+            // settled English+particle split after a Japanese chunk.
+            tekito::mix::MixComposer mix(&table);
+            mix.SetConverter(&numConverter);
+            mix.SetChunkJudge(&numJudge);
+            mix.SetRunTogether(&numJudge);
+            for (wchar_t c : std::wstring_view(L"kyouhagithubnipushsimasu")) mix.Insert(c);
+            mix.Convert();
+            const std::wstring joinedParticle = mix.Commit();
+            Require(joinedParticle.find(L"にpush") != std::wstring::npos,
+                    "joined post-English particle stays hiragana に (not 2)");
+
+            mix.ForgetContext();
+            for (wchar_t c : std::wstring_view(L"kyouha")) mix.Insert(c);
+            mix.Convert();
+            for (wchar_t c : std::wstring_view(L"schedulega")) mix.Insert(c);
+            mix.Convert();
+            const std::wstring heldSplit = mix.Commit();
+            Require(heldSplit.find(L"scheduleが") != std::wstring::npos,
+                    "ReadRunAgain preserves English+particle split after a Japanese chunk");
+        }
     }
 }
 

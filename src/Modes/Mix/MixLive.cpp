@@ -284,14 +284,24 @@ std::optional<std::wstring> MixComposer::MixSplitShown(bool convert) const {
                         continue;
                     }
                     japanese = true;
+                    const std::wstring typedKana = ApplyTypingStyle(piece.text);
                     if (!convert) {
-                        text += ApplyTypingStyle(piece.text);
+                        text += typedKana;
+                        continue;
+                    }
+                    const bool afterEnglish =
+                        (i > 0 && parts[i - 1].english) || (start == 0 && i == 0 && spaceAfterEnglish_);
+                    if (afterEnglish && typedKana.size() == 1 &&
+                        IsParticle(typedKana.front(), ParticleRole::AfterEnglish)) {
+                        text += typedKana;
                         continue;
                     }
                     // A piece after another is inside the sentence, not at its start.
                     const bool inside = i > 0 || start > 0;
                     if (inside && converter_) converter_->SetAtSentenceStart(false);
-                    const auto piecePhrases = ConvertReading(ApplyTypingStyle(piece.text), 0, inside ? 0 : context_, WordsWithEnglish());
+                    const std::uint16_t pieceContext =
+                        inside ? (i > 0 && parts[i - 1].english ? PostEnglishContext() : 0) : context_;
+                    const auto piecePhrases = ConvertReading(typedKana, 0, pieceContext, WordsWithEnglish());
                     if (inside) UpdateJoinedStart();
                     for (const auto& phrase : piecePhrases) {
                         if (phrase.candidates.empty()) {

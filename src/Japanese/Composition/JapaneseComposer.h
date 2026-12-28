@@ -854,6 +854,11 @@ protected:
         (void)before;
         return contextWords_;
     }
+    // Whether an English chunk was settled right before the current typing
+    // buffer (Mix: `spaceAfterEnglish_`), and the noun right-ID to pass as
+    // left context to Japanese pieces following English.
+    [[nodiscard]] virtual bool AfterEnglishChunk() const noexcept { return false; }
+    [[nodiscard]] virtual std::uint16_t PostEnglishContext() const noexcept { return letterContext_; }
 
     // Live conversion: the typed kana converted again, the settled phrases
     // kept as they are, and all but the last kOpenPhrases settled.
