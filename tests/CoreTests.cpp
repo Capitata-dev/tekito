@@ -3916,19 +3916,29 @@ void TestEnglishAutoBoost() {
                     : std::wstring(typed);
     };
 
+    // Safety checks that hold regardless of whether the local phrase pack is installed
+    for (const auto* safe : {L"safetensors", L"dotfiles", L"changelog", L"tokenizer", L"tsf", L"simd", L"wip", L"cannot", L"signup"}) {
+        Require(spaceResult(safe, L"Use ") == safe, "technical term/compound/acronym stays untouched on Space");
+    }
+    Require(!engine.Recheck(L"send", L"I will ", L" you the report").has_value(),
+            "Recheck leaves clean English sentence untouched");
+    Require(!engine.Recheck(L"logs", L"Let me check the ", L" and get back to you").has_value(),
+            "Recheck does not rewrite valid noun logs -> legs");
+
+    if (!OptionalPackInstalled(L"phrase")) {
+        return;
+    }
+
     // Space-position shift
     Require(spaceResult(L"he", L"Saved int ") == L"in the", "space shift fixes int he -> in the");
     Require(spaceResult(L"dthe", L"Fast an ") == L"and the", "space shift fixes an dthe -> and the");
     Require(spaceResult(L"dbe", L"That woul ") == L"would be", "space shift fixes woul dbe -> would be");
     Require(spaceResult(L"efile", L"Open th ") == L"the file", "space shift fixes th efile -> the file");
 
-    // Bigram 2-word and 3-word splits vs technical compound/acronym safety
+    // Bigram 2-word and 3-word splits
     Require(spaceResult(L"thankyou", L"Please say ") == L"thank you", "bigram split fixes thankyou -> thank you");
     Require(spaceResult(L"aswell", L"We tested release ") == L"as well", "bigram split fixes aswell -> as well");
     Require(spaceResult(L"asfaras", L"Good ") == L"as far as", "3-word run-together fixes asfaras -> as far as");
-    for (const auto* safe : {L"safetensors", L"dotfiles", L"changelog", L"tokenizer", L"tsf", L"simd", L"wip", L"cannot", L"signup"}) {
-        Require(spaceResult(safe, L"Use ") == safe, "technical term/compound/acronym stays untouched on Space");
-    }
 
     // Data-driven Homophone + Apostrophe + PMI Recheck
     Require(engine.Recheck(L"there", L"We visited ", L" office yesterday") == L"their",
@@ -3947,10 +3957,6 @@ void TestEnglishAutoBoost() {
             "Recheck catches weather -> whether");
     Require(engine.Recheck(L"cant", L"I ", L" believe how fast it is") == L"can't",
             "Recheck catches cant -> can't");
-    Require(!engine.Recheck(L"send", L"I will ", L" you the report").has_value(),
-            "Recheck leaves clean English sentence untouched");
-    Require(!engine.Recheck(L"logs", L"Let me check the ", L" and get back to you").has_value(),
-            "Recheck does not rewrite valid noun logs -> legs");
 
     // Context-ranked completion
     tekito::ConversionRequest compReq;
