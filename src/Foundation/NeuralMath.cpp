@@ -17,8 +17,10 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
+#include <thread>
 
 // GCC and Clang compile intrinsics only in functions built for them (MSVC
 // takes them anywhere); each kernel is its own function, so the rest stays
@@ -350,8 +352,8 @@ void DotRowsAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, con
 
 template <std::size_t B>
 TEKITO_TARGET("avx2")
-void DotRowsBatchNAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vectors,
-                       std::int32_t* out) noexcept {
+void DotRowsBatchNAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t outStride, std::size_t n,
+                       const std::int8_t* vectors, std::int32_t* out) noexcept {
     const __m256i ones = _mm256_set1_epi16(1);
     std::size_t r = 0;
     if constexpr (B <= 4) {
@@ -375,8 +377,8 @@ void DotRowsBatchNAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t 
                 }
             }
             for (std::size_t k = 0; k < B; ++k) {
-                out[k * rows + r] = HorizontalSum256(s0[k]);
-                out[k * rows + r + 1] = HorizontalSum256(s1[k]);
+                out[k * outStride + r] = HorizontalSum256(s0[k]);
+                out[k * outStride + r + 1] = HorizontalSum256(s1[k]);
             }
         }
     }
@@ -392,7 +394,7 @@ void DotRowsBatchNAvx2(const std::int8_t* matrix, std::size_t rows, std::size_t 
                 s[k] = _mm256_add_epi32(s[k], _mm256_madd_epi16(_mm256_maddubs_epi16(aw, _mm256_sign_epi8(x, w)), ones));
             }
         }
-        for (std::size_t k = 0; k < B; ++k) out[k * rows + r] = HorizontalSum256(s[k]);
+        for (std::size_t k = 0; k < B; ++k) out[k * outStride + r] = HorizontalSum256(s[k]);
     }
 }
 
@@ -668,8 +670,8 @@ void DotRowsVnniPre(const std::int8_t* matrix, std::size_t rows, std::size_t n, 
 
 template <std::size_t B>
 TEKITO_TARGET("avx2,avxvnni")
-void DotRowsBatchNVnniPre(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* uvecs,
-                          std::int32_t* out, const std::int32_t* rowBias) noexcept {
+void DotRowsBatchNVnniPre(const std::int8_t* matrix, std::size_t rows, std::size_t outStride, std::size_t n,
+                          const std::int8_t* uvecs, std::int32_t* out, const std::int32_t* rowBias) noexcept {
     const __m256i ones = _mm256_set1_epi8(1);
     std::size_t r = 0;
     if (rowBias) {
@@ -698,10 +700,10 @@ void DotRowsBatchNVnniPre(const std::int8_t* matrix, std::size_t rows, std::size
                 }
                 const std::int32_t b0 = rowBias[r], b1 = rowBias[r + 1], b2 = rowBias[r + 2], b3 = rowBias[r + 3];
                 for (std::size_t k = 0; k < B; ++k) {
-                    out[k * rows + r] = HorizontalSum256(s0[k]) - b0;
-                    out[k * rows + r + 1] = HorizontalSum256(s1[k]) - b1;
-                    out[k * rows + r + 2] = HorizontalSum256(s2[k]) - b2;
-                    out[k * rows + r + 3] = HorizontalSum256(s3[k]) - b3;
+                    out[k * outStride + r] = HorizontalSum256(s0[k]) - b0;
+                    out[k * outStride + r + 1] = HorizontalSum256(s1[k]) - b1;
+                    out[k * outStride + r + 2] = HorizontalSum256(s2[k]) - b2;
+                    out[k * outStride + r + 3] = HorizontalSum256(s3[k]) - b3;
                 }
             }
         } else if constexpr (B <= 4) {
@@ -723,8 +725,8 @@ void DotRowsBatchNVnniPre(const std::int8_t* matrix, std::size_t rows, std::size
                 }
                 const std::int32_t b0 = rowBias[r], b1 = rowBias[r + 1];
                 for (std::size_t k = 0; k < B; ++k) {
-                    out[k * rows + r] = HorizontalSum256(s0[k]) - b0;
-                    out[k * rows + r + 1] = HorizontalSum256(s1[k]) - b1;
+                    out[k * outStride + r] = HorizontalSum256(s0[k]) - b0;
+                    out[k * outStride + r + 1] = HorizontalSum256(s1[k]) - b1;
                 }
             }
         }
@@ -739,7 +741,7 @@ void DotRowsBatchNVnniPre(const std::int8_t* matrix, std::size_t rows, std::size
                 }
             }
             const std::int32_t bias = rowBias[r];
-            for (std::size_t k = 0; k < B; ++k) out[k * rows + r] = HorizontalSum256(s[k]) - bias;
+            for (std::size_t k = 0; k < B; ++k) out[k * outStride + r] = HorizontalSum256(s[k]) - bias;
         }
         return;
     }
@@ -756,9 +758,93 @@ void DotRowsBatchNVnniPre(const std::int8_t* matrix, std::size_t rows, std::size
             }
         }
         const std::int32_t bias = HorizontalSum256(ws) * 128;
-        for (std::size_t k = 0; k < B; ++k) out[k * rows + r] = HorizontalSum256(s[k]) - bias;
+        for (std::size_t k = 0; k < B; ++k) out[k * outStride + r] = HorizontalSum256(s[k]) - bias;
     }
 }
+
+void DotRowsBatchBlockVnni(const std::int8_t* matrix, std::size_t subRows, std::size_t outStride, std::size_t n,
+                           const std::int8_t* u, std::size_t batch, std::int32_t* out,
+                           const std::int32_t* rowBias) noexcept {
+    std::size_t b = 0;
+    for (; b + 8 <= batch; b += 8) {
+        DotRowsBatchNVnniPre<8>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias);
+    }
+    switch (batch - b) {
+        case 7: DotRowsBatchNVnniPre<7>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
+        case 6: DotRowsBatchNVnniPre<6>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
+        case 5: DotRowsBatchNVnniPre<5>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
+        case 4: DotRowsBatchNVnniPre<4>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
+        case 3: DotRowsBatchNVnniPre<3>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
+        case 2: DotRowsBatchNVnniPre<2>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
+        case 1: DotRowsVnniPre(matrix, subRows, n, u + b * n, out + b * outStride, rowBias); break;
+        default: break;
+    }
+}
+
+void DotRowsBatchBlockAvx2(const std::int8_t* matrix, std::size_t subRows, std::size_t outStride, std::size_t n,
+                           const std::int8_t* vectors, std::size_t batch, std::int32_t* out) noexcept {
+    std::size_t b = 0;
+    for (; b + 8 <= batch; b += 8) {
+        DotRowsBatchNAvx2<8>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride);
+    }
+    switch (batch - b) {
+        case 7: DotRowsBatchNAvx2<7>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
+        case 6: DotRowsBatchNAvx2<6>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
+        case 5: DotRowsBatchNAvx2<5>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
+        case 4: DotRowsBatchNAvx2<4>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
+        case 3: DotRowsBatchNAvx2<3>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
+        case 2: DotRowsBatchNAvx2<2>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
+        case 1: DotRowsAvx2(matrix, subRows, n, vectors + b * n, out + b * outStride); break;
+        default: break;
+    }
+}
+
+constexpr std::size_t kDotRowBlock = 64;
+
+#if defined(_WIN32)
+struct DotBatchJob {
+    const std::int8_t* matrix;
+    std::size_t rows;
+    std::size_t n;
+    const std::int8_t* vecs;
+    std::size_t batch;
+    std::int32_t* out;
+    const std::int32_t* rowBias;
+    bool useVnni;
+    std::size_t numBlocks;
+    std::atomic<std::size_t> nextBlock{0};
+};
+
+void RunDotBatchBlocks(DotBatchJob& job) noexcept {
+    for (;;) {
+        const std::size_t blk = job.nextBlock.fetch_add(1, std::memory_order_relaxed);
+        if (blk >= job.numBlocks) break;
+        const std::size_t r0 = blk * kDotRowBlock;
+        const std::size_t subRows = std::min(kDotRowBlock, job.rows - r0);
+        const std::int8_t* subMat = job.matrix + r0 * job.n;
+        std::int32_t* subOut = job.out + r0;
+        const std::int32_t* subBias = job.rowBias ? job.rowBias + r0 : nullptr;
+        if (job.useVnni) {
+            DotRowsBatchBlockVnni(subMat, subRows, job.rows, job.n, job.vecs, job.batch, subOut, subBias);
+        } else {
+            DotRowsBatchBlockAvx2(subMat, subRows, job.rows, job.n, job.vecs, job.batch, subOut);
+        }
+    }
+}
+
+VOID CALLBACK DotBatchWorkCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
+    RunDotBatchBlocks(*static_cast<DotBatchJob*>(ctx));
+}
+
+std::size_t ParallelWorkerCap() noexcept {
+    static const std::size_t cap = []() -> std::size_t {
+        const unsigned hw = std::thread::hardware_concurrency();
+        if (hw <= 2) return 1;
+        return std::min<std::size_t>(4, hw / 2);
+    }();
+    return cap;
+}
+#endif
 
 }  // namespace
 
@@ -799,44 +885,47 @@ void DotRows(const std::int8_t* matrix, std::size_t rows, std::size_t n, const s
 
 void DotRowsBatch(const std::int8_t* matrix, std::size_t rows, std::size_t n, const std::int8_t* vectors,
                   std::size_t batch, std::int32_t* out, const std::int32_t* rowBias) noexcept {
-    if (batch == 0) return;
+    if (batch == 0 || rows == 0) return;
     const Simd simd = CurrentSimd();
-    if (simd == Simd::AvxVnni && n % 32 == 0) {
-        thread_local std::vector<std::int8_t> uBuf;
-        const std::size_t total = batch * n;
-        if (uBuf.size() < total) uBuf.resize(total);
-        ShiftSignXorAvx2(vectors, total, uBuf.data());
-        const std::int8_t* u = uBuf.data();
-        std::size_t b = 0;
-        for (; b + 8 <= batch; b += 8) {
-            DotRowsBatchNVnniPre<8>(matrix, rows, n, u + b * n, out + b * rows, rowBias);
-        }
-        switch (batch - b) {
-            case 7: DotRowsBatchNVnniPre<7>(matrix, rows, n, u + b * n, out + b * rows, rowBias); break;
-            case 6: DotRowsBatchNVnniPre<6>(matrix, rows, n, u + b * n, out + b * rows, rowBias); break;
-            case 5: DotRowsBatchNVnniPre<5>(matrix, rows, n, u + b * n, out + b * rows, rowBias); break;
-            case 4: DotRowsBatchNVnniPre<4>(matrix, rows, n, u + b * n, out + b * rows, rowBias); break;
-            case 3: DotRowsBatchNVnniPre<3>(matrix, rows, n, u + b * n, out + b * rows, rowBias); break;
-            case 2: DotRowsBatchNVnniPre<2>(matrix, rows, n, u + b * n, out + b * rows, rowBias); break;
-            case 1: DotRowsVnniPre(matrix, rows, n, u + b * n, out + b * rows, rowBias); break;
-            default: break;
-        }
-        return;
-    }
     if (simd >= Simd::Avx2 && n % 32 == 0) {
-        std::size_t b = 0;
-        for (; b + 8 <= batch; b += 8) {
-            DotRowsBatchNAvx2<8>(matrix, rows, n, vectors + b * n, out + b * rows);
+        const bool useVnni = (simd == Simd::AvxVnni);
+        const std::int8_t* vecs = vectors;
+        if (useVnni) {
+            thread_local std::vector<std::int8_t> uBuf;
+            const std::size_t total = batch * n;
+            if (uBuf.size() < total) uBuf.resize(total);
+            ShiftSignXorAvx2(vectors, total, uBuf.data());
+            vecs = uBuf.data();
         }
-        switch (batch - b) {
-            case 7: DotRowsBatchNAvx2<7>(matrix, rows, n, vectors + b * n, out + b * rows); break;
-            case 6: DotRowsBatchNAvx2<6>(matrix, rows, n, vectors + b * n, out + b * rows); break;
-            case 5: DotRowsBatchNAvx2<5>(matrix, rows, n, vectors + b * n, out + b * rows); break;
-            case 4: DotRowsBatchNAvx2<4>(matrix, rows, n, vectors + b * n, out + b * rows); break;
-            case 3: DotRowsBatchNAvx2<3>(matrix, rows, n, vectors + b * n, out + b * rows); break;
-            case 2: DotRowsBatchNAvx2<2>(matrix, rows, n, vectors + b * n, out + b * rows); break;
-            case 1: DotRowsAvx2(matrix, rows, n, vectors + b * n, out + b * rows); break;
-            default: break;
+        const std::size_t numBlocks = (rows + kDotRowBlock - 1) / kDotRowBlock;
+#if defined(_WIN32)
+        // Dispatch large L1-tiled row blocks across up to 4 OS threadpool
+        // workers (calling thread participates; zero static threads / zero
+        // DllMain unload hazard / dynamic block stealing on busy CPUs).
+        const std::size_t maxWorkers = ParallelWorkerCap();
+        const std::size_t workMacs = rows * n * batch;
+        if (maxWorkers > 1 && numBlocks >= 4 && batch >= 8 && workMacs >= 3'500'000) {
+            const std::size_t workers = std::min(maxWorkers, numBlocks);
+            DotBatchJob job{matrix, rows, n, vecs, batch, out, rowBias, useVnni, numBlocks};
+            if (PTP_WORK work = CreateThreadpoolWork(DotBatchWorkCallback, &job, nullptr)) {
+                for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
+                RunDotBatchBlocks(job);
+                WaitForThreadpoolWorkCallbacks(work, FALSE);
+                CloseThreadpoolWork(work);
+                return;
+            }
+        }
+#endif
+        for (std::size_t r0 = 0; r0 < rows; r0 += kDotRowBlock) {
+            const std::size_t subRows = std::min(kDotRowBlock, rows - r0);
+            const std::int8_t* subMat = matrix + r0 * n;
+            std::int32_t* subOut = out + r0;
+            const std::int32_t* subBias = rowBias ? rowBias + r0 : nullptr;
+            if (useVnni) {
+                DotRowsBatchBlockVnni(subMat, subRows, rows, n, vecs, batch, subOut, subBias);
+            } else {
+                DotRowsBatchBlockAvx2(subMat, subRows, rows, n, vecs, batch, subOut);
+            }
         }
         return;
     }

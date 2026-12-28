@@ -918,6 +918,224 @@ std::vector<SentenceReranker::State> SentenceReranker::StepTransformerBatch(
     return states;
 }
 
+void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std::uint8_t> needState,
+                                             Scratch& scratch) const {
+    auto& nodes = store.nodes_;
+    const float* ctxK = store.ctxK_.data();
+    const float* ctxV = store.ctxV_.data();
+    const std::size_t ctxLen = store.ctxLen_;
+    // Collect all trie nodes requiring a Transformer state in topological
+    // (BFS depth) order so every node's ancestors appear either already cached
+    // in `nodes` or at an earlier index in `evalNodes`.
+    std::vector<std::size_t> depth(nodes.size(), 0);
+    std::size_t maxDepth = 0;
+    for (std::size_t i = 1; i < nodes.size(); ++i) {
+        depth[i] = depth[nodes[i].parent] + 1;
+        if (needState[i]) maxDepth = std::max(maxDepth, depth[i]);
+    }
+    if (maxDepth == 0) return;
+
+    std::vector<std::vector<std::size_t>> levels(maxDepth + 1);
+    std::size_t batch = 0;
+    for (std::size_t i = 1; i < nodes.size(); ++i) {
+        if (needState[i]) {
+            levels[depth[i]].push_back(i);
+            ++batch;
+        }
+    }
+    if (batch == 0) return;
+
+    std::vector<std::size_t> evalNodes;
+    evalNodes.reserve(batch);
+    std::vector<std::size_t> evalIdx(nodes.size(), SIZE_MAX);
+    for (std::size_t d = 1; d <= maxDepth; ++d) {
+        for (const std::size_t u : levels[d]) {
+            evalIdx[u] = evalNodes.size();
+            evalNodes.push_back(u);
+        }
+    }
+
+    const std::size_t stepStride = std::size_t{attnLayers_} * kvDim_;
+    const std::size_t qkvRows = std::size_t{embed_} + 2 * std::size_t{kvDim_};
+    const std::uint32_t groupSize = heads_ / kvHeads_;
+    const float invSqrtD = 1.0f / std::sqrt(static_cast<float>(headDim_));
+    const auto biasPtr = [](const std::vector<std::int32_t>& v) noexcept -> const std::int32_t* {
+        return v.empty() ? nullptr : v.data();
+    };
+
+    // Allocate all output State KV buffers up front so their `.data()` pointers
+    // remain stable across the entire layer loop and can be referenced directly
+    // by descendants' ancestor lists.
+    std::vector<State> states(batch);
+    auto& xs = scratch.batchXs;
+    xs.resize(batch * embed_);
+    for (std::size_t b = 0; b < batch; ++b) {
+        const std::size_t u = evalNodes[b];
+        const std::size_t p = nodes[u].parent;
+        const std::size_t parentPos = (evalIdx[p] != SIZE_MAX) ? states[evalIdx[p]].pos : nodes[p].state->pos;
+        states[b].pos = parentPos + 1;
+        if (stepStride > 0) {
+            states[b].k.resize(stepStride);
+            states[b].v.resize(stepStride);
+        }
+        states[b].h.resize(embed_);
+        const std::uint32_t piece = nodes[u].piece;
+        const std::int8_t* embRow = embedding_ + std::size_t{piece} * embed_;
+        const float embScale = embeddingScale_[piece];
+        float* xb = xs.data() + b * embed_;
+        for (std::uint32_t e = 0; e < embed_; ++e) xb[e] = embScale * static_cast<float>(embRow[e]);
+    }
+
+    // Build flat root-to-self ancestor KV pointer arrays for each trie node `b`.
+    std::vector<std::size_t> ancOff(batch + 1, 0);
+    std::vector<const float*> ancK;
+    std::vector<const float*> ancV;
+    ancK.reserve(batch * std::min<std::size_t>(maxDepth + 2, 32));
+    ancV.reserve(batch * std::min<std::size_t>(maxDepth + 2, 32));
+    std::vector<std::size_t> path;
+    for (std::size_t b = 0; b < batch; ++b) {
+        path.clear();
+        for (std::size_t up = evalNodes[b];; up = nodes[up].parent) {
+            path.push_back(up);
+            if (up == 0) break;
+        }
+        for (auto it = path.rbegin(); it != path.rend(); ++it) {
+            const std::size_t anc = *it;
+            const State& st = (evalIdx[anc] != SIZE_MAX) ? states[evalIdx[anc]] : *nodes[anc].state;
+            ancK.push_back(st.k.data());
+            ancV.push_back(st.v.data());
+        }
+        ancOff[b + 1] = ancK.size();
+    }
+
+    auto& normBuf = scratch.norm;
+    normBuf.resize(embed_);
+    auto& scales = scratch.batchScales;
+    scales.resize(batch);
+    auto& qBuf = scratch.batchQ;
+    auto& attnBuf = scratch.batchAttn;
+    auto& ffnBuf = scratch.batchFfn;
+    auto& qEmbed = scratch.batchQEmbed;
+    qEmbed.resize(batch * embed_);
+    auto& qFfn = scratch.batchQFfn;
+    auto& dots = scratch.dots;
+
+    for (std::uint32_t l = 0; l < layers_; ++l) {
+        const auto& layer = transformerLayers_[l];
+        const std::size_t layerOff = std::size_t{layer.attnSlot} * kvDim_;
+        qBuf.resize(batch * embed_);
+        attnBuf.resize(batch * embed_);
+
+        // 1. Attention RMSNorm + single batched QKV projection for entire trie.
+        for (std::size_t b = 0; b < batch; ++b) {
+            RmsNorm(xs.data() + b * embed_, layer.attnNorm, embed_, 1e-6f, normBuf.data());
+            scales[b] = Quantize(normBuf.data(), embed_, qEmbed.data() + b * embed_);
+        }
+        dots.resize(batch * qkvRows);
+        DotRowsBatch(layer.wqkv, qkvRows, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.wqkvBias));
+        for (std::size_t b = 0; b < batch; ++b) {
+            const float sb = scales[b];
+            const std::int32_t* db = dots.data() + b * qkvRows;
+            float* qb = qBuf.data() + b * embed_;
+            float* curK = states[b].k.data() + layerOff;
+            float* curV = states[b].v.data() + layerOff;
+            DequantScale(db, layer.wqkvScale, sb, embed_, qb);
+            DequantScale(db + embed_, layer.wqkvScale + embed_, sb, kvDim_, curK);
+            DequantScale(db + embed_ + kvDim_, layer.wqkvScale + embed_ + kvDim_, sb, kvDim_, curV);
+            const std::size_t ropePos = std::min(states[b].pos, std::size_t{maxSeq_} - 1);
+            const float* cosRow = ropeCos_.data() + ropePos * (headDim_ / 2);
+            const float* sinRow = ropeSin_.data() + ropePos * (headDim_ / 2);
+            ApplyRope(qb, heads_, headDim_, cosRow, sinRow);
+            ApplyRope(curK, kvHeads_, headDim_, cosRow, sinRow);
+        }
+
+        // 2. Exact causal tree GQA Attention (context + trie ancestors + self).
+        for (std::size_t b = 0; b < batch; ++b) {
+            const std::size_t aBegin = ancOff[b];
+            const std::size_t aLen = ancOff[b + 1] - aBegin;
+            const std::size_t totalKeys = ctxLen + aLen;
+            const std::size_t firstKey =
+                (layer.window > 0 && totalKeys > layer.window) ? (totalKeys - layer.window) : 0;
+            const std::size_t activeKeys = totalKeys - firstKey;
+            scratch.scores.resize(activeKeys);
+            const float* qb = qBuf.data() + b * embed_;
+            float* ob = attnBuf.data() + b * embed_;
+            const std::size_t ancStart = firstKey > ctxLen ? firstKey - ctxLen : 0;
+            for (std::uint32_t h = 0; h < heads_; ++h) {
+                const float* qh = qb + std::size_t{h} * headDim_;
+                const std::size_t kvhOff = std::size_t{h / groupSize} * headDim_;
+                float maxScore = -std::numeric_limits<float>::infinity();
+                std::size_t s = 0;
+                if (firstKey < ctxLen) {
+                    for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
+                        const float sc = DotFloat(qh, ctxK + i * stepStride + layerOff + kvhOff, headDim_) * invSqrtD;
+                        scratch.scores[s] = sc;
+                        maxScore = std::max(maxScore, sc);
+                    }
+                }
+                for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
+                    const float sc = DotFloat(qh, ancK[aBegin + i] + layerOff + kvhOff, headDim_) * invSqrtD;
+                    scratch.scores[s] = sc;
+                    maxScore = std::max(maxScore, sc);
+                }
+                float sumExp = 0.0f;
+                for (std::size_t i = 0; i < activeKeys; ++i) {
+                    const float w = std::exp(scratch.scores[i] - maxScore);
+                    scratch.scores[i] = w;
+                    sumExp += w;
+                }
+                const float invSum = 1.0f / sumExp;
+                float* oh = ob + std::size_t{h} * headDim_;
+                std::fill(oh, oh + headDim_, 0.0f);
+                s = 0;
+                if (firstKey < ctxLen) {
+                    for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
+                        AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, scratch.scores[s] * invSum, headDim_);
+                    }
+                }
+                for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
+                    AddScaledFloat(oh, ancV[aBegin + i] + layerOff + kvhOff, scratch.scores[s] * invSum, headDim_);
+                }
+            }
+            scales[b] = Quantize(ob, embed_, qEmbed.data() + b * embed_);
+        }
+
+        // 3. Single batched output projection + residual.
+        dots.resize(batch * embed_);
+        DotRowsBatch(layer.wo, embed_, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.woBias));
+        for (std::size_t b = 0; b < batch; ++b) {
+            DequantAdd(dots.data() + b * embed_, layer.woScale, scales[b], embed_, xs.data() + b * embed_);
+        }
+
+        // 4. FFN RMSNorm + single batched SwiGLU + down projection + residual.
+        const std::uint32_t layerFfn = layer.ffnDim;
+        const std::size_t guRows = 2 * std::size_t{layerFfn};
+        ffnBuf.resize(batch * layerFfn);
+        qFfn.resize(batch * layerFfn);
+        for (std::size_t b = 0; b < batch; ++b) {
+            RmsNorm(xs.data() + b * embed_, layer.ffnNorm, embed_, 1e-6f, normBuf.data());
+            scales[b] = Quantize(normBuf.data(), embed_, qEmbed.data() + b * embed_);
+        }
+        dots.resize(batch * guRows);
+        DotRowsBatch(layer.wgu, guRows, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.wguBias));
+        for (std::size_t b = 0; b < batch; ++b) {
+            float* fb = ffnBuf.data() + b * layerFfn;
+            SwiGluDequant(dots.data() + b * guRows, layer.wguScale, scales[b], layerFfn, fb);
+            scales[b] = Quantize(fb, layerFfn, qFfn.data() + b * layerFfn);
+        }
+        dots.resize(batch * embed_);
+        DotRowsBatch(layer.wdown, embed_, layerFfn, qFfn.data(), batch, dots.data(), biasPtr(layer.wdownBias));
+        for (std::size_t b = 0; b < batch; ++b) {
+            DequantAdd(dots.data() + b * embed_, layer.wdownScale, scales[b], embed_, xs.data() + b * embed_);
+        }
+    }
+
+    for (std::size_t b = 0; b < batch; ++b) {
+        RmsNorm(xs.data() + b * embed_, finalNorm_, embed_, 1e-6f, states[b].h.data());
+        nodes[evalNodes[b]].state = std::move(states[b]);
+    }
+}
+
 double SentenceReranker::ScoreSelfNormalized(const State& state, std::uint32_t piece) const noexcept {
     const std::int8_t* row = embedding_ + std::size_t{piece} * embed_;
     const float dot = DotFloatInt8(state.h.data(), row, embed_);
@@ -1083,6 +1301,12 @@ std::vector<double> SentenceReranker::EvaluatePieceLists(std::span<const std::ve
                 if (up == 0) break;
             }
         }
+        if (ssmLayers_ == 0) {
+            // Pure-attention model: evaluate the entire trie in a single
+            // layer-major pass so weights are read once instead of once per
+            // trie depth (bit-exact with depth-by-depth evaluation).
+            EvaluateAttentionTree(store, needState, scratch);
+        } else {
         std::vector<std::size_t> depth(nodes.size(), 0);
         std::size_t maxDepth = 0;
         for (std::size_t i = 1; i < nodes.size(); ++i) {
@@ -1158,6 +1382,7 @@ std::vector<double> SentenceReranker::EvaluatePieceLists(std::span<const std::ve
                                                    store.ctxLen_, hk, hv, parents, false, scratch, true, keepSsm);
                 for (std::size_t i = 0; i < level.size(); ++i) nodes[level[i]].state = std::move(states[i]);
             }
+        }
         }
     }
     for (std::size_t at = 0; at < nodes.size(); ++at) {
