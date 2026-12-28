@@ -5,11 +5,20 @@
 
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <thread>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace tekito::japanese {
 namespace {
@@ -1044,14 +1053,14 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
         }
 
         // 2. Exact causal tree GQA Attention (context + trie ancestors + self).
-        for (std::size_t b = 0; b < batch; ++b) {
+        auto runAttnToken = [&](std::size_t b, std::vector<float>& localScores) {
             const std::size_t aBegin = ancOff[b];
             const std::size_t aLen = ancOff[b + 1] - aBegin;
             const std::size_t totalKeys = ctxLen + aLen;
             const std::size_t firstKey =
                 (layer.window > 0 && totalKeys > layer.window) ? (totalKeys - layer.window) : 0;
             const std::size_t activeKeys = totalKeys - firstKey;
-            scratch.scores.resize(activeKeys);
+            localScores.resize(activeKeys);
             const float* qb = qBuf.data() + b * embed_;
             float* ob = attnBuf.data() + b * embed_;
             const std::size_t ancStart = firstKey > ctxLen ? firstKey - ctxLen : 0;
@@ -1063,29 +1072,67 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
                 if (firstKey < ctxLen) {
                     for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
                         const float sc = DotFloat(qh, ctxK + i * stepStride + layerOff + kvhOff, headDim_) * invSqrtD;
-                        scratch.scores[s] = sc;
+                        localScores[s] = sc;
                         maxScore = std::max(maxScore, sc);
                     }
                 }
                 for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
                     const float sc = DotFloat(qh, ancK[aBegin + i] + layerOff + kvhOff, headDim_) * invSqrtD;
-                    scratch.scores[s] = sc;
+                    localScores[s] = sc;
                     maxScore = std::max(maxScore, sc);
                 }
-                SoftmaxInPlace(scratch.scores.data(), activeKeys, maxScore);
+                SoftmaxInPlace(localScores.data(), activeKeys, maxScore);
                 float* oh = ob + std::size_t{h} * headDim_;
                 std::fill(oh, oh + headDim_, 0.0f);
                 s = 0;
                 if (firstKey < ctxLen) {
                     for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
-                        AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, scratch.scores[s], headDim_);
+                        AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, localScores[s], headDim_);
                     }
                 }
                 for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
-                    AddScaledFloat(oh, ancV[aBegin + i] + layerOff + kvhOff, scratch.scores[s], headDim_);
+                    AddScaledFloat(oh, ancV[aBegin + i] + layerOff + kvhOff, localScores[s], headDim_);
                 }
             }
             scales[b] = Quantize(ob, embed_, qEmbed.data() + b * embed_);
+        };
+#if defined(_WIN32)
+        static const std::size_t kAttnWorkers = []() -> std::size_t {
+            const unsigned hw = std::thread::hardware_concurrency();
+            return hw <= 2 ? 1 : std::min<std::size_t>(4, hw / 2);
+        }();
+        if (kAttnWorkers > 1 && batch >= 32) {
+            struct AttnJob {
+                std::size_t batch;
+                std::atomic<std::size_t> next{0};
+                decltype(runAttnToken)* fn;
+            };
+            constexpr std::size_t kChunk = 8;
+            AttnJob job{batch, 0, &runAttnToken};
+            auto worker = [](PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
+                auto& j = *static_cast<AttnJob*>(ctx);
+                thread_local std::vector<float> tlsScores;
+                for (;;) {
+                    const std::size_t start = j.next.fetch_add(kChunk, std::memory_order_relaxed);
+                    if (start >= j.batch) break;
+                    const std::size_t end = std::min(start + kChunk, j.batch);
+                    for (std::size_t b = start; b < end; ++b) (*j.fn)(b, tlsScores);
+                }
+            };
+            if (PTP_WORK work = CreateThreadpoolWork(worker, &job, nullptr)) {
+                const std::size_t numBlocks = (batch + kChunk - 1) / kChunk;
+                const std::size_t workers = std::min(kAttnWorkers, numBlocks);
+                for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
+                worker(nullptr, &job, nullptr);
+                WaitForThreadpoolWorkCallbacks(work, FALSE);
+                CloseThreadpoolWork(work);
+            } else {
+                for (std::size_t b = 0; b < batch; ++b) runAttnToken(b, scratch.scores);
+            }
+        } else
+#endif
+        {
+            for (std::size_t b = 0; b < batch; ++b) runAttnToken(b, scratch.scores);
         }
 
         // 3. Single batched output projection + residual.
@@ -1475,14 +1522,28 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
             const double ctx0 = logProbabilities[0];
             if (useCad) {
                 const double ctxRamp = std::min(1.0, static_cast<double>(ctxChars) / 12.0);
-                const auto noContext = Evaluate(subset, {}, nullptr, true);
-                if (noContext.size() == active.size()) {
-                    const double noCtx0 = noContext[0];
+                // Safe exact skip: if CAD is capped and even the maximum
+                // possible CAD boost cannot bring any alternate within range of
+                // candidate 0, skip the redundant no-context pass.
+                bool needCadPass = true;
+                if (cadCap_ > 0.0f && scored == nullptr) {
+                    const double maxCadBoost = static_cast<double>(cadBeta_) * ctxRamp * static_cast<double>(cadCap_);
+                    double bestAltGap = -std::numeric_limits<double>::infinity();
                     for (std::size_t j = 1; j < active.size(); ++j) {
-                        const std::size_t idx = active[j];
-                        double pmi = (logProbabilities[idx] - ctx0) - (noContext[j] - noCtx0);
-                        if (cadCap_ > 0.0f) pmi = std::clamp(pmi, -static_cast<double>(cadCap_), static_cast<double>(cadCap_));
-                        logProbabilities[idx] += static_cast<double>(cadBeta_) * ctxRamp * pmi;
+                        bestAltGap = std::max(bestAltGap, logProbabilities[active[j]] - ctx0);
+                    }
+                    if (bestAltGap + maxCadBoost < -1.0) needCadPass = false;
+                }
+                if (needCadPass) {
+                    const auto noContext = Evaluate(subset, {}, nullptr, true);
+                    if (noContext.size() == active.size()) {
+                        const double noCtx0 = noContext[0];
+                        for (std::size_t j = 1; j < active.size(); ++j) {
+                            const std::size_t idx = active[j];
+                            double pmi = (logProbabilities[idx] - ctx0) - (noContext[j] - noCtx0);
+                            if (cadCap_ > 0.0f) pmi = std::clamp(pmi, -static_cast<double>(cadCap_), static_cast<double>(cadCap_));
+                            logProbabilities[idx] += static_cast<double>(cadBeta_) * ctxRamp * pmi;
+                        }
                     }
                 }
             } else if (useBwd) {

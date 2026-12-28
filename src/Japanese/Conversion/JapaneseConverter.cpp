@@ -1914,21 +1914,91 @@ std::optional<PhraseCandidate> JapaneseConverter::Best(std::wstring_view reading
     const auto& nodes = lattice.nodes;
     std::vector<std::int64_t> best(nodes.size(), kInfinity);
     std::vector<int> previous(nodes.size(), -1);
+    // Because Best() has no language-model pair terms, transitions depend only
+    // on (nodes[p].right, nodes[k].left). Collapse endingAt[i] by rightId and
+    // memoize the best predecessor per leftId using generation stamps for exact
+    // Viterbi in O(uniqueRight * uniqueLeft).
+    struct BestRight {
+        std::uint16_t right;
+        std::int64_t cost;
+        int node;
+    };
+    const std::size_t matrixSize = std::max<std::size_t>(matrix_.Size(), static_cast<std::size_t>(dictionary_.UnknownId()) + 1);
+    std::vector<BestRight> bestRight;
+    std::vector<std::uint32_t> rightGen(matrixSize, 0), leftGen(matrixSize, 0), rightSlot(matrixSize, 0);
+    std::vector<std::int64_t> leftBestCost(matrixSize, kInfinity);
+    std::vector<int> leftBestPrev(matrixSize, -1);
+    std::uint32_t gen = 0;
     for (std::size_t i = 0; i < n; ++i) {
+        if (i == 0) {
+            for (const int k : lattice.beginningAt[0]) {
+                const Node& node = nodes[k];
+                if (!node.known && !node.user) continue;
+                best[k] = node.cost + matrix_.Cost(context, node.left);
+            }
+            continue;
+        }
+        bestRight.clear();
+        ++gen;
+        for (const int p : lattice.endingAt[i]) {
+            const std::int64_t bp = best[p];
+            if (bp >= kInfinity) continue;
+            const std::uint16_t r = nodes[p].right;
+            if (r < matrixSize) {
+                if (rightGen[r] == gen) {
+                    auto& e = bestRight[rightSlot[r]];
+                    if (bp < e.cost) {
+                        e.cost = bp;
+                        e.node = p;
+                    }
+                } else {
+                    rightGen[r] = gen;
+                    rightSlot[r] = static_cast<std::uint32_t>(bestRight.size());
+                    bestRight.push_back({r, bp, p});
+                }
+            } else {
+                bool found = false;
+                for (auto& e : bestRight) {
+                    if (e.right == r) {
+                        if (bp < e.cost) {
+                            e.cost = bp;
+                            e.node = p;
+                        }
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) bestRight.push_back({r, bp, p});
+            }
+        }
+        if (bestRight.empty()) continue;
+        ++gen;
         for (const int k : lattice.beginningAt[i]) {
             const Node& node = nodes[k];
             if (!node.known && !node.user) continue;
-            if (i == 0) {
-                best[k] = node.cost + matrix_.Cost(context, node.left);
-                continue;
-            }
-            for (const int p : lattice.endingAt[i]) {
-                if (best[p] >= kInfinity) continue;
-                const std::int64_t cost = best[p] + matrix_.Cost(nodes[p].right, node.left) + node.cost;
-                if (cost < best[k]) {
-                    best[k] = cost;
-                    previous[k] = p;
+            const std::uint16_t left = node.left;
+            std::int64_t inBest = kInfinity;
+            int inPrev = -1;
+            if (left < matrixSize && leftGen[left] == gen) {
+                inBest = leftBestCost[left];
+                inPrev = leftBestPrev[left];
+            } else {
+                for (const auto& e : bestRight) {
+                    const std::int64_t c = e.cost + matrix_.Cost(e.right, left);
+                    if (c < inBest) {
+                        inBest = c;
+                        inPrev = e.node;
+                    }
                 }
+                if (left < matrixSize) {
+                    leftGen[left] = gen;
+                    leftBestCost[left] = inBest;
+                    leftBestPrev[left] = inPrev;
+                }
+            }
+            if (inBest < kInfinity) {
+                best[k] = inBest + node.cost;
+                previous[k] = inPrev;
             }
         }
     }
