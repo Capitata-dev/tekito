@@ -114,6 +114,8 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
     userLearning_ = {};
     socialLearning_ = {};
     japaneseLearning_.Clear();
+    japaneseLearning_.ClearDirty();
+    pendingRecentConversions_.clear();
     userSettings_ = {};
     userLearningProvider_.SetEnabled(true);
 
@@ -129,6 +131,9 @@ HRESULT TextService::ActivateEx(ITfThreadMgr* threadManager, TfClientId clientId
             if (!settingsRepository_->LoadJapaneseLearning(japaneseLearning_)) {
                 Trace(L"ActivateEx JapaneseLearning load skipped");
             }
+            userLearning_.ClearDirty();
+            socialLearning_.ClearDirty();
+            japaneseLearning_.ClearDirty();
             if (!settingsRepository_->LoadJapaneseUserWords(japaneseUserWords_)) {
                 Trace(L"ActivateEx Japanese user words load skipped");
             }
@@ -237,24 +242,43 @@ HRESULT TextService::Deactivate() {
     pairClose_.Reset();
     pairCloseText_.clear();
     if (settingsLoaded_) SyncRuntimeState();
+    FlushPendingConversions();
     if (settingsLoaded_) {
         userdata::UserSettings latestSettings = userSettings_;
         if (settingsRepository_) (void)settingsRepository_->LoadSettings(latestSettings);
-        latestSettings.lastInputMode = runtimeMode_ ? runtimeMode_->Mode() : english_.Machine().Mode();
-        if (runtimeMode_) latestSettings.lastJapaneseProfileMode = runtimeMode_->JapaneseMode();
+        const auto nextInputMode = runtimeMode_ ? runtimeMode_->Mode() : english_.Machine().Mode();
+        const auto nextJaMode = runtimeMode_ ? runtimeMode_->JapaneseMode() : latestSettings.lastJapaneseProfileMode;
+        const bool settingsChanged =
+            latestSettings.lastInputMode != nextInputMode ||
+            latestSettings.lastJapaneseProfileMode != nextJaMode ||
+            latestSettings.japaneseProfileEnglishMode != userSettings_.japaneseProfileEnglishMode;
+        latestSettings.lastInputMode = nextInputMode;
+        latestSettings.lastJapaneseProfileMode = nextJaMode;
         latestSettings.japaneseProfileEnglishMode = userSettings_.japaneseProfileEnglishMode;
         userSettings_ = latestSettings;
-        if (!settingsRepository_ || !settingsRepository_->SaveSettings(latestSettings)) {
+        if (settingsChanged && (!settingsRepository_ || !settingsRepository_->SaveSettings(latestSettings))) {
             Trace(L"Deactivate UserSettings save failed");
         }
-        if (!settingsRepository_->SaveLearning(userLearning_)) {
-            Trace(L"Deactivate UserLearning save failed");
+        if (userLearning_.Dirty()) {
+            if (!settingsRepository_ || !settingsRepository_->SaveLearning(userLearning_)) {
+                Trace(L"Deactivate UserLearning save failed");
+            } else {
+                userLearning_.ClearDirty();
+            }
         }
-        if (!settingsRepository_->SaveSocialLearning(socialLearning_)) {
-            Trace(L"Deactivate SocialLearning save failed");
+        if (socialLearning_.Dirty()) {
+            if (!settingsRepository_ || !settingsRepository_->SaveSocialLearning(socialLearning_)) {
+                Trace(L"Deactivate SocialLearning save failed");
+            } else {
+                socialLearning_.ClearDirty();
+            }
         }
-        if (!settingsRepository_->SaveJapaneseLearning(japaneseLearning_)) {
-            Trace(L"Deactivate JapaneseLearning save failed");
+        if (japaneseLearning_.Dirty()) {
+            if (!settingsRepository_ || !settingsRepository_->SaveJapaneseLearning(japaneseLearning_)) {
+                Trace(L"Deactivate JapaneseLearning save failed");
+            } else {
+                japaneseLearning_.ClearDirty();
+            }
         }
         if (settingsRepository_) settingsRepository_->Close();
         settingsLoaded_ = false;
@@ -365,6 +389,9 @@ void TextService::SyncRuntimeState() {
         if (settingsRepository_->LoadJapaneseLearning(loadedJapaneseLearning)) {
             japaneseLearning_ = std::move(loadedJapaneseLearning);
         }
+        userLearning_.ClearDirty();
+        socialLearning_.ClearDirty();
+        japaneseLearning_.ClearDirty();
         runtimeLearningGeneration_ = learningGeneration;
     }
 
@@ -511,7 +538,24 @@ void TextService::NoteConversion(std::wstring reading, std::wstring text) {
     conversion.text = std::move(text);
     conversion.mode = mode_ == InputMode::Mixed ? L"Mix" : L"Japanese";
     conversion.time = static_cast<std::int64_t>(std::time(nullptr));
-    (void)settingsRepository_->AddRecentConversion(conversion, kKept);
+    pendingRecentConversions_.push_back(std::move(conversion));
+    if (pendingRecentConversions_.size() > kKept) {
+        pendingRecentConversions_.erase(pendingRecentConversions_.begin(),
+                                        pendingRecentConversions_.begin() +
+                                            static_cast<std::ptrdiff_t>(pendingRecentConversions_.size() - kKept));
+    }
+}
+
+void TextService::FlushPendingConversions() {
+    constexpr std::size_t kKept = 30;
+    if (pendingRecentConversions_.empty() || !settingsRepository_) {
+        pendingRecentConversions_.clear();
+        return;
+    }
+    for (const auto& conversion : pendingRecentConversions_) {
+        (void)settingsRepository_->AddRecentConversion(conversion, kKept);
+    }
+    pendingRecentConversions_.clear();
 }
 
 void TextService::OpenSettings() { RunApp(L"--settings"); }
@@ -603,6 +647,7 @@ HRESULT TextService::OnSetFocus(BOOL foreground) {
     }
     if (!foreground) {
         FinalizeReconstructBoundary();
+        FlushPendingConversions();
         candidateWindow_.Hide();
     }
     return S_OK;

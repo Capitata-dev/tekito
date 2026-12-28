@@ -63,6 +63,8 @@ public:
     [[nodiscard]] std::span<const UserLearningEntry> Entries() const noexcept;
     [[nodiscard]] std::span<const UserLearningPreference> Preferences() const noexcept;
     [[nodiscard]] std::size_t PreferenceCount() const noexcept { return preferences_.size(); }
+    [[nodiscard]] bool Dirty() const noexcept { return dirty_; }
+    void ClearDirty() noexcept { dirty_ = false; }
 
 private:
     UserLearningEntry& FindOrAdd(std::wstring_view word);
@@ -75,6 +77,7 @@ private:
     std::vector<UserLearningEntry> entries_;
     std::vector<UserLearningPreference> preferences_;
     LearningClock clock_{&SystemLearningTime};
+    bool dirty_{false};
 };
 
 class UserLearningProvider final : public IUserLearningProvider {
@@ -120,6 +123,8 @@ public:
                                std::wstring_view candidate) const noexcept;
     void Reset() noexcept;
     [[nodiscard]] std::span<const SocialLearningEntry> Entries() const noexcept;
+    [[nodiscard]] bool Dirty() const noexcept { return dirty_; }
+    void ClearDirty() noexcept { dirty_ = false; }
 
 private:
     SocialLearningEntry& FindOrAdd(std::wstring_view trigger, std::wstring_view candidate);
@@ -128,6 +133,7 @@ private:
     void Fold(SocialLearningEntry& entry) const noexcept;
     std::vector<SocialLearningEntry> entries_;
     LearningClock clock_{&SystemLearningTime};
+    bool dirty_{false};
 };
 
 class SocialLearningProvider final {
