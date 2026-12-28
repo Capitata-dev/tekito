@@ -24,6 +24,21 @@ HRESULT TextService::EnsureComposition(ITfContext* context, TfEditCookie editCoo
         return hr;
     }
 
+    // Seed the candidate anchor before StartComposition mutates text, so
+    // async-layout hosts (e.g. Firefox/LibreWolf) that return TS_E_NOLAYOUT
+    // on the very first keystroke still keep the popup anchored at the caret.
+    if (!hasCandidateAnchor_ && range) {
+        ComPtr<ITfContextView> view;
+        RECT rect{};
+        BOOL clipped = FALSE;
+        if (SUCCEEDED(context->GetActiveView(view.Put())) &&
+            SUCCEEDED(view->GetTextExt(editCookie, range.Get(), &rect, &clipped)) &&
+            (rect.right > rect.left || rect.bottom > rect.top)) {
+            candidateAnchor_ = rect;
+            hasCandidateAnchor_ = true;
+        }
+    }
+
     ComPtr<ITfContextComposition> compositionContext;
     hr = context->QueryInterface(IID_PPV_ARGS(compositionContext.Put()));
     if (FAILED(hr)) {
@@ -168,6 +183,7 @@ HRESULT TextService::EndComposition(TfEditCookie editCookie) {
     if (composition_ == composition) {
         composition_->Release();
         composition_ = nullptr;
+        hasCandidateAnchor_ = false;
         if (compositionContext_) {
             compositionContext_->Release();
             compositionContext_ = nullptr;

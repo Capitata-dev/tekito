@@ -54,6 +54,7 @@ if (-not $SourceRoot) { $SourceRoot = $PSScriptRoot }
 
 $tip = "0409:{6F67E5C8-A873-4B69-8EC3-26DF00F642F1}{8D99240A-5C9C-4ED8-8DE4-85F21DF23763}"
 $japaneseTip = "0411:{6F67E5C8-A873-4B69-8EC3-26DF00F642F1}{2876747C-FA52-4CCC-B308-F406190F8CDE}"
+$msJapaneseImeTip = "0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}"
 # Windows' own programs by their full paths, not through PATH or WINDIR.
 $system32 = [Environment]::SystemDirectory
 $regsvr32 = Join-Path $system32 "regsvr32.exe"
@@ -139,16 +140,31 @@ function Remove-InputMethodTip([string[]]$Tips) {
 }
 
 # Puts TEKITO in a language's keyboard list, adding the language if needed.
-# Returns whether it changed anything.
+# Matches both full tags ("ja-JP") and primary subtags ("ja", which Windows
+# uses for Japanese in Get-WinUserLanguageList) so updates never recreate the
+# language entry and re-add Microsoft Japanese IME. Returns whether it changed.
 function Add-InputMethodTip($Languages, [string]$LanguageTag, [string]$Tip) {
-    $language = $Languages | Where-Object { $_.LanguageTag -eq $LanguageTag } | Select-Object -First 1
+    foreach ($existing in $Languages) {
+        if ($existing.InputMethodTips -contains $Tip) { return $false }
+    }
+    $primary = ($LanguageTag -split '-')[0]
+    $language = $Languages | Where-Object { $_.LanguageTag -ieq $LanguageTag -or $_.LanguageTag -ieq $primary } | Select-Object -First 1
     if (-not $language) {
         $language = (New-WinUserLanguageList $LanguageTag)[0]
         $Languages.Add($language)
     }
-    if ($language.InputMethodTips -contains $Tip) { return $false }
     $language.InputMethodTips.Add($Tip)
     return $true
+}
+
+function Test-MsJapaneseImeAbsent {
+    try {
+        $languages = Get-WinUserLanguageList
+        $ja = $languages | Where-Object { $_.LanguageTag -ieq "ja" -or $_.LanguageTag -ieq "ja-JP" } | Select-Object -First 1
+        return [bool]($ja -and ($ja.InputMethodTips -notcontains $msJapaneseImeTip))
+    } catch {
+        return $false
+    }
 }
 
 # How far the install is, for setup's progress bar: the stage (check,
@@ -370,7 +386,19 @@ $rescueFailed = $false
 try {
     # The user's part, first: the Data Packs in the user's own folder. If one
     # cannot be replaced, the installed program is left as it was.
+    $msImeMarker = Join-Path (Split-Path $dataRoot -Parent) ".ms-ime-absent"
+    $msImeWasAbsent = $false
     if ($doData) {
+        $msImeWasAbsent = Test-MsJapaneseImeAbsent
+        try {
+            $parentDir = Split-Path $msImeMarker -Parent
+            if ($msImeWasAbsent) {
+                New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+                [IO.File]::WriteAllText($msImeMarker, "1", [Text.Encoding]::ASCII)
+            } elseif (Test-Path -LiteralPath $msImeMarker) {
+                Remove-Item -LiteralPath $msImeMarker -Force -ErrorAction SilentlyContinue
+            }
+        } catch { }
         Get-Process -Name TEKITO, TekitoAI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Backup-UserData $dataRoot
         if (-not $SkipDataPacks) {
@@ -452,6 +480,10 @@ try {
     # apps and the AI model, for the user who uses TEKITO.
     if ($doFinish) {
         Set-SetupProgress "finish" 0
+        if (-not $msImeWasAbsent -and (Test-Path -LiteralPath $msImeMarker)) {
+            $msImeWasAbsent = $true
+        }
+        Remove-Item -LiteralPath $msImeMarker -Force -ErrorAction SilentlyContinue
         if (-not $SkipRegistration) {
             # With Japanese, one TEKITO is enough: the Japanese one also types
             # English in Auto and Direct.
@@ -466,6 +498,18 @@ try {
                 foreach ($language in $languages) {
                     if ($language.InputMethodTips -contains $tip) {
                         [void]$language.InputMethodTips.Remove($tip)
+                        $changed = $true
+                    }
+                }
+            }
+            # Preserve the user's choice if Microsoft Japanese IME was already
+            # removed before updating and Windows re-added it during registration.
+            if ($msImeWasAbsent -and $Japanese) {
+                foreach ($language in $languages) {
+                    if (($language.LanguageTag -ieq "ja" -or $language.LanguageTag -ieq "ja-JP") -and
+                        ($language.InputMethodTips -contains $japaneseTip) -and
+                        ($language.InputMethodTips -contains $msJapaneseImeTip)) {
+                        [void]$language.InputMethodTips.Remove($msJapaneseImeTip)
                         $changed = $true
                     }
                 }

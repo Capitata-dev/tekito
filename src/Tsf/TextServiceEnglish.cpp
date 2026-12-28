@@ -219,9 +219,11 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
             ShowJapaneseCandidates(context, editCookie);
             return S_OK;
         }
-        const RECT anchor = GetCandidateAnchor(context, editCookie);
-        if (!EqualRect(&anchor, &candidateAnchor_)) {
+        bool resolved = false;
+        const RECT anchor = GetCandidateAnchor(context, editCookie, &resolved);
+        if (resolved && (!hasCandidateAnchor_ || !EqualRect(&anchor, &candidateAnchor_))) {
             candidateAnchor_ = anchor;
+            hasCandidateAnchor_ = true;
             candidateWindow_.Show(anchor, EnglishRows(), english_.Machine().SelectedIndex(), english_.Machine().PageStart(),
                                   english_.Machine().VisibleCount(), SelectedEnglishMeaning(), {}, 0, english_.Machine().PageIndex(),
                                   english_.Machine().PageCount());

@@ -19,8 +19,12 @@ bool TextService::ShowCandidates(ITfContext* context, TfEditCookie editCookie) {
         candidateWindow_.Hide();
         return false;
     }
-    const RECT anchor = GetCandidateAnchor(context, editCookie);
-    candidateAnchor_ = anchor;
+    bool resolved = false;
+    const RECT anchor = GetCandidateAnchor(context, editCookie, &resolved);
+    if (resolved) {
+        candidateAnchor_ = anchor;
+        hasCandidateAnchor_ = true;
+    }
     candidateWindow_.SetStyle(userSettings_.candidateWindowStyle);
     candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
     candidateWindow_.SetRainbow(userSettings_.rainbowAccent);
@@ -82,17 +86,41 @@ void TextService::ShowModeBadge(const RECT& caret) {
     candidateWindow_.ShowModeBadge(caret, mode_);
 }
 
-RECT TextService::GetCandidateAnchor(ITfContext* context, TfEditCookie editCookie) const {
+RECT TextService::GetCandidateAnchor(ITfContext* context, TfEditCookie editCookie, bool* resolved) const {
+    if (resolved) *resolved = false;
     RECT rect{};
     BOOL clipped = FALSE;
+    const auto nonEmpty = [](const RECT& r) { return r.right > r.left || r.bottom > r.top; };
     if (context && composition_) {
         ComPtr<ITfContextView> view;
         ComPtr<ITfRange> range;
         if (SUCCEEDED(context->GetActiveView(view.Put())) &&
             SUCCEEDED(composition_->GetRange(range.Put())) &&
             SUCCEEDED(view->GetTextExt(editCookie, range.Get(), &rect, &clipped)) &&
-            (rect.right > rect.left || rect.bottom > rect.top)) {
+            nonEmpty(rect)) {
+            if (resolved) *resolved = true;
             return rect;
+        }
+        // Async-layout hosts (Gecko/Firefox/LibreWolf) briefly return
+        // TS_E_NOLAYOUT after SetText before OnLayoutChange delivers the new
+        // coordinates. Hold the last valid anchor instead of jumping to the
+        // mouse cursor (and potentially rescaling to another monitor's DPI).
+        if (hasCandidateAnchor_) {
+            if (resolved) *resolved = true;
+            return candidateAnchor_;
+        }
+        // Try the selection range before falling back to system caret/cursor.
+        TF_SELECTION selection{};
+        ULONG fetched = 0;
+        if (view && SUCCEEDED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) &&
+            fetched == 1 && selection.range) {
+            const bool found = SUCCEEDED(view->GetTextExt(editCookie, selection.range, &rect, &clipped)) &&
+                               nonEmpty(rect);
+            selection.range->Release();
+            if (found) {
+                if (resolved) *resolved = true;
+                return rect;
+            }
         }
     }
 
@@ -107,7 +135,12 @@ RECT TextService::GetCandidateAnchor(ITfContext* context, TfEditCookie editCooki
         POINT bottomRight{info.rcCaret.right, info.rcCaret.bottom};
         ClientToScreen(info.hwndCaret, &topLeft);
         ClientToScreen(info.hwndCaret, &bottomRight);
+        if (resolved) *resolved = true;
         return {topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
+    }
+
+    if (hasCandidateAnchor_) {
+        return candidateAnchor_;
     }
 
     POINT point{};

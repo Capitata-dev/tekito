@@ -497,11 +497,37 @@ inline Style ReadStyle(bool compositionGlass, bool simple) {
 }
 
 // The list's size the user chose, in percent (CandidateWindow::SetZoom),
-// for the frame the UI thread is drawing: it scales as the DPI does.
+// and the target monitor's DPI for the frame the UI thread is drawing.
 inline thread_local int t_zoomPercent = 100;
+inline thread_local UINT t_monitorDpi = 0;
+
+// Effective DPI of the monitor containing `caret` when the host thread is
+// per-monitor DPI aware; falls back to GetDpiForWindow for system/unaware
+// hosts so DWM virtualized scaling is never doubled.
+inline UINT TargetDpiForCaret(HWND hwnd, const RECT& caret) {
+    if (GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) == DPI_AWARENESS_PER_MONITOR_AWARE) {
+        using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        static const auto getDpiForMonitor = []() -> GetDpiForMonitorFn {
+            const HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            return shcore ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"))
+                          : nullptr;
+        }();
+        if (getDpiForMonitor) {
+            if (HMONITOR monitor = MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST)) {
+                UINT dpiX = 0;
+                UINT dpiY = 0;
+                if (SUCCEEDED(getDpiForMonitor(monitor, 0 /* MDT_EFFECTIVE_DPI */, &dpiX, &dpiY)) && dpiX > 0) {
+                    return dpiX;
+                }
+            }
+        }
+    }
+    const UINT dpi = hwnd ? GetDpiForWindow(hwnd) : kBaseDpi;
+    return dpi == 0 ? kBaseDpi : dpi;
+}
 
 inline UINT ZoomedDpi(HWND hwnd) {
-    const UINT dpi = hwnd ? GetDpiForWindow(hwnd) : kBaseDpi;
+    const UINT dpi = t_monitorDpi != 0 ? t_monitorDpi : (hwnd ? GetDpiForWindow(hwnd) : kBaseDpi);
     return static_cast<UINT>(MulDiv(static_cast<int>(dpi == 0 ? kBaseDpi : dpi), t_zoomPercent, 100));
 }
 

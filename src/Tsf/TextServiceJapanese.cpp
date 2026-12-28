@@ -451,7 +451,7 @@ HRESULT TextService::ReplaceJapaneseComposition(ITfContext* context, TfEditCooki
     return context->SetSelection(editCookie, 1, &selection);
 }
 
-RECT TextService::JapaneseCandidateAnchor(ITfContext* context, TfEditCookie editCookie) const {
+RECT TextService::JapaneseCandidateAnchor(ITfContext* context, TfEditCookie editCookie, bool* resolved) const {
     // Under the phrase being converted.
     LONG offset = 0;
     LONG length = 0;
@@ -475,9 +475,10 @@ RECT TextService::JapaneseCandidateAnchor(ITfContext* context, TfEditCookie edit
         SUCCEEDED(part->ShiftStart(editCookie, offset, &moved, nullptr)) &&
         SUCCEEDED(view->GetTextExt(editCookie, part.Get(), &rect, &clipped)) &&
         (rect.right > rect.left || rect.bottom > rect.top)) {
+        if (resolved) *resolved = true;
         return rect;
     }
-    return GetCandidateAnchor(context, editCookie);
+    return GetCandidateAnchor(context, editCookie, resolved);
 }
 
 japanese::MeaningLanguage TextService::MeaningLanguage() const {
@@ -612,9 +613,13 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
         rows.push_back(std::move(row));
     }
     // Predictions follow the caret; candidates go under their phrase.
-    const RECT anchor = list.kind == Kind::Predictions ? GetCandidateAnchor(context, editCookie)
-                                                       : JapaneseCandidateAnchor(context, editCookie);
-    candidateAnchor_ = anchor;
+    bool resolved = false;
+    const RECT anchor = list.kind == Kind::Predictions ? GetCandidateAnchor(context, editCookie, &resolved)
+                                                       : JapaneseCandidateAnchor(context, editCookie, &resolved);
+    if (resolved) {
+        candidateAnchor_ = anchor;
+        hasCandidateAnchor_ = true;
+    }
     candidateWindow_.SetStyle(userSettings_.candidateWindowStyle);
     candidateWindow_.SetZoom(userSettings_.candidateWindowScale);
     candidateWindow_.SetRainbow(userSettings_.rainbowAccent);

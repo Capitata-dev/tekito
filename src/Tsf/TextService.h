@@ -153,7 +153,7 @@ private:
                               const std::wstring& text);
     // The English candidate list; whether it is shown (Settings may turn it off).
     bool ShowCandidates(ITfContext* context, TfEditCookie editCookie);
-    RECT GetCandidateAnchor(ITfContext* context, TfEditCookie editCookie) const;
+    RECT GetCandidateAnchor(ITfContext* context, TfEditCookie editCookie, bool* resolved = nullptr) const;
     // The caret (or the selection) outside a composition, the composition
     // inside one.
     RECT CaretAnchor(ITfContext* context, TfEditCookie editCookie) const;
@@ -314,7 +314,7 @@ private:
     void MarkMeanings(std::vector<Candidate>& candidates, std::size_t first, std::size_t count,
                       std::wstring_view reading = {}) const;
     [[nodiscard]] std::vector<Candidate> EnglishRows() const;
-    RECT JapaneseCandidateAnchor(ITfContext* context, TfEditCookie editCookie) const;
+    RECT JapaneseCandidateAnchor(ITfContext* context, TfEditCookie editCookie, bool* resolved = nullptr) const;
     HRESULT CommitJapanese(ITfContext* context, TfEditCookie editCookie);
     // The mode shared for the active profile.
     InputMode SharedMode() const noexcept;
@@ -465,6 +465,7 @@ private:
     // Candidates per page of the Japanese list (UserSettings::candidateRows).
     std::size_t japanesePage_{12};
     RECT candidateAnchor_{};
+    bool hasCandidateAnchor_{false};
     CandidateWindow candidateWindow_;
     CatSounds catSounds_;
     // The list as a TSF UI element, for applications that draw it themselves.

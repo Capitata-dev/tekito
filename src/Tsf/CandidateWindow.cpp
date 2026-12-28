@@ -282,13 +282,9 @@ private:
         }
         if (frame.rainbow && !frame.badge) TintRainbow();
 
-        // DPI follows the monitor under the caret; move there first so
-        // GetDpiForWindow reports the DPI the panel is about to render at.
-        if (MonitorFromRect(&frame.caret, MONITOR_DEFAULTTONEAREST) !=
-            MonitorFromWindow(panel_, MONITOR_DEFAULTTONEAREST)) {
-            SetWindowPos(panel_, nullptr, frame.caret.left, frame.caret.bottom, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+        // Compute target DPI directly from the caret's monitor (immune to
+        // stale hidden-window DPI and avoids a visible pre-move teleport).
+        t_monitorDpi = TargetDpiForCaret(panel_, frame.caret);
         EnsureTextFormats();
 
         const Layout layout = ComputeLayout(frame);
@@ -453,6 +449,8 @@ private:
     void OnNoteTimer() {
         if (panel_) KillTimer(panel_, kNoteDelayTimer);
         if (!visible_ || frame_.badge || frame_.detailSenses.empty() || !notePanel_) return;
+        t_zoomPercent = frame_.zoom;
+        t_monitorDpi = TargetDpiForCaret(panel_, frame_.caret);
         int noteOffset = 0;
         note_ = ComputeNote(frame_, layout_, noteOffset);
         if (!note_.detailText) return;
