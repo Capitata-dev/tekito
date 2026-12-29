@@ -39,6 +39,11 @@ void DotRowsBatch(const std::int8_t* matrix, std::size_t rows, std::size_t n, co
 void SwiGluDequant(const std::int32_t* dots, const float* wguScale, float actScale, std::size_t ffnDim,
                    float* out) noexcept;
 
+// Fused GeGLU dequantization: out[j] = GELU(wiScale[j] * actScale * dots[j])
+// * (wiScale[ffnDim + j] * actScale * dots[ffnDim + j]).
+void GeGluDequant(const std::int32_t* dots, const float* wiScale, float actScale, std::size_t ffnDim,
+                  float* out) noexcept;
+
 // Vectorized RG-LRU recurrence step + SiLU output gate across `n` SSM channels.
 void RgLruStep(const float* ra, const float* ri, const float* decayRate, const float* prevH, const float* convB,
                const float* by, std::size_t n, float* curH, float* outY) noexcept;
@@ -67,6 +72,9 @@ void AddScaledFloat(float* out, const float* src, float scale, std::size_t n) no
 
 // out[i] = x[i] / sqrt(mean(x^2) + eps) * weight[i] (n floats).
 void RmsNorm(const float* x, const float* weight, std::size_t n, float eps, float* out) noexcept;
+
+// out[i] = (x[i] - mean(x)) / sqrt(var(x) + eps) * weight[i] (n floats).
+void LayerNormNoBias(const float* x, const float* weight, std::size_t n, float eps, float* out) noexcept;
 
 // Dot product of float vector a with int8 vector b (n elements).
 [[nodiscard]] float DotFloatInt8(const float* a, const std::int8_t* b, std::size_t n) noexcept;

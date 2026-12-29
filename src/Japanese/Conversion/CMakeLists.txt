@@ -10,6 +10,7 @@ tekito_module(tekito_japanese_conversion
         JapaneseConverter.cpp
         LanguageModel.cpp
         SentenceReranker.cpp
+        SpanReranker.cpp
         TopicVectors.cpp
     DEPENDS tekito_japanese_dictionary
 )

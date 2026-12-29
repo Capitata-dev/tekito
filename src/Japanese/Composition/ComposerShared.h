@@ -515,7 +515,7 @@ inline bool LanguageDiffers(std::wstring_view a, std::wstring_view b) {
 
 // As many characters as a few sentences: the sentence model reads them before
 // each sentence.
-constexpr std::size_t kRecentCharacters = 200;
+constexpr std::size_t kRecentCharacters = 240;
 
 
 inline bool IsJapaneseLetter(wchar_t c) {

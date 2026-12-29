@@ -60,6 +60,7 @@
 #include "Japanese/Conversion/EnglishTies.h"
 #include "Japanese/Conversion/Homophones.h"
 #include "Japanese/Conversion/SentenceReranker.h"
+#include "Japanese/Conversion/SpanReranker.h"
 #include "Japanese/Slips/KanaSlips.h"
 #include "JapaneseEvalCommon.h"
 #include "JapaneseTypingStudy.h"
@@ -558,6 +559,7 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
             bool useContext,
             const tekito::japanese::Loanwords* loanwords,
             const tekito::japanese::SentenceReranker* reranker,
+            const tekito::japanese::ISpanReranker* spanReranker,
             const tekito::japanese::KanaSlips* slips) {
     const auto table = tekito::japanese::RomajiTable::Load(romaji);
     if (!table) {
@@ -578,6 +580,7 @@ int RunKeys(const ConnectionMatrix& matrix, const JapaneseDictionary& dictionary
     composer.SetKeyConverter(&keyConverter);
     if (loanwords) composer.SetLoanwords(loanwords);
     composer.SetSentenceReranker(reranker);
+    composer.SetSpanReranker(spanReranker);
     composer.SetAiJudge(gAiJudge, true);
     if (const char* features = std::getenv("TEKITO_EVAL_FEATURES"); features && *features) composer.SetKeepCheckedFeatures(true);
     // TEKITO_EVAL_SENTENCE_WEIGHTS=0: the sentence check without its learned weights.
@@ -2042,6 +2045,34 @@ int main(int argc, char** argv) {
                                           cw && *cw ? std::strtof(cw, nullptr) : 0.45f,
                                           cm && *cm ? std::strtof(cm, nullptr) : 0.0f);
         }
+        tekito::japanese::SpanReranker spanReranker;
+        if (const char* spanPath = std::getenv("TEKITO_EVAL_SPAN_PACK"); spanPath && *spanPath) {
+            if (!spanReranker.Open(spanPath)) {
+                std::cerr << "could not open span reranker at " << spanPath << "\n";
+                return 1;
+            }
+            if (const char* sw = std::getenv("TEKITO_EVAL_SPAN_WEIGHT"); sw && *sw) {
+                spanReranker.SetBlendWeight(std::strtof(sw, nullptr));
+            }
+            if (const char* sm = std::getenv("TEKITO_EVAL_SPAN_MARGIN"); sm && *sm) {
+                spanReranker.SetEscalateMargin(std::strtof(sm, nullptr));
+            }
+            if (const char* mode = std::getenv("TEKITO_EVAL_SPAN_MODE"); mode && *mode) {
+                const std::string_view mv(mode);
+                if (mv == "r2l" || mv == "R2L") spanReranker.SetScoringMode(tekito::japanese::SpanScoringMode::R2L);
+                else if (mv == "l2r" || mv == "L2R") spanReranker.SetScoringMode(tekito::japanese::SpanScoringMode::L2R);
+                else spanReranker.SetScoringMode(tekito::japanese::SpanScoringMode::Symmetric);
+            }
+            if (const char* mc = std::getenv("TEKITO_EVAL_SPAN_MAX_CANDS"); mc && *mc) {
+                spanReranker.SetMaxCandidates(static_cast<std::size_t>(std::strtoul(mc, nullptr, 10)));
+            }
+            if (const char* sc = std::getenv("TEKITO_EVAL_SPAN_CAP"); sc && *sc) {
+                spanReranker.SetCandidateScoreCap(std::strtof(sc, nullptr));
+            }
+            if (const char* ctx = std::getenv("TEKITO_EVAL_SPAN_CTX"); ctx && *ctx) {
+                spanReranker.SetMaxContextChars(static_cast<std::uint32_t>(std::strtoul(ctx, nullptr, 10)));
+            }
+        }
         tekito::japanese::KanaSlips slips;
         if (!slipsPack.empty() && !slips.Open(slipsPack)) {
             std::cerr << "could not open the slip finder at " << slipsPack.string() << "\n";
@@ -2049,7 +2080,7 @@ int main(int argc, char** argv) {
         }
         return RunKeys(matrix, dictionary, converter, keysCorpus, romaji, costs, showMisses, dumpPhrases, writeSentences, byPhrase,
                        useContext, loanwords.IsOpen() ? &loanwords : nullptr, reranker.IsOpen() ? &reranker : nullptr,
-                       slips.IsOpen() ? &slips : nullptr);
+                       spanReranker.IsOpen() ? &spanReranker : nullptr, slips.IsOpen() ? &slips : nullptr);
     }
     if (pack.empty() || corpus.empty()) {
         std::cerr << "usage: tekito_ja_eval --pack <dir> --corpus <japanese_eval.tsv> [--show-misses N]\n";

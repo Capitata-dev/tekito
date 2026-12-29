@@ -278,7 +278,7 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
             // The AI model reads the text before the caret as what the
             // sentence follows (it does not change while typing): kept in
             // memory only, and not read in a private window.
-            if (Composer().UsesAi() && !privateField_) {
+            if (Composer().UsesContext() && !privateField_) {
                 const std::wstring before = ReadSelectionContext(context, editCookie);
                 if (!before.empty()) Composer().SetTextBefore(before);
             }

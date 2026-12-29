@@ -23,6 +23,7 @@
 #include "Japanese/Dictionary/PostalCodes.h"
 #include "Japanese/Romaji/RomajiTable.h"
 #include "Japanese/Conversion/SentenceReranker.h"
+#include "Japanese/Conversion/SpanReranker.h"
 #include "Japanese/Conversion/Collocations.h"
 #include "Japanese/Conversion/EnglishTies.h"
 #include "Japanese/Conversion/Homophones.h"
@@ -77,6 +78,7 @@ struct JapaneseData {
     Collocations collocations;
     Homophones homophones;
     SentenceReranker reranker;
+    SpanReranker spanReranker;
     KanaSlips slips;
     Loanwords loanwords;
     KanjiSets kanjiSets;
@@ -140,6 +142,11 @@ const JapaneseData* ProcessJapaneseData() {
                                                           *table);
         }
         (void)loaded->reranker.Open(PackDirectory(L"japanese-reranker"));
+        // Tier-1 span reranker: prefer optional high-accuracy DLC pack when
+        // installed, otherwise fall back to the standard pack.
+        if (!loaded->spanReranker.Open(PackDirectory(L"japanese-span-strong"))) {
+            (void)loaded->spanReranker.Open(PackDirectory(L"japanese-span"));
+        }
         (void)loaded->slips.Open(PackDirectory(L"japanese-slips"));
         (void)loaded->loanwords.Open(PackDirectory(L"japanese-loanwords"));
         (void)loaded->loanwords.OpenEnglish(PackDirectory(L"japanese-english"));
@@ -299,6 +306,7 @@ void AttachJapaneseData(JapaneseComposer& composer) {
     composer.SetLoanwords(data && data->loanwords.IsOpen() ? &data->loanwords : nullptr);
     composer.SetRunTogether(data ? data->chunks.get() : nullptr);
     composer.SetSentenceReranker(data && data->reranker.IsOpen() ? &data->reranker : nullptr);
+    composer.SetSpanReranker(data && data->spanReranker.IsOpen() ? &data->spanReranker : nullptr);
     composer.SetKanaSlips(data && data->slips.IsOpen() ? &data->slips : nullptr);
     composer.SetKanjiSets(data && (!data->kanjiSets.Empty() || data->kanjiSets.HasVariants()) ? &data->kanjiSets : nullptr);
     // By its own name (macOS), as a product is (iCloud), or as English
