@@ -258,7 +258,7 @@ public:
     // The likeliest reading of written `text` (kanji and kana), from the
     // words it is made of; nothing when a kanji is in no word. Looks
     // through the whole dictionary, so it is for a key press, not typing.
-    [[nodiscard]] std::optional<ReadingGuess> ReadingOf(std::wstring_view text) const;
+    [[nodiscard]] std::optional<ReadingGuess> ReadingOf(std::wstring_view text, bool endOfSentence = true) const;
     // Whether `text` writes `reading` word by word: dictionary words read as
     // their part of the reading, kana as themselves, and other characters
     // (digits, letters, marks) as typed. An AI model's writing is taken
@@ -273,9 +273,12 @@ public:
     // Words whose reading starts with `reading` and is longer, likeliest
     // first. Readings shared by too many words to look through quickly give
     // nothing; typing on narrows them.
-    // The user's words come first.
+    // The user's words come first. When `includeExact` is true (used when
+    // expanding pending romaji consonants like "にほn" -> "にほん"), words
+    // whose reading equals `reading` are included alongside longer completions.
     [[nodiscard]] std::vector<Prediction> Predict(std::wstring_view reading, std::size_t limit,
-                                                  const JapaneseUserDictionary* user = nullptr) const;
+                                                  const JapaneseUserDictionary* user = nullptr,
+                                                  bool includeExact = false) const;
 
     static constexpr std::size_t kMaxCandidates = 40;
 

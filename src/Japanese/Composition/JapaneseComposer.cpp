@@ -462,7 +462,7 @@ std::uint16_t JapaneseComposer::ContextOf(std::wstring_view text) const {
     }
     const auto tail = text.substr(begin);
     if (tail == contextOfText_) return contextOfRight_;
-    const auto guess = converter_->ReadingOf(tail);
+    const auto guess = converter_->ReadingOf(tail, false);
     contextOfText_ = std::wstring(tail);
     contextOfRight_ = guess ? guess->right : 0;
     return contextOfRight_;

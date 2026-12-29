@@ -70,12 +70,25 @@ public:
     [[nodiscard]] std::size_t MaxCandidates() const noexcept override { return maxCandidates_; }
     [[nodiscard]] float CandidateScoreCap() const noexcept override { return candidateScoreCap_; }
     [[nodiscard]] SpanScoringMode ScoringMode() const noexcept { return scoringMode_; }
+    [[nodiscard]] std::size_t MaxQueries() const noexcept { return maxQueries_; }
+    [[nodiscard]] float LengthBonus() const noexcept { return lengthBonus_; }
+    [[nodiscard]] float ContextContrast() const noexcept { return cadBeta_; }
+    [[nodiscard]] float ContextContrastCap() const noexcept { return cadCap_; }
     void SetBlendWeight(float weight) noexcept { blendWeight_ = weight; }
     void SetEscalateMargin(float margin) noexcept { escalateMargin_ = margin; }
     void SetMaxContextChars(std::uint32_t chars) noexcept { maxCtxChars_ = chars; }
     void SetMaxCandidates(std::size_t maxCands) noexcept { maxCandidates_ = maxCands; }
     void SetCandidateScoreCap(float cap) noexcept { candidateScoreCap_ = cap; }
     void SetScoringMode(SpanScoringMode mode) noexcept { scoringMode_ = mode; }
+    void SetMaxQueries(std::size_t maxQ) noexcept { maxQueries_ = maxQ; }
+    void SetLengthBonus(float bonus) noexcept { lengthBonus_ = bonus; }
+    // Context-Aware Decoding (CAD): when preceding context is present, adds
+    // `beta * ramp * clamp(score(with_ctx) - score(no_ctx), -cap, +cap)` to
+    // counter triple-counted unigram frequency priors on context-dependent words.
+    void SetContextContrast(float beta, float cap = 4.0f) noexcept {
+        cadBeta_ = beta;
+        cadCap_ = cap;
+    }
 
     // Model metadata (for diagnostics / tests).
     [[nodiscard]] std::uint32_t Layers() const noexcept { return layers_; }
@@ -173,6 +186,10 @@ private:
     float escalateMargin_{2.0f};
     std::size_t maxCandidates_{6};
     float candidateScoreCap_{6.0f};
+    std::size_t maxQueries_{0};  // 0 = unlimited
+    float lengthBonus_{0.0f};    // optional per-token ΔL adjustment (default 0.0)
+    float cadBeta_{0.8f};        // Context-Aware Decoding weight when context is present
+    float cadCap_{3.5f};         // per-candidate CAD clamp (nats)
     SpanScoringMode scoringMode_{SpanScoringMode::Symmetric};
 
     // Mapped weight pointers
@@ -198,9 +215,18 @@ private:
     std::vector<float> localCos_;
     std::vector<float> localSin_;
 
+    [[nodiscard]] bool IsByteOrUnk(std::uint32_t id) const noexcept {
+        if (id == unkId_) return true;
+        if (id < byteIdMin_) return false;
+        const std::size_t off = static_cast<std::size_t>(id - byteIdMin_);
+        return off < byteIdMask_.size() && byteIdMask_[off] != 0;
+    }
+
     // Tokenizer lookup pointing directly into piecesFile_ mmap
     std::unordered_map<std::string_view, PieceInfo, StringViewHash, std::equal_to<>> pieces_;
     std::array<std::uint32_t, 256> byteIds_{};
+    std::uint32_t byteIdMin_{0xFFFFFFFFu};
+    std::vector<std::uint8_t> byteIdMask_;
     std::size_t maxPieceBytes_{0};
 };
 
