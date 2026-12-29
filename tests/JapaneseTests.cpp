@@ -5575,6 +5575,67 @@ void TestDisplayCurationAndJourneys(const RomajiTable& table, const MiniPack& pa
     }
 }
 
+void TestMixPunctuationAndRegressionFixes(const RomajiTable& table, const MiniPack& pack) {
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    struct TechWords final : tekito::IFrequencyProvider {
+        double Score(std::wstring_view word) const noexcept override {
+            if (word == L"github" || word == L"slack") return 4.0;
+            if (word == L"microsoft") return 4.5;
+            return 0.0;
+        }
+    } words;
+    tekito::japanese::ChunkJudge judge(table, converter, nullptr, words, nullptr);
+    UseTestWeights(judge);
+
+    // 1. Run-together Japanese + English containing clause commas must split
+    //    and convert instead of being misclassified as a literal ASCII token.
+    {
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        mix.SetRunTogether(&judge);
+        mix.SetSentenceStart(true);
+        Type(mix, L"watashinogithubha,nakanodesu.");
+        mix.Convert();
+        const std::wstring out = mix.Commit();
+        Require(out.find(L"私") != std::wstring::npos, "Mix comma run-together converts leading Japanese");
+        Require(out.find(L"github") != std::wstring::npos || out.find(L"GitHub") != std::wstring::npos,
+                "Mix comma run-together keeps embedded English word");
+        Require(out.find(L"、") != std::wstring::npos, "Mix comma run-together converts comma to Japanese bouten");
+        Require(out.find(L"中野") != std::wstring::npos, "Mix comma run-together converts trailing Japanese clause");
+    }
+
+    // 2. Technical identifiers with dots/slashes/underscores still stay literal ASCII.
+    {
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        mix.SetRunTogether(&judge);
+        for (const std::wstring_view token : {L"github.com", L"foo_bar", L"src/main.cpp"}) {
+            mix.Clear();
+            mix.ForgetContext();
+            Type(mix, token);
+            mix.Convert();
+            RequireText(mix.Commit(), std::wstring(token), "technical ASCII identifier stays literal");
+        }
+    }
+
+    // 3. Clause with comma + embedded capital English word must also convert
+    //    instead of TypedWithCapitals forcing the entire sentence into ASCII.
+    {
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        mix.SetRunTogether(&judge);
+        mix.SetSentenceStart(true);
+        Type(mix, L"watashino,Slackdesu.");
+        mix.Convert();
+        const std::wstring out = mix.Commit();
+        Require(out.find(L"私") != std::wstring::npos && out.find(L"、") != std::wstring::npos,
+                "Mix comma + capital English converts Japanese clauses cleanly");
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -5632,6 +5693,7 @@ int main(int argc, char** argv) {
     TestVerticalKeys(*table, *pack);
     TestAllFullWidth(*table, *pack);
     TestDisplayCurationAndJourneys(*table, *pack);
+    TestMixPunctuationAndRegressionFixes(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

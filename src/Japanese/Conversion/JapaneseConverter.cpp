@@ -1604,9 +1604,16 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
             // How much closer to the topic a candidate must be than the first.
             constexpr double kTopicMargin = 0.1;
             TopicVectors::Topic around;
+            constexpr std::size_t kTopicWindowPhrases = 6;
+            const auto inTopicWindow = [&](std::size_t where) noexcept {
+                if (where == spans.size()) return true;  // preceding sentence context
+                if (where == spanIndex) return false;
+                const std::size_t dist = where > spanIndex ? where - spanIndex : spanIndex - where;
+                return dist <= kTopicWindowPhrases;
+            };
             if (vectors_ && weights_.costPerVector > 0) {
                 for (const auto& [where, word] : sentenceWords) {
-                    if (where != spanIndex) vectors_->Add(around, word);
+                    if (inTopicWindow(where)) vectors_->Add(around, word);
                 }
             }
             for (std::size_t c = 0; c < phrase.candidates.size() && c < heads.size() && c < kTopicCandidates; ++c) {
@@ -1627,7 +1634,11 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                         }
                     }
                     for (const auto& [where, word] : sentenceWords) {
-                        if (where == spanIndex || word == head) continue;
+                        if (!inTopicWindow(where) || word == head) continue;
+                        if (where < spans.size() &&
+                            (word.find(head) != std::wstring::npos || head.find(word) != std::wstring::npos)) {
+                            continue;
+                        }
                         if (const auto tie = model_->Topic(head, word)) strongest = std::max(strongest, *tie);
                     }
                 }
@@ -1690,7 +1701,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                             }
                         };
                         for (std::size_t s = 0; s < spanRuns.size(); ++s) {
-                            if (s == spanIndex) continue;
+                            if (!inTopicWindow(s)) continue;
                             for (const auto& run : spanRuns[s]) weigh(run);
                         }
                         for (const auto& run : beforeRuns) weigh(run);
@@ -1717,7 +1728,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                             }
                         };
                         for (std::size_t s = 0; s < spanRuns.size(); ++s) {
-                            if (s == spanIndex) continue;
+                            if (!inTopicWindow(s)) continue;
                             for (const auto& run : spanRuns[s]) weigh(run);
                         }
                         for (const auto& run : beforeRuns) weigh(run);
@@ -1730,17 +1741,27 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 // self-occurrences of the candidate from `around` so a word
                 // repeated from another phrase never receives a fake self-dot
                 // similarity over a distinct homophone (紹介/照会, 橋/端).
+                // Never shatter a longer single-word head (e.g. 格子戸) into a
+                // shorter multi-word fragment (行使 + 度) via topic similarity.
                 double close = 0.0;
                 if (vectors_ && weights_.costPerVector > 0 && around.words >= 2 && c > 0 && !heads[c].empty() &&
                     !heads.front().empty()) {
                     const auto closenessWithoutSelf = [&](const std::wstring& target) -> std::optional<double> {
+                        const auto overlaps = [&](std::size_t where, const std::wstring& word) {
+                            if (word == target) return true;
+                            if (where < spans.size()) {
+                                return word.find(target) != std::wstring::npos ||
+                                       target.find(word) != std::wstring::npos;
+                            }
+                            return false;
+                        };
                         const bool selfPresent = std::any_of(sentenceWords.begin(), sentenceWords.end(), [&](const auto& sw) {
-                            return sw.first != spanIndex && sw.second == target;
+                            return inTopicWindow(sw.first) && overlaps(sw.first, sw.second);
                         });
                         if (!selfPresent) return vectors_->Closeness(around, target);
                         TopicVectors::Topic without;
                         for (const auto& [where, word] : sentenceWords) {
-                            if (where != spanIndex && word != target) vectors_->Add(without, word);
+                            if (inTopicWindow(where) && !overlaps(where, word)) vectors_->Add(without, word);
                         }
                         return without.words >= 2 ? vectors_->Closeness(without, target) : std::nullopt;
                     };

@@ -77,6 +77,34 @@ bool HasArabicDateTimeCounter(std::wstring_view text) noexcept {
     return false;
 }
 
+// Detects ungrammatical transitive suru-verb self-objects where the exact same
+// 2+ character kanji compound is repeated across を (e.g. "公開を公開している",
+// "後悔を後悔している", "確認を確認する"). Zero occurrences across 19k+ gold
+// Japanese sentences; directly counters neural LM copy-head repetition bias.
+bool HasRedundantSuruSelfObject(std::wstring_view text) noexcept {
+    const auto isKanji = [](wchar_t c) noexcept {
+        return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
+    };
+    const auto isSuruStem = [](wchar_t c) noexcept {
+        return c == L'し' || c == L'す' || c == L'さ' || c == L'せ' || c == L'で';
+    };
+    for (std::size_t pos = 2; pos + 3 < text.size(); ++pos) {
+        if (text[pos] != L'を') continue;
+        std::size_t start = pos;
+        while (start > 0 && isKanji(text[start - 1])) --start;
+        const std::size_t runLen = pos - start;
+        if (runLen < 2) continue;
+        // Check suffix of the kanji run before を (length 2..runLen) repeating
+        // right after を followed by a suru-verb conjugation stem.
+        for (std::size_t len = 2; len <= runLen; ++len) {
+            if (pos + 1 + len >= text.size()) break;
+            if (!isSuruStem(text[pos + 1 + len])) continue;
+            if (text.substr(pos - len, len) == text.substr(pos + 1, len)) return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 // A text as the sentence model reads it: its numbers in kanji, as its text
@@ -648,6 +676,32 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
     std::vector<std::pair<double, double>> scored;
     std::size_t chosen = reranker_->Choose(checked, byCost, wholePenalty_, RerankerContext(),
                                            keepFeatures_ || weighed ? &scored : nullptr, &rerankerMemory_);
+    if (!weighed && !checked.empty()) {
+        const auto textAt = [&](std::size_t idx) -> const std::wstring& {
+            return idx < byCost ? sentences[idx] : sentences[combined + idx - byCost];
+        };
+        if (chosen < checked.size() && HasRedundantSuruSelfObject(textAt(chosen))) {
+            std::vector<std::pair<double, double>> unweighedScores;
+            if (scored.empty()) {
+                (void)reranker_->Choose(checked, byCost, wholePenalty_, RerankerContext(), &unweighedScores,
+                                        &rerankerMemory_);
+            }
+            const auto& sc = scored.empty() ? unweighedScores : scored;
+            if (sc.size() == checked.size()) {
+                double bestS = -std::numeric_limits<double>::infinity();
+                std::size_t bestIdx = chosen;
+                for (std::size_t k = 0; k < checked.size(); ++k) {
+                    if (HasRedundantSuruSelfObject(textAt(k))) continue;
+                    const double s = sc[k].first + sc[k].second;
+                    if (s > bestS) {
+                        bestS = s;
+                        bestIdx = k;
+                    }
+                }
+                chosen = bestIdx;
+            }
+        }
+    }
     if (!weighed && chosen != 0 && chosen < checked.size()) {
         const auto& pick = chosen < byCost ? sentences[chosen] : sentences[combined + chosen - byCost];
         if (KeepsTopic(sentences[0], pick)) chosen = 0;
@@ -997,6 +1051,9 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
             // check chose by.
             const bool baseHasMixedDate = !lastCheckedSentences_.shown.empty() &&
                                           HasMixedNumeralDateStyle(lastCheckedSentences_.shown[0]);
+            const bool anyNonRedundantSuru =
+                std::any_of(lastCheckedSentences_.shown.begin(), lastCheckedSentences_.shown.end(),
+                            [](const std::wstring& s) { return !HasRedundantSuruSelfObject(s); });
             std::vector<double> tier0Scores(features.size(), 0.0);
             double top1 = -std::numeric_limits<double>::infinity();
             double top2 = -std::numeric_limits<double>::infinity();
@@ -1006,12 +1063,29 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                     HasMixedNumeralDateStyle(lastCheckedSentences_.shown[k])) {
                     s -= 6.0;
                 }
+                if (anyNonRedundantSuru && k < lastCheckedSentences_.shown.size() &&
+                    HasRedundantSuruSelfObject(lastCheckedSentences_.shown[k])) {
+                    s -= 6.0;
+                }
                 tier0Scores[k] = s;
                 if (s > top1) {
                     top2 = top1;
                     top1 = s;
                 } else if (s > top2) {
                     top2 = s;
+                }
+            }
+            // Re-evaluate Tier-0 winner after structural penalties (e.g. when
+            // candidate 0 itself had a redundant XをXしている self-object).
+            if (anyNonRedundantSuru && !lastCheckedSentences_.shown.empty() &&
+                HasRedundantSuruSelfObject(lastCheckedSentences_.shown[0])) {
+                double adjBest = tier0Scores[0] + w.margin;
+                chosen = 0;
+                for (std::size_t k = 1; k < features.size(); ++k) {
+                    if (tier0Scores[k] > adjBest) {
+                        adjBest = tier0Scores[k];
+                        chosen = k;
+                    }
                 }
             }
             // Tier-1 contextual span reranker cascade: invoked when Tier-0's
@@ -1045,11 +1119,15 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                 selected.reserve(std::min(features.size(), maxSpanCands));
                 selected.push_back(order[0]);
                 const bool topHasMixedDate = HasMixedNumeralDateStyle(lastCheckedSentences_.shown[order[0]]);
+                const bool topHasRedundantSuru = HasRedundantSuruSelfObject(lastCheckedSentences_.shown[order[0]]);
                 const bool topHasArabicDateTime = HasArabicDateTimeCounter(lastCheckedSentences_.shown[order[0]]);
                 const std::wstring& topRead = lastCheckedSentences_.read[order[0]];
                 for (std::size_t i = 1; i < order.size() && selected.size() < maxSpanCands; ++i) {
                     const std::size_t candIdx = order[i];
                     if (!topHasMixedDate && HasMixedNumeralDateStyle(lastCheckedSentences_.shown[candIdx])) {
+                        continue;
+                    }
+                    if (!topHasRedundantSuru && HasRedundantSuruSelfObject(lastCheckedSentences_.shown[candIdx])) {
                         continue;
                     }
                     // Keep Tier-0's Arabic date/time counter (e.g. 3日間, 8月1日)

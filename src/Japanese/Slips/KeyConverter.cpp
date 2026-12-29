@@ -138,10 +138,16 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     const std::size_t n = keys.size();
     if (n < kShortestKeys || costs_.perNat <= 0) return std::nullopt;
     // A slip in a word starting at key `at`: dearer early, cheaper late.
+    // DroppedConsonant rewrites a clean vowel-initial syllable (e.g. あくもん
+    // -> がくもん) with no unreadable leftover letter, so keep its full
+    // earlyPercent cost mid-sentence instead of discounting down to 3.85 nats.
     const auto SlipCost = [&](std::size_t at, KeySlipKind kind) {
         const std::int64_t percent =
-            costs_.earlyPercent +
-            (costs_.latePercent - costs_.earlyPercent) * static_cast<std::int64_t>(at) / static_cast<std::int64_t>(n);
+            kind == KeySlipKind::DroppedConsonant
+                ? costs_.earlyPercent
+                : costs_.earlyPercent +
+                      (costs_.latePercent - costs_.earlyPercent) * static_cast<std::int64_t>(at) /
+                          static_cast<std::int64_t>(n);
         return static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * costs_.slips.Cost(kind)) * percent / 100;
     };
     const std::uint16_t unknown = dictionary_.UnknownId();

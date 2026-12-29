@@ -326,6 +326,7 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
             bool hasDigit = false;
             bool hasHyphen = false;
             bool hasTechSep = false;
+            bool hasSentencePunct = false;
             bool hasOtherSymbol = false;
             for (std::size_t i = 0; i < keys.size(); ++i) {
                 const wchar_t c = keys[i];
@@ -339,6 +340,8 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
                     hasTechSep = true;
                 } else if (c == L'@' && i + 1 < keys.size() && keys[i + 1] >= L'a' && keys[i + 1] <= L'z') {
                     hasTechSep = true;
+                } else if (c == L',' || c == L'.' || c == L'!' || c == L'?') {
+                    hasSentencePunct = true;
                 } else if (c != L'\'') {
                     hasOtherSymbol = true;
                 }
@@ -348,12 +351,48 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
                 judgement.word = true;
                 return judgement;
             }
-            if (hasAlpha && (hasOtherSymbol || (hasHyphen && hasDigit))) {
+            if (hasAlpha && (hasOtherSymbol || hasSentencePunct || (hasHyphen && hasDigit))) {
                 if (hasHyphen && hasDigit && forms_) {
                     if (const auto own = OwnForm(keys); own && !own->japaneseOnly) {
                         judgement.english = true;
                         judgement.word = true;
                         judgement.written = own->written;
+                        return judgement;
+                    }
+                }
+                // A run-together Japanese+English sentence containing clause
+                // punctuation (e.g. "gijirokuhaslack...,gokakunin...") must
+                // leave word=false so MixComposer::TakeChunk hands it to
+                // RunTogetherEnglish() instead of committing literal ASCII.
+                if (!hasOtherSymbol && hasSentencePunct && !(hasHyphen && hasDigit)) {
+                    bool allMixedOrKana = true;
+                    bool anySplit = false;
+                    std::size_t segStart = 0;
+                    while (segStart < keys.size() && allMixedOrKana) {
+                        std::size_t segEnd = keys.find_first_of(L".,!?", segStart);
+                        if (segEnd == std::wstring_view::npos) segEnd = keys.size();
+                        if (segEnd > segStart) {
+                            const auto seg = keys.substr(segStart, segEnd - segStart);
+                            bool segKana = true;
+                            for (const auto& token : ReadRomaji(table_, seg)) {
+                                if (token.leftover) {
+                                    segKana = false;
+                                    break;
+                                }
+                            }
+                            if (!segKana) {
+                                if (Split(seg)) {
+                                    anySplit = true;
+                                } else {
+                                    allMixedOrKana = false;
+                                }
+                            }
+                        }
+                        segStart = segEnd < keys.size() ? segEnd + 1 : keys.size();
+                    }
+                    if (allMixedOrKana && anySplit) {
+                        judgement.english = true;
+                        judgement.word = false;
                         return judgement;
                     }
                 }
@@ -987,8 +1026,12 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
             bool known = (length >= kShortestWord && english_.Score(word) >= thresholds_.knownWord) ||
                          (foreign && english_.Score(word) >= thresholds_.knownWord - kForeignBy) ||
                          unreadableShort;
-            // A name written by its own name (Figma, Qiita, JSON).
+            // A name written by its own name (Figma, Qiita, JSON), or a known
+            // product/software name (Prometheus, Terraform) that romaji cannot read.
             if (!known && forms_ && word.size() >= 3 && OwnForm(std::wstring(word))) known = true;
+            if (!known && productNames_ && word.size() >= 4 && !kanaOf(word)) {
+                if (const auto prod = productNames_->Find(word); prod && !prod->offered) known = true;
+            }
             if (!known && names_) {
                 for (const auto& spelling : names_->ForEnglish(word, 1)) {
                     const bool capitals = std::any_of(spelling.english.begin() + 1, spelling.english.end(),

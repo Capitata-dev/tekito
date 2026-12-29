@@ -39,8 +39,14 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
             }
             // A capital typed in it: English, as typed (I, Have), or as the
             // name is written when only its first letter was (Github: GitHub).
+            // Skip when the chunk is a run-together mixed clause with sentence
+            // punctuation (e.g. "noshiyoushowo,shiyounoPCdeshiyoushita.") that
+            // splits cleanly into Japanese + English.
             bool userFormApplied = false;
-            if (const auto typed = TypedWithCapitals(std::wstring_view(keys).substr(0, word))) {
+            const auto wordKeys = std::wstring_view(keys).substr(0, word);
+            const bool mixedClauseWithPunct =
+                chunk->english && !chunk->word && wordKeys.find_first_of(L".,!?") != std::wstring_view::npos;
+            if (const auto typed = !mixedClauseWithPunct ? TypedWithCapitals(wordKeys) : std::nullopt) {
                 const bool firstOnly = std::none_of(typed->begin() + 1, typed->end(),
                                                     [](wchar_t c) { return c >= L'A' && c <= L'Z'; });
                 const bool named = chunk->english && std::any_of(chunk->written.begin() + 1, chunk->written.end(),
@@ -51,7 +57,7 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
                 chunk->meant.clear();
             } else if (englishSpelling_) {
                 // User dictionary casing overrides built-in written-forms (e.g. api -> Api or protected api).
-                if (const auto userForm = englishSpelling_->UserForm(std::wstring_view(keys).substr(0, word))) {
+                if (const auto userForm = englishSpelling_->UserForm(wordKeys)) {
                     chunk->written = *userForm;
                     chunk->english = true;
                     chunk->word = true;
