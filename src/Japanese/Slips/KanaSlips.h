@@ -61,11 +61,15 @@ private:
         std::size_t count{0};
         // Contiguous [first, end) range in `codes` for each leading character id (0..127).
         std::array<std::pair<std::uint32_t, std::uint32_t>, 128> firstRange{};
+        // For order >= 3: contiguous [first, end) range for each leading 2-char pair
+        // (id0 * 128 + id1, 16384 buckets -> ~500 entries/bucket instead of ~50,000).
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> pairRange;
     };
     [[nodiscard]] std::vector<std::uint8_t> Ids(std::wstring_view kana) const;
     // ln P(ids[at] | the ids before it), at >= 1 (ids[0] is <s>).
     [[nodiscard]] double Contribution(const std::uint8_t* ids, std::size_t at) const;
-    [[nodiscard]] std::size_t Find(const Order& order, std::uint32_t code, std::uint8_t firstId) const;
+    [[nodiscard]] std::size_t Find(const Order& order, std::uint32_t code, std::uint8_t firstId,
+                                   std::uint8_t secondId = 0) const;
 
     MappedFile file_;
     std::uint32_t chars_{0}, order_{0}, embed_{0}, hidden_{0};
@@ -74,12 +78,17 @@ private:
     const float* embedding_{nullptr};
     const std::int8_t* inputWeights_{nullptr};
     const float* inputScale_{nullptr};
+    std::vector<std::int32_t> inputBias_;
     const std::int8_t* hiddenWeights_{nullptr};
     const float* hiddenScale_{nullptr};
+    std::vector<std::int32_t> hiddenBias_;
     const float* bias_{nullptr};
     const std::int8_t* output_{nullptr};
     const float* outputScale_{nullptr};
     const float* outputBias_{nullptr};
+    std::vector<std::int32_t> outputBiasVnni_;
+    double maxLogProb_{0.0};
+    double unknownMaxProb_{-20.0};
 };
 
 }  // namespace tekito::japanese

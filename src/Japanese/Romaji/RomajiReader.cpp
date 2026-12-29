@@ -42,11 +42,12 @@ void ReadRomajiKey(const RomajiTable* table, std::wstring& pending, wchar_t key,
     // ends; the bound only guards against a malformed table.
     for (int guard = 0; guard < 64; ++guard) {
         pending.push_back(key);
-        if (table->HasLongerInput(pending)) return;
-        if (const RomajiRule* rule = table->Find(pending)) {
-            const std::size_t kept = pending.ends_with(rule->pending) ? rule->pending.size() : 0;
-            Emit(out, pending.substr(0, pending.size() - kept), rule->output);
-            pending = rule->pending;
+        const auto hit = table->Lookup(pending);
+        if (hit.hasLonger) return;
+        if (hit.rule) {
+            const std::size_t kept = pending.ends_with(hit.rule->pending) ? hit.rule->pending.size() : 0;
+            Emit(out, pending.substr(0, pending.size() - kept), hit.rule->output);
+            pending = hit.rule->pending;
             return;
         }
         pending.pop_back();
@@ -106,10 +107,11 @@ void ReadRomajiKana(const RomajiTable& table, std::wstring_view keys, std::wstri
     const auto readKey = [&](auto&& self, auto&& flush, wchar_t key) -> void {
         for (int guard = 0; guard < 64; ++guard) {
             pending.push_back(key);
-            if (table.HasLongerInput(pending)) return;
-            if (const RomajiRule* rule = table.Find(pending)) {
-                out += rule->output;
-                pending = rule->pending;
+            const auto hit = table.Lookup(pending);
+            if (hit.hasLonger) return;
+            if (hit.rule) {
+                out += hit.rule->output;
+                pending = hit.rule->pending;
                 return;
             }
             pending.pop_back();
@@ -172,12 +174,13 @@ void ReadRomajiReadable(const RomajiTable& table, std::wstring_view keys,
         if (stopped) return;
         for (int guard = 0; guard < 64; ++guard) {
             pending.push_back(key);
-            if (table.HasLongerInput(pending)) return;
-            if (const RomajiRule* rule = table.Find(pending)) {
-                const std::size_t kept = pending.ends_with(rule->pending) ? rule->pending.size() : 0;
+            const auto hit = table.Lookup(pending);
+            if (hit.hasLonger) return;
+            if (hit.rule) {
+                const std::size_t kept = pending.ends_with(hit.rule->pending) ? hit.rule->pending.size() : 0;
                 const std::size_t used = pending.size() - kept;
-                pending = rule->pending;
-                emit(used, rule->output);
+                pending = hit.rule->pending;
+                emit(used, hit.rule->output);
                 return;
             }
             pending.pop_back();

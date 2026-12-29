@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -25,6 +27,12 @@ public:
     // Reads romaji.tsv from the pack directory; nullptr if it is missing.
     [[nodiscard]] static std::unique_ptr<RomajiTable> Load(const std::filesystem::path& packDirectory);
 
+    struct LookupResult {
+        const RomajiRule* rule{nullptr};
+        bool hasLonger{false};
+    };
+
+    [[nodiscard]] LookupResult Lookup(std::wstring_view keys) const noexcept;
     [[nodiscard]] const RomajiRule* Find(std::wstring_view keys) const;
     // Whether some input longer than `keys` starts with it, so more keys
     // could still complete a row.
@@ -59,11 +67,22 @@ public:
     [[nodiscard]] static std::vector<Change> ParseTable(const std::filesystem::path& file);
 
 private:
+    struct TrieNode {
+        std::array<std::int16_t, 128> child{};
+        std::int32_t ruleIdx{-1};
+        bool hasLonger{false};
+        TrieNode() noexcept { child.fill(-1); }
+    };
+
     void Index();
 
     std::map<std::wstring, RomajiRule, std::less<>> rules_;
     std::map<std::wstring, RomajiRule, std::less<>> packRules_;
     std::map<std::wstring, std::wstring, std::less<>> keysForKana_;
+    // Flat L1-resident ASCII trie for O(len) single-pass Lookup() (copy/move-safe via indices).
+    std::vector<TrieNode> asciiTrie_;
+    std::vector<RomajiRule> flatRules_;
+    bool allAsciiKeys_{true};
 };
 
 }  // namespace tekito::japanese

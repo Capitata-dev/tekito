@@ -67,6 +67,12 @@ RomajiTable RomajiTable::FromTsv(std::wstring_view text) {
 
 void RomajiTable::Index() {
     keysForKana_.clear();
+    asciiTrie_.clear();
+    flatRules_.clear();
+    allAsciiKeys_ = true;
+    asciiTrie_.emplace_back();  // root = 0
+    flatRules_.reserve(rules_.size());
+
     // For each kana the shortest spelling; among equally short ones, the
     // usual one rather than an alternative ("ka", not "ca"; "a", not "xa").
     const auto alternative = [](std::wstring_view keys) {
@@ -78,9 +84,44 @@ void RomajiTable::Index() {
         return a < b;
     };
     for (const auto& [keys, rule] : rules_) {
-        if (!rule.pending.empty()) continue;
-        auto [it, inserted] = keysForKana_.try_emplace(rule.output, keys);
-        if (!inserted && better(keys, it->second)) it->second = keys;
+        if (!rule.pending.empty()) {
+            // Still index pending rules in the ASCII trie!
+        } else {
+            auto [it, inserted] = keysForKana_.try_emplace(rule.output, keys);
+            if (!inserted && better(keys, it->second)) it->second = keys;
+        }
+        bool ascii = !keys.empty();
+        for (const wchar_t c : keys) {
+            if (static_cast<std::uint32_t>(c) >= 128u) {
+                ascii = false;
+                break;
+            }
+        }
+        if (!ascii) {
+            allAsciiKeys_ = false;
+            continue;
+        }
+        std::size_t node = 0;
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            const std::size_t ch = static_cast<std::size_t>(keys[i]);
+            asciiTrie_[node].hasLonger = true;
+            std::int16_t next = asciiTrie_[node].child[ch];
+            if (next < 0) {
+                if (asciiTrie_.size() >= 32767) {
+                    allAsciiKeys_ = false;
+                    node = SIZE_MAX;
+                    break;
+                }
+                next = static_cast<std::int16_t>(asciiTrie_.size());
+                asciiTrie_[node].child[ch] = next;
+                asciiTrie_.emplace_back();
+            }
+            node = static_cast<std::size_t>(next);
+        }
+        if (node != SIZE_MAX) {
+            asciiTrie_[node].ruleIdx = static_cast<std::int32_t>(flatRules_.size());
+            flatRules_.push_back(rule);
+        }
     }
 }
 
@@ -234,15 +275,36 @@ std::unique_ptr<RomajiTable> RomajiTable::Load(const std::filesystem::path& pack
     return table;
 }
 
+RomajiTable::LookupResult RomajiTable::Lookup(std::wstring_view keys) const noexcept {
+    if (allAsciiKeys_ && !asciiTrie_.empty()) {
+        std::size_t node = 0;
+        for (const wchar_t c : keys) {
+            const std::uint32_t uc = static_cast<std::uint32_t>(c);
+            if (uc >= 128u) return {nullptr, false};
+            const std::int16_t next = asciiTrie_[node].child[uc];
+            if (next < 0) return {nullptr, false};
+            node = static_cast<std::size_t>(next);
+        }
+        const auto& n = asciiTrie_[node];
+        return {n.ruleIdx >= 0 ? &flatRules_[static_cast<std::size_t>(n.ruleIdx)] : nullptr, n.hasLonger};
+    }
+    const auto it = rules_.lower_bound(keys);
+    const RomajiRule* rule = nullptr;
+    auto next = it;
+    if (it != rules_.end() && it->first == keys) {
+        rule = &it->second;
+        ++next;
+    }
+    const bool hasLonger = next != rules_.end() && next->first.starts_with(keys);
+    return {rule, hasLonger};
+}
+
 const RomajiRule* RomajiTable::Find(std::wstring_view keys) const {
-    const auto it = rules_.find(keys);
-    return it == rules_.end() ? nullptr : &it->second;
+    return Lookup(keys).rule;
 }
 
 bool RomajiTable::HasLongerInput(std::wstring_view keys) const {
-    auto it = rules_.lower_bound(keys);
-    if (it != rules_.end() && it->first == keys) ++it;
-    return it != rules_.end() && it->first.starts_with(keys);
+    return Lookup(keys).hasLonger;
 }
 
 std::wstring RomajiTable::KeysFor(std::wstring_view kana) const {
