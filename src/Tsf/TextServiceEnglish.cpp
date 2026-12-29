@@ -32,6 +32,7 @@ KeyInput KeyInputFor(const EnglishInput& english) {
     input.character = english.character;
     input.punctuationRole = english.punctuationRole;
     input.candidateIndex = english.candidateIndex;
+    input.commitCandidate = english.commitCandidate;
     return input;
 }
 
@@ -59,6 +60,7 @@ std::optional<EnglishInput> EnglishInputFor(const KeyInput& input) {
     english.character = input.character;
     english.punctuationRole = input.punctuationRole;
     english.candidateIndex = input.candidateIndex;
+    english.commitCandidate = input.commitCandidate;
     return english;
 }
 
@@ -97,8 +99,8 @@ public:
     bool ReplaceBeforeCaret(std::size_t count, const std::wstring& text) override {
         return Worked(ReplaceTrailingWhitespaceAtSelection(context_, cookie_, count, text));
     }
-    void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
-        service_.ReplaceBeforeCaret(context_, cookie_, shown, typed);
+    bool RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+        return service_.ReplaceBeforeCaret(context_, cookie_, shown, typed);
     }
     bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& text) override {
         return service_.ReplaceBeforeComposition(cookie_, shown, text);
@@ -229,9 +231,10 @@ HRESULT TextService::HandleKeyInEditSessionCore(ITfContext* context, TfEditCooki
             candidateAnchor_ = anchor;
             hasCandidateAnchor_ = true;
             candidateWindow_.SetVertical(verticalWriting_);
+            const bool showNumbers = userSettings_.candidateNumberKeys && english_.Machine().IsCandidateNavigationActive();
             candidateWindow_.Show(anchor, EnglishRows(), english_.Machine().SelectedIndex(), english_.Machine().PageStart(),
                                   english_.Machine().VisibleCount(), SelectedEnglishMeaning(), {}, 0, english_.Machine().PageIndex(),
-                                  english_.Machine().PageCount());
+                                  english_.Machine().PageCount(), showNumbers);
         }
         return S_OK;
     }
@@ -327,13 +330,13 @@ std::wstring TextService::CommitContext(ITfContext* context, TfEditCookie editCo
     return typedTail_;
 }
 
-void TextService::ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCookie, const std::wstring& shown,
+bool TextService::ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCookie, const std::wstring& shown,
                                      const std::wstring& typed) {
     TF_SELECTION selection{};
     ULONG fetched = 0;
     if (FAILED(context->GetSelection(editCookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) || fetched != 1 ||
         !selection.range) {
-        return;
+        return false;
     }
     ComPtr<ITfRange> range;
     range.Attach(selection.range);
@@ -342,9 +345,28 @@ void TextService::ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCooki
     if (FAILED(range->Collapse(editCookie, TF_ANCHOR_START)) ||
         FAILED(range->ShiftStart(editCookie, -length, &moved, nullptr)) || moved != -length ||
         ReadRangeText(range.Get(), editCookie) != shown) {
-        return;
+        return false;
     }
-    (void)range->SetText(editCookie, 0, typed.c_str(), static_cast<LONG>(typed.size()));
+    if (FAILED(range->SetText(editCookie, 0, typed.c_str(), static_cast<LONG>(typed.size())))) {
+        return false;
+    }
+    // Collapse and explicitly update the selection to the end of `typed`:
+    // Chromium's TSFTextStore::SetText leaves the replaced span selected, so
+    // failing to collapse would cause subsequent typing to overwrite it.
+    if (SUCCEEDED(range->Collapse(editCookie, TF_ANCHOR_END))) {
+        TF_SELECTION nextSelection{};
+        nextSelection.range = range.Get();
+        nextSelection.style.ase = TF_AE_END;
+        nextSelection.style.fInterimChar = FALSE;
+        (void)context->SetSelection(editCookie, 1, &nextSelection);
+    }
+    if (!privateField_) {
+        if (typedTail_.ends_with(shown)) {
+            typedTail_.erase(typedTail_.size() - shown.size());
+        }
+        NoteTyped(typed);
+    }
+    return true;
 }
 
 bool TextService::ReplaceBeforeComposition(TfEditCookie editCookie, const std::wstring& shown,
@@ -360,7 +382,19 @@ bool TextService::ReplaceBeforeComposition(TfEditCookie editCookie, const std::w
         ReadRangeText(before.Get(), editCookie) != shown) {
         return false;
     }
-    return SUCCEEDED(before->SetText(editCookie, 0, text.c_str(), static_cast<LONG>(text.size())));
+    if (FAILED(before->SetText(editCookie, 0, text.c_str(), static_cast<LONG>(text.size())))) return false;
+    // Restore selection to the end of the active composition so Chromium's
+    // TSFTextStore::SetText does not leave `before` selected.
+    ComPtr<ITfContext> context;
+    if (SUCCEEDED(composition_->GetRange(range.Put())) && SUCCEEDED(range->GetContext(context.Put())) &&
+        SUCCEEDED(range->Collapse(editCookie, TF_ANCHOR_END))) {
+        TF_SELECTION selection{};
+        selection.range = range.Get();
+        selection.style.ase = TF_AE_END;
+        selection.style.fInterimChar = FALSE;
+        (void)context->SetSelection(editCookie, 1, &selection);
+    }
+    return true;
 }
 
 void TextService::TakeBackSpaceBefore(ITfContext* context, TfEditCookie editCookie) {
@@ -386,7 +420,14 @@ void TextService::TakeBackSpaceBefore(ITfContext* context, TfEditCookie editCook
     if (before != L" " && !(userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed).allFullWidth && before == L"　")) {
         return;
     }
-    (void)space->SetText(editCookie, 0, L"", 0);
+    if (SUCCEEDED(space->SetText(editCookie, 0, L"", 0)) && !composition_ &&
+        SUCCEEDED(space->Collapse(editCookie, TF_ANCHOR_END))) {
+        TF_SELECTION nextSelection{};
+        nextSelection.range = space.Get();
+        nextSelection.style.ase = TF_AE_END;
+        nextSelection.style.fInterimChar = FALSE;
+        (void)context->SetSelection(editCookie, 1, &nextSelection);
+    }
 }
 
 }  // namespace tekito::tsf

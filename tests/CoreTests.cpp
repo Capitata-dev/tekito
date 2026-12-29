@@ -656,7 +656,8 @@ void TestEnglishKeys() {
     Require(action(Key::Enter) == EnglishKeyAction::Commit && action(Key::Escape) == EnglishKeyAction::Cancel &&
                 action(Key::Backspace) == EnglishKeyAction::Backspace,
             "Enter, Esc and Backspace act on the word");
-    Require(action(Key::Down) == EnglishKeyAction::EndWord, "Down before cycling ends the word");
+    Require(action(Key::Down) == EnglishKeyAction::NextCandidate && action(Key::Up) == EnglishKeyAction::EndWord,
+            "Down before cycling enters candidates while Up ends the word");
     Require(action(Key{'C'}, tekito::keys::kCtrl) == EnglishKeyAction::EndWord, "so does a shortcut");
     [[maybe_unused]] auto stepped = state.OnTab();
     Require(action(Key::Down) == EnglishKeyAction::NextCandidate && action(Key::Up) == EnglishKeyAction::PreviousCandidate,
@@ -714,8 +715,10 @@ public:
         text = text.substr(0, text.size() - count) + replaced;
         return true;
     }
-    void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
-        if (text.ends_with(shown)) text = text.substr(0, text.size() - shown.size()) + typed;
+    bool RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+        if (!text.ends_with(shown)) return false;
+        text = text.substr(0, text.size() - shown.size()) + typed;
+        return true;
     }
     bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& replaced) override {
         if (!composing || !text.ends_with(shown)) return false;
@@ -1145,6 +1148,80 @@ void TestFullWidthTyping() {
         Require(loaded.english.allFullWidth && loaded.japanese.allFullWidth && !loaded.mix.allFullWidth,
                 "allFullWidth settings round-trip through SQLite");
         std::filesystem::remove(path, error);
+    }
+
+    // Issue #51: Auto Down arrow toggle + Plan A 1-9 candidate quick selection.
+    {
+        tekito::userdata::UserSettings defaults;
+        Require(defaults.english.downSelectsCandidate && defaults.candidateNumberKeys,
+                "Auto Down-enters-candidates and candidate number keys default to on");
+        const auto onKeymap = tekito::userdata::KeymapFor(defaults, tekito::keys::Layout::Us);
+        defaults.english.downSelectsCandidate = false;
+        const auto offKeymap = tekito::userdata::KeymapFor(defaults, tekito::keys::Layout::Us);
+        const auto typeWord = [](tekito::EnglishTyping& typing, StringDocument& document, std::wstring_view keys) {
+            for (const wchar_t key : keys) {
+                const auto in = typing.TranslateCharacter(key);
+                Require(in.has_value() && typing.Handle(document, *in) == tekito::EnglishOutcome::Taken,
+                        "typing letters succeeds");
+            }
+        };
+
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        StringDocument doc;
+        typeWord(typing, doc, L"teh");
+        Require(!typing.Machine().IsCandidateNavigationActive(),
+                "typing a word starts outside candidate navigation");
+        // Digit while passively typing must not hijack candidate selection (e.g. gpt4).
+        const auto passiveDigit = typing.TranslateKey({tekito::keys::Key::None, 0}, L'1', onKeymap, true);
+        Require(passiveDigit && passiveDigit->kind == tekito::EnglishInput::Kind::EndWord,
+                "digit while passively typing ends word instead of picking candidate");
+        // Down with toggle OFF ends word; with toggle ON enters candidate navigation.
+        const auto downOff = typing.TranslateKey({Key::Down, 0}, 0, offKeymap, true);
+        Require(downOff && downOff->kind == tekito::EnglishInput::Kind::EndWord,
+                "Down with toggle off ends the word for app cursor movement");
+        const auto downOn = typing.TranslateKey({Key::Down, 0}, 0, onKeymap, true);
+        Require(downOn && downOn->kind == tekito::EnglishInput::Kind::NextCandidate,
+                "Down with toggle on enters the candidate list");
+        Require(typing.Handle(doc, *downOn) == tekito::EnglishOutcome::Taken &&
+                    typing.Machine().IsCandidateNavigationActive(),
+                "Down activates candidate navigation in Auto");
+        // Now 1-9 quickly select and commit the numbered candidate.
+        const auto pick2 = typing.TranslateKey({tekito::keys::Key::None, 0}, L'2', onKeymap, true);
+        Require(pick2 && pick2->kind == tekito::EnglishInput::Kind::CandidateSelection &&
+                    pick2->commitCandidate && pick2->candidateIndex == 1u,
+                "digit 2 during candidate navigation targets the second candidate to commit");
+        const std::wstring expected = typing.Machine().Candidates()[1].text;
+        Require(typing.Handle(doc, *pick2) == tekito::EnglishOutcome::Taken && !typing.Machine().IsActive() &&
+                    doc.text == expected,
+                "digit 2 immediately commits the second candidate in Auto");
+
+        // After Space boundary (NOT candidate navigation), digits must stay digits ("teh 3").
+        StringDocument spaceDoc;
+        typeWord(typing, spaceDoc, L"teh");
+        tekito::EnglishInput spaceInput;
+        spaceInput.kind = tekito::EnglishInput::Kind::Convert;
+        Require(typing.Handle(spaceDoc, spaceInput) == tekito::EnglishOutcome::Taken &&
+                    !typing.Machine().IsCandidateNavigationActive(),
+                "Space does not enter candidate navigation");
+        const auto afterSpaceDigit = typing.TranslateKey({tekito::keys::Key::None, 0}, L'1', onKeymap, true);
+        Require(afterSpaceDigit && afterSpaceDigit->kind == tekito::EnglishInput::Kind::EndWord,
+                "digit after Space types the digit instead of picking a candidate");
+
+        // With candidateNumberKeys OFF, digits do not select even during candidate navigation.
+        tekito::EnglishTyping noNumTyping;
+        tekito::EnglishTypingOptions noNumOpts;
+        noNumOpts.numberKeys = false;
+        noNumTyping.SetOptions(noNumOpts);
+        noNumTyping.SetEngine(&engine);
+        StringDocument noNumDoc;
+        typeWord(noNumTyping, noNumDoc, L"teh");
+        Require(noNumTyping.Handle(noNumDoc, *downOn) == tekito::EnglishOutcome::Taken &&
+                    noNumTyping.Machine().IsCandidateNavigationActive(),
+                "Down still enters candidate navigation with numberKeys off");
+        const auto disabledDigit = noNumTyping.TranslateKey({tekito::keys::Key::None, 0}, L'1', onKeymap, true);
+        Require(disabledDigit && disabledDigit->kind == tekito::EnglishInput::Kind::EndWord,
+                "digit does not select a candidate when candidateNumberKeys is off");
     }
 }
 
@@ -4345,11 +4422,13 @@ void TestEnglishVerticalKeys() {
         c.isOriginal = orig;
         return c;
     };
-    // Before cycling: all arrow keys end the word cleanly.
+    // Before cycling in vertical writing: Left (rotated Down) enters candidates,
+    // while Down and Up end the word along the vertical text line.
     state.BeginOrUpdate(L"wrold", {cand(L"wrold", true), cand(L"world"), cand(L"would")});
-    Require(EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, true) == EnglishKeyAction::EndWord &&
-                EnglishKeyActionFor(state, KeyChord{Key::Down, 0}, keymap, true) == EnglishKeyAction::EndWord,
-            "English vertical arrows before cycling end the word");
+    Require(EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, true) == EnglishKeyAction::NextCandidate &&
+                EnglishKeyActionFor(state, KeyChord{Key::Down, 0}, keymap, true) == EnglishKeyAction::EndWord &&
+                EnglishKeyActionFor(state, KeyChord{Key::Up, 0}, keymap, true) == EnglishKeyAction::EndWord,
+            "English vertical Left before cycling enters candidates while Up/Down end the word");
 
     // While cycling: Left/Right step candidates across vertical columns,
     // while Up/Down end the word along the vertical text line.
@@ -4368,6 +4447,134 @@ void TestEnglishVerticalKeys() {
                 EnglishKeyActionFor(state, KeyChord{Key::Up, 0}, keymap, false) == EnglishKeyAction::PreviousCandidate &&
                 EnglishKeyActionFor(state, KeyChord{Key::Left, 0}, keymap, false) == EnglishKeyAction::EndWord,
             "English horizontal arrow mapping stays unchanged");
+}
+
+void TestChromeDotColonAtomicRestore() {
+    // Simulate a Chromium-like TSF document where RestoreBeforeCaret must
+    // atomically restore the word before '.' or ':' AND append the next
+    // character in one edit (if Insert were called afterward on a selected
+    // span, Chromium's TSFTextStore would delete the restored word!).
+    struct ChromiumLikeDoc final : tekito::EnglishDocument {
+        std::wstring text;
+        std::wstring composition;
+        bool composing{false};
+        bool restoredSpanSelected{false};
+        int restoreCalls{0};
+        int insertCallsAfterRestore{0};
+
+        std::wstring TextBeforeCaret() override { return text + composition; }
+        bool ReadAroundComposition(std::wstring& before, std::wstring& after) override {
+            before = text;
+            after.clear();
+            return true;
+        }
+        bool HasComposition() override { return composing; }
+        bool StartComposition() override {
+            if (!composing) {
+                composing = true;
+                composition.clear();
+            }
+            return true;
+        }
+        bool StartCompositionBefore(std::size_t count) override {
+            if (text.size() < count) return false;
+            composition = text.substr(text.size() - count);
+            text.erase(text.size() - count);
+            composing = true;
+            return true;
+        }
+        bool ReplaceComposition(const std::wstring& t) override {
+            composition = t;
+            return composing;
+        }
+        bool EndComposition() override {
+            text += composition;
+            composition.clear();
+            composing = false;
+            return true;
+        }
+        bool Insert(const std::wstring& inserted) override {
+            if (restoredSpanSelected) {
+                ++insertCallsAfterRestore;
+                text = inserted;  // Mimics Chromium overwriting selected span!
+                restoredSpanSelected = false;
+                return true;
+            }
+            text += inserted;
+            return true;
+        }
+        bool InsertPair(const std::wstring& open, const std::wstring& close) override { return Insert(open + close); }
+        bool ReplaceBeforeCaret(std::size_t count, const std::wstring& replaced) override {
+            if (text.size() < count) return false;
+            text = text.substr(0, text.size() - count) + replaced;
+            return true;
+        }
+        bool RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+            if (!text.ends_with(shown)) return false;
+            ++restoreCalls;
+            text = text.substr(0, text.size() - shown.size()) + typed;
+            // Even if a host left the span selected, EnglishTyping must not
+            // follow up with a separate Insert() call in the same keystroke.
+            restoredSpanSelected = true;
+            return true;
+        }
+        bool ShowCandidates() override { return true; }
+        void HideCandidates() override {}
+    };
+
+    // Sentence-start capitalization engine: capitalizes the first letter on boundary.
+    struct CapEngine final : tekito::IConversionEngine {
+        tekito::ConversionResult Convert(const tekito::ConversionRequest& request) const override {
+            tekito::ConversionResult result;
+            if (request.context.sentenceStart && !request.rawText.empty() && std::iswlower(request.rawText.front())) {
+                tekito::Candidate cap;
+                cap.text = request.rawText;
+                cap.text.front() = static_cast<wchar_t>(std::towupper(cap.text.front()));
+                cap.policyFlags = tekito::CandidatePolicyNormalize;
+                result.candidates.push_back(std::move(cap));
+            }
+            tekito::Candidate orig;
+            orig.text = request.rawText;
+            orig.isOriginal = true;
+            orig.label = tekito::SemanticLabel::Original;
+            result.candidates.push_back(std::move(orig));
+            return result;
+        }
+    } engine;
+
+    const auto typeAll = [&](ChromiumLikeDoc& doc, std::wstring_view keys) {
+        tekito::EnglishTyping typing;
+        typing.SetEngine(&engine);
+        for (const wchar_t key : keys) {
+            const auto in = typing.TranslateCharacter(key);
+            if (!in) {
+                doc.restoredSpanSelected = false;
+                doc.Insert(std::wstring(1, key));
+                continue;
+            }
+            const bool through = typing.LetsKeyThrough(*in);
+            if (typing.Handle(doc, *in) != tekito::EnglishOutcome::Taken || through) {
+                doc.restoredSpanSelected = false;
+                doc.Insert(std::wstring(1, key));
+            } else {
+                // Next keystroke begins with collapsed caret after atomic SetSelection.
+                doc.restoredSpanSelected = false;
+            }
+        }
+    };
+
+    {
+        ChromiumLikeDoc doc;
+        typeAll(doc, L"example.com");
+        Require(doc.text == L"example.com" && doc.restoreCalls == 1 && doc.insertCallsAfterRestore == 0,
+                "typing example.com at sentence start restores Example. -> example.c atomically without losing word");
+    }
+    {
+        ChromiumLikeDoc doc;
+        typeAll(doc, L"http://localhost:3000");
+        Require(doc.text == L"http://localhost:3000" && doc.restoreCalls == 1 && doc.insertCallsAfterRestore == 0,
+                "typing http:// at sentence start restores Http: -> http:/ atomically without losing word");
+    }
 }
 
 int main() {
@@ -4439,6 +4646,7 @@ int main() {
     TestCustomKeyboardLayouts();
     TestEnglishVerticalKeys();
     TestRuntimeModeState();
+    TestChromeDotColonAtomicRestore();
     std::cout << "All TEKITO core tests passed.\n";
     return 0;
 }

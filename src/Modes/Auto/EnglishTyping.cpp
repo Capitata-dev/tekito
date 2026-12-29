@@ -54,8 +54,8 @@ public:
     bool ReplaceBeforeCaret(std::size_t count, const std::wstring& text) override {
         return inner_.ReplaceBeforeCaret(count, ToFullWidth(text));
     }
-    void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
-        inner_.RestoreBeforeCaret(ToFullWidth(shown), ToFullWidth(typed));
+    bool RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+        return inner_.RestoreBeforeCaret(ToFullWidth(shown), ToFullWidth(typed));
     }
     bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& text) override {
         return inner_.ReplaceBeforeComposition(ToFullWidth(shown), ToFullWidth(text));
@@ -89,6 +89,18 @@ std::optional<EnglishInput> EnglishTyping::TranslateKey(keys::KeyChord chord, wc
     case EnglishKeyAction::EndWord: return Of(Kind::EndWord);
     }
     if (typed < 0x20 || typed == 0x7f) return std::nullopt;
+    // While actively navigating the candidate list (after Down / Tab), 1-9
+    // immediately pick and commit the numbered candidate on the current page.
+    if (options_.numberKeys && machine_.IsCandidateNavigationActive() && !chord.IsShortcut() &&
+        !chord.Has(keys::kShift) && typed >= L'1' && typed <= L'9') {
+        const std::size_t row = static_cast<std::size_t>(typed - L'1');
+        if (row < machine_.VisibleCount() && machine_.PageStart() + row < machine_.Candidates().size()) {
+            EnglishInput pick = Of(Kind::CandidateSelection);
+            pick.candidateIndex = machine_.PageStart() + row;
+            pick.commitCandidate = true;
+            return pick;
+        }
+    }
     // "--" becomes a dash; a hyphen inside a word still ends it as typed.
     if (options_.smartPunctuation && typed == L'-' &&
         !(machine_.IsActive() && machine_.State() == CompositionState::Composing)) {
@@ -116,7 +128,7 @@ std::optional<EnglishInput> EnglishTyping::TranslateCharacter(wchar_t character)
     // Right after a word a mark put right: a letter or digit (or @ _ / %)
     // goes on with it, as typed (Printable undoes the fix).
     if (!machine_.IsActive() && !markFixShown_.empty() &&
-        (std::iswalnum(character) || std::wstring_view(L"@_/%").find(character) != std::wstring_view::npos)) {
+        (std::iswalnum(character) || std::wstring_view(L"@_/%:").find(character) != std::wstring_view::npos)) {
         return Of(Kind::Printable, character);
     }
     PunctuationRole role{};
@@ -399,9 +411,15 @@ EnglishOutcome EnglishTyping::SmartPunctuation(EnglishDocument& document, wchar_
 EnglishOutcome EnglishTyping::Printable(EnglishDocument& document, wchar_t character, const std::wstring& markFixShown,
                                         const std::wstring& markFixTyped) {
     if (!document.HasComposition() && !machine_.IsActive() && !CanStartWordAfter(document.TextBeforeCaret())) {
-        // Inside a URL, address, path or identifier: type it as is, and the
-        // word a mark just put right (haruka.sato) as typed too.
-        if (!markFixShown.empty()) document.RestoreBeforeCaret(markFixShown, markFixTyped);
+        // Inside a URL, address, path or identifier: type it as is, and restore
+        // any word a period or colon just changed (Example. -> example.c,
+        // Http: -> http:/) in a single atomic replacement so hosts like Chrome
+        // (whose TSF SetText selects the replaced span) never overwrite the
+        // restored word with the newly typed character.
+        if (!markFixShown.empty() &&
+            document.RestoreBeforeCaret(markFixShown, markFixTyped + std::wstring(1, character))) {
+            return EnglishOutcome::Taken;
+        }
         return Done(document.Insert(std::wstring(1, character)));
     }
     // The word Space left ends: what the user chose there is learned.
@@ -524,6 +542,25 @@ EnglishOutcome EnglishTyping::Handle(EnglishDocument& rawDocument, const English
     case Kind::NextCandidate:
     case Kind::PreviousCandidate:
     case Kind::CandidateSelection: {
+        // Number-key quick selection: immediately select, learn, and commit.
+        if (input.kind == Kind::CandidateSelection && input.commitCandidate &&
+            input.candidateIndex < candidates.size()) {
+            const auto rawBefore = raw_;
+            LearnDecision(input.candidateIndex);
+            LearnSocialSelection(candidates[input.candidateIndex]);
+            MatchWordBefore(document, &candidates[input.candidateIndex]);
+            (void)machine_.OnCandidateSelected(input.candidateIndex);
+            const auto action = machine_.OnEnter();
+            if (action.kind == ActionKind::EndComposition || action.kind == ActionKind::CommitBeforeNewline) {
+                LearnKept(rawBefore, action.text, true);
+                LeaveWord({}, {});
+                if (!Show(document, action.text) || !EndComposition(document)) return EnglishOutcome::Failed;
+                document.HideCandidates();
+                raw_.clear();
+                return EnglishOutcome::Taken;
+            }
+            return EnglishOutcome::NotTaken;
+        }
         // Clicking an already-highlighted candidate commits it immediately (matching
         // mouse-only expectations while preserving single-click preview and Esc undo).
         if (input.kind == Kind::CandidateSelection && machine_.IsCandidateNavigationActive() &&

@@ -715,7 +715,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
         exact = true;
         keptAsTyped = keptAsTyped || (policyEngine_.RawFlags(entry) & CandidatePolicyProtect) != 0;
         const auto frequency = frequencyProvider_.Score(entry.raw);
-        exactHasWeakFrequency = exactHasWeakFrequency || (frequency > 0.0 && frequency < 1.0);
+        exactHasWeakFrequency = exactHasWeakFrequency || (frequency > 0.0 && frequency <= 1.0);
         if (entry.originalFirst) {
             const bool isProtected = PolicyEngine::IsTekitoOwnedExpression(entry.rawLabel);
             AddOriginal(output, seen, rawText, entry.rawLabel, 100.0, isProtected,
@@ -738,7 +738,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
     });
     if (!exactHasWeakFrequency) {
         const auto rawFrequency = frequencyProvider_.Score(rawText);
-        exactHasWeakFrequency = rawFrequency > 0.0 && rawFrequency < 1.0;
+        exactHasWeakFrequency = rawFrequency > 0.0 && rawFrequency <= 1.0;
     }
     if (exactHasWeakFrequency && !keptAsTyped) {
         // A rare exact lexicon entry may be an obsolete/false-positive spelling.
@@ -835,21 +835,50 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                                  return left.rankScore > right.rankScore;
                              });
         }
-        // Place top context-supported completions on the first page for incomplete
-        // prefixes (!exact) when sentence context is present, without displacing
-        // output[0], the original token, or context-free typo corrections (Neme -> Name).
-        const bool promotePrefix = hasContext && !exact && lower.size() >= 3 && !IsProtectedToken(rawText);
+        // Place top completions on Page 1 for incomplete prefixes (!exact, len >= 3)
+        // when supported by context OR high standalone frequency (tomorrow, schedule,
+        // important, because, project, document, application), and surface 1 strong
+        // completion for valid 3+ letter prefixes (plea -> please, meet -> meeting),
+        // always SuggestOnly and placed after any high-confidence 1-edit transposition
+        // typo (e.g. fiel -> field, fiel, file before fields).
+        const bool promoteIncomplete = !exact && lower.size() >= 3 && !IsProtectedToken(rawText);
+        const bool promoteExact = exact && lower.size() >= 3 && !IsProtectedToken(rawText);
+        const bool promotePrefix = promoteIncomplete || promoteExact;
         std::size_t insertPos = output.size();
         if (promotePrefix && !output.empty()) {
             insertPos = std::min<std::size_t>(1, output.size());
             if (insertPos < output.size() && output[insertPos].isOriginal) ++insertPos;
+            // Keep immediate 1-edit transposition fixes (e.g. fiel -> file) ahead of
+            // longer completions (fields, fielders), regardless of whether the fix
+            // came from edit-distance or a misspelling/QWERTY source.
+            const auto isAdjTransposition = [](std::wstring_view a, std::wstring_view b) {
+                if (a.size() != b.size() || a.size() < 2) return false;
+                std::size_t i = 0;
+                while (i < a.size() && std::towlower(a[i]) == std::towlower(b[i])) ++i;
+                return i + 1 < a.size() &&
+                       std::towlower(a[i]) == std::towlower(b[i + 1]) &&
+                       std::towlower(a[i + 1]) == std::towlower(b[i]) &&
+                       std::equal(a.begin() + static_cast<std::ptrdiff_t>(i + 2), a.end(),
+                                  b.begin() + static_cast<std::ptrdiff_t>(i + 2),
+                                  [](wchar_t x, wchar_t y) { return std::towlower(x) == std::towlower(y); });
+            };
+            if (promoteIncomplete) {
+                while (insertPos < output.size() && insertPos < 3 &&
+                       ((output[insertPos].sourceFlags & CandidateSourceTransposition) != 0 ||
+                        isAdjTransposition(lower, output[insertPos].text))) {
+                    ++insertPos;
+                }
+            }
         }
+        const std::size_t maxPromote = promoteIncomplete ? 2u : 1u;
         std::size_t added = 0;
         std::size_t promoted = 0;
         for (auto& completion : found) {
             if (added >= kCompletions) break;
             const auto sizeBefore = output.size();
-            const bool promote = promotePrefix && promoted < 3 && completion.contextBoost > 1.0;
+            const bool strongContext = hasContext && completion.contextBoost > 1.0;
+            const bool strongStandalone = promoteIncomplete ? completion.rankScore >= 3.2 : completion.rankScore >= 3.8;
+            const bool promote = promotePrefix && promoted < maxPromote && (strongContext || strongStandalone);
             AddUnique(output, seen, MatchCase(rawText, std::move(completion.raw)), SemanticLabel::None, false, 80.0,
                       false, CandidatePolicySuggestOnly, completion.sourceFlags,
                       std::move(completion.dictionaryEntryId));
@@ -879,6 +908,14 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
             LexiconEntry entry{misspelling.correction, {}, SemanticLabel::Original,
                                SemanticLabel::None, true, true};
             entry.sourceFlags = CandidateSourceWikipediaMisspelling;
+            const double rawFreq = frequencyProvider_.Score(lower);
+            const double corrFreq = frequencyProvider_.Score(misspelling.correction);
+            // If the typed form is only a rare/surname lexicon entry (<= 2.2)
+            // and is explicitly listed in common misspellings for a much more
+            // frequent standard word (e.g. grammer -> grammar), allow auto-fix.
+            const bool rareExactMisspelling =
+                exact && !exactHasWeakFrequency && !keptAsTyped &&
+                rawFreq > 0.0 && rawFreq <= 2.2 && corrFreq >= rawFreq + 0.6;
             ranked.push_back({evidence.distance,
                               evidence.repeatedKey,
                               evidence.transposition,
@@ -889,7 +926,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                               std::wstring(misspelling.correction),
                               // The words just before, as for every other
                               // correction (the whole sentence matches no key).
-                              {frequencyProvider_.Score(misspelling.correction),
+                              {corrFreq,
                                options.contextSuggestionsEnabled
                                    ? contextScore(misspelling.correction)
                                    : 0.0,
@@ -897,7 +934,7 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                                options.contextSuggestionsEnabled
                                    ? contextScore(misspelling.correction) - rawContextScore
                                    : 0.0},
-                              true, false, exact && !exactHasWeakFrequency,
+                              true, rareExactMisspelling, exact && !exactHasWeakFrequency && !rareExactMisspelling,
                               typoModel_.ErrorCost(lower, correction)});
         });
     }
@@ -952,9 +989,10 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
     // context better is only offered. Deciding it from the words before
     // alone rewrote about one word in sixty of real text ("buy them," to
     // "buy the"), far more often than it caught a slip.
-    if (exact && std::any_of(ranked.begin(), ranked.end(), [](const auto& correction) {
-            return correction.validWordConflict;
-        })) {
+    // Exception: when ranked.front() explicitly cleared validWordConflict
+    // (weak-frequency exact word like calender, or rare surname/exact word
+    // listed in common misspellings like grammer -> grammar).
+    if (exact && !ranked.empty() && ranked.front().validWordConflict) {
         AddOriginal(output, seen, rawText);
     }
 
@@ -1184,7 +1222,28 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
         const auto supplementaryStart = output.size();
         std::size_t socialCandidateCount = 0;
         std::size_t socialTextCount = 0;
+        std::size_t socialKaomojiCount = 0;
         std::size_t socialEmojiCount = 0;
+        const auto isKaomoji = [](std::wstring_view text) {
+            // Kaomoji / emoticon: contains Japanese/symbol emoticon punctuation
+            // or brackets without being a normal alphabetic English phrase.
+            bool hasAlphaWord = false;
+            std::size_t alphaRun = 0;
+            bool hasKaomojiMark = false;
+            for (const wchar_t c : text) {
+                if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) {
+                    if (++alphaRun >= 2) hasAlphaWord = true;
+                } else {
+                    alphaRun = 0;
+                    if (c == L'(' || c == L')' || c == L'_' || c == L'^' || c == L'´' || c == L'`' ||
+                        c == L'∀' || c == L'ﾟ' || c == L'д' || c == L'ω' || c == L'ﾉ' || c == L'･' ||
+                        c == L'Σ' || c == L'┐' || c == L'┌' || c == L'ヾ' || (c >= 0xFF01 && c <= 0xFF9F)) {
+                        hasKaomojiMark = true;
+                    }
+                }
+            }
+            return hasKaomojiMark || !hasAlphaWord;
+        };
         const auto socialCandidateLimit = options.socialExpressionRange <= 1 ? 4u :
                                           options.socialExpressionRange == 2 ? 6u :
                                           options.socialExpressionRange == 3 ? 8u : 12u;
@@ -1201,27 +1260,35 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
             // common typos and only add suggestions.
             constexpr auto kCuratedSources =
                 CandidateSourceTekitoOwnedSlang | CandidateSourceSocialExpression;
+            const bool emoji = entry.candidateLabel == SemanticLabel::Emoji ||
+                               (entry.sourceFlags & CandidateSourceEmoji) != 0;
+            const bool kaomoji = !emoji && (entry.sourceFlags & CandidateSourceSocialExpression) != 0 &&
+                                 isKaomoji(entry.candidate);
             if (entry.originalFirst && (entry.sourceFlags & kCuratedSources) != 0 &&
                 (policyEngine_.RawFlags(entry) & CandidatePolicyProtect) != 0) {
                 ProtectOriginal(output, seen, rawText);
-                if (entry.candidateLabel != SemanticLabel::Emoji) {
+                if (!emoji && !kaomoji) {
                     curatedMeanings.emplace_back(entry.candidate);
                 }
             }
             const bool social = entry.socialRange != SocialRangeUnspecified;
             const bool phonetic = (entry.sourceFlags & CandidateSourceJapanesePhonetic) != 0;
-            const bool emoji = entry.candidateLabel == SemanticLabel::Emoji ||
-                               (entry.sourceFlags & CandidateSourceEmoji) != 0;
             if (social && options.socialExpressionRange <= 0) return;
             if (social && !emoji && entry.socialRange > options.socialExpressionRange) return;
             if (phonetic && !options.japanesePhoneticSuggestionsEnabled) return;
             if (social && !explicitSocial) {
-                if (socialCandidateCount >= socialCandidateLimit) return;
-                const auto& categoryCount = emoji ? socialEmojiCount : socialTextCount;
                 const auto categoryLimit = options.socialExpressionRange <= 1 ? 2u :
                                             options.socialExpressionRange == 2 ? 3u :
                                             options.socialExpressionRange == 3 ? 4u : 6u;
-                if (categoryCount >= categoryLimit) return;
+                // Count kaomoji separately from English slang/expansions so
+                // kaomoji never starve "I don't know" / "oh my god" / "be right back".
+                if (kaomoji) {
+                    if (socialKaomojiCount >= categoryLimit) return;
+                } else {
+                    if (socialCandidateCount >= socialCandidateLimit) return;
+                    const auto& categoryCount = emoji ? socialEmojiCount : socialTextCount;
+                    if (categoryCount >= categoryLimit) return;
+                }
             }
             if (entry.originalFirst) {
                 AddOriginal(output, seen, rawText, entry.rawLabel, 70.0,
@@ -1240,11 +1307,15 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                       SourceFlagsFor(entry, entry.candidateLabel),
                       DictionaryEntryIdFor(entry, entry.candidateLabel), entry.socialRange);
             if (social && output.size() != before) {
-                ++socialCandidateCount;
-                if (entry.candidateLabel == SemanticLabel::Emoji) {
-                    ++socialEmojiCount;
+                if (kaomoji) {
+                    ++socialKaomojiCount;
                 } else {
-                    ++socialTextCount;
+                    ++socialCandidateCount;
+                    if (emoji) {
+                        ++socialEmojiCount;
+                    } else {
+                        ++socialTextCount;
+                    }
                 }
             }
         };
@@ -1319,8 +1390,9 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
             }
         }
 
-        // What a curated abbreviation stands for ("brb" -> "be right back")
-        // comes right after it and its emoji, ahead of spelling look-alikes.
+        // What a curated abbreviation stands for ("brb" -> "be right back",
+        // "idk" -> "I don't know", "omg" -> "oh my god") comes right after it
+        // and its emoji, ahead of spelling look-alikes.
         const auto meaningSlot =
             output.begin() + static_cast<std::ptrdiff_t>(std::min(meaningIndex, output.size()));
         for (auto meaning = curatedMeanings.rbegin(); meaning != curatedMeanings.rend(); ++meaning) {
@@ -1330,6 +1402,30 @@ std::vector<Candidate> CandidateGenerator::Generate(std::wstring_view rawText,
                                                        candidate.text == *meaning;
                                             });
             if (found != output.end()) std::rotate(meaningSlot, found, found + 1);
+        }
+
+        // Keep kaomoji off Page 1 (first 5 rows) unless the user explicitly
+        // typed a :trigger, so normal English words ("hi", "thanks", "sorry",
+        // "happy", "idk", "omg") show words/expansions and at most 1 emoji on
+        // Page 1 while kaomoji stay cleanly reachable starting on Page 2.
+        if (!explicitSocial && output.size() > 5) {
+            constexpr std::size_t kPageOneSize = 5;
+            std::vector<Candidate> movedKaomoji;
+            for (std::size_t idx = std::min(output.size(), kPageOneSize); idx-- > 1;) {
+                const auto& c = output[idx];
+                if (!c.isOriginal && c.label != SemanticLabel::Emoji &&
+                    (c.sourceFlags & CandidateSourceSocialExpression) != 0 && isKaomoji(c.text)) {
+                    movedKaomoji.push_back(std::move(output[idx]));
+                    output.erase(output.begin() + static_cast<std::ptrdiff_t>(idx));
+                }
+            }
+            if (!movedKaomoji.empty()) {
+                std::reverse(movedKaomoji.begin(), movedKaomoji.end());
+                const auto dest = std::min<std::size_t>(kPageOneSize, output.size());
+                output.insert(output.begin() + static_cast<std::ptrdiff_t>(dest),
+                              std::make_move_iterator(movedKaomoji.begin()),
+                              std::make_move_iterator(movedKaomoji.end()));
+            }
         }
     }
 
@@ -1574,8 +1670,8 @@ void CandidateGenerator::ApplyWritingRules(std::vector<Candidate>& output, std::
             } else if (!exact) {
                 offered.push_back(std::move(text));
             } else if (frequencyProvider_.Score(*contraction) >= frequencyProvider_.Score(lower) + 0.7) {
-                // A word of its own too (cant, wont): kept, and the
-                // contraction offered first.
+                // A word of its own too (cant, wont, lets, ill): kept in isolation,
+                // with the contraction offered first (and Recheck upgrades in context).
                 offered.push_back(std::move(text));
             }
         }
