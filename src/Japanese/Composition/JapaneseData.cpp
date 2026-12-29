@@ -3,6 +3,7 @@
 #include <cwctype>
 
 #include "Foundation/DataPacks.h"
+#include "Foundation/NeuralMath.h"
 #include "English/CandidateEngine.h"
 #include "English/ExternalRankingProviders.h"
 #include "Ai/AiJudge.h"
@@ -32,6 +33,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <tuple>
 
 namespace tekito::japanese {
@@ -142,8 +144,18 @@ const JapaneseData* ProcessJapaneseData() {
                                                           *table);
         }
         (void)loaded->reranker.Open(PackDirectory(L"japanese-reranker"));
-        // Tier-1 span reranker (70M standard pack).
-        (void)loaded->spanReranker.Open(PackDirectory(L"japanese-span"));
+        // Tier-1 span reranker (70M standard pack), adapted to host CPU:
+        // - Non-AVX2 (SSSE3/scalar): keep Tier-0 only to avoid 600ms+ stalls.
+        // - Low-core AVX2 laptops (<= 8 logical cores): R2L + maxQueries=14.
+        // - AVX-VNNI / high-core CPUs: Symmetric + maxQueries=16.
+        const Simd hostSimd = CurrentSimd();
+        if (hostSimd >= Simd::Avx2 && loaded->spanReranker.Open(PackDirectory(L"japanese-span"))) {
+            const unsigned hwThreads = std::thread::hardware_concurrency();
+            if (hostSimd == Simd::Avx2 && hwThreads <= 8) {
+                loaded->spanReranker.SetScoringMode(SpanScoringMode::R2L);
+                loaded->spanReranker.SetMaxQueries(14);
+            }
+        }
         (void)loaded->slips.Open(PackDirectory(L"japanese-slips"));
         (void)loaded->loanwords.Open(PackDirectory(L"japanese-loanwords"));
         (void)loaded->loanwords.OpenEnglish(PackDirectory(L"japanese-english"));

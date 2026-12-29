@@ -151,35 +151,45 @@ std::vector<std::pair<PhraseCandidate, std::wstring>> JapaneseComposer::SlipRead
         return keyConverter_ ? keyConverter_->SlipCost(kind)
                              : static_cast<std::int64_t>(static_cast<double>(KeyConverter::Costs{}.perNat) * costs.Cost(kind));
     };
-    std::vector<std::pair<std::wstring, std::int64_t>> variants;
+    std::unordered_map<std::wstring, std::int64_t> kanaCost;
+    kanaCost.reserve(keys.size() * 10 + 16);
     std::vector<KeySlipEdit> edits;
+    std::wstring variant;
+    std::wstring kana;
     for (std::size_t at = 0; at <= keys.size(); ++at) {
         edits.clear();
         KeySlipsAt(keys, at, costs, false, edits);
         for (const auto& edit : edits) {
-            variants.emplace_back(keys.substr(0, edit.begin) + edit.with + keys.substr(edit.end), slipCost(edit.kind));
+            variant.assign(keys, 0, edit.begin);
+            variant.append(edit.with);
+            variant.append(keys, edit.end, std::wstring::npos);
+            if (variant.empty()) continue;
+            kana.clear();
+            std::size_t consumed = 0;
+            ReadRomajiReadable(*table_, variant, [&](std::size_t keyCount, std::wstring_view tokKana) {
+                consumed += keyCount;
+                kana.append(tokKana);
+            });
+            if (consumed != variant.size()) continue;
+            kana = ApplyTypingStyle(std::move(kana));
+            if (skip.find(kana) != skip.end()) continue;
+            const std::int64_t c = slipCost(edit.kind);
+            const auto [it, inserted] = kanaCost.emplace(std::move(kana), c);
+            if (!inserted && c < it->second) it->second = c;
         }
     }
+    std::vector<std::pair<std::wstring, std::int64_t>> uniqueKana;
+    uniqueKana.reserve(kanaCost.size());
+    for (auto& kv : kanaCost) uniqueKana.emplace_back(std::move(kv.first), kv.second);
     // Each reading at its likeliest slip.
-    std::stable_sort(variants.begin(), variants.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    std::stable_sort(uniqueKana.begin(), uniqueKana.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
     std::vector<std::pair<PhraseCandidate, std::wstring>> found;  // with its kana
     std::vector<std::int64_t> slipCosts;
-    std::wstring kana;
     JapaneseConverter::BestScratch scratch;
-    for (const auto& [variant, cost] : variants) {
-        if (variant.empty()) continue;
-        kana.clear();
-        std::size_t consumed = 0;
-        ReadRomajiReadable(*table_, variant, [&](std::size_t keyCount, std::wstring_view tokKana) {
-            consumed += keyCount;
-            kana.append(tokKana);
-        });
-        if (consumed != variant.size()) continue;
-        kana = ApplyTypingStyle(std::move(kana));
-        if (!skip.insert(kana).second) continue;
-        auto candidate = converter_->Best(kana, 0, userDictionary_, scratch, /*coreOnly=*/true);
+    for (const auto& [candKana, cost] : uniqueKana) {
+        auto candidate = converter_->Best(candKana, 0, userDictionary_, scratch, /*coreOnly=*/true);
         if (candidate && !candidate->spellingCorrection && candidate->cost <= typedCost + kSlipMargin) {
-            found.emplace_back(std::move(*candidate), kana);
+            found.emplace_back(std::move(*candidate), candKana);
             slipCosts.push_back(cost);
         }
     }
@@ -242,7 +252,7 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
     // for ありがようございます): right after the first choice, the next
     // Space; not when what was typed reads nearly as well (介護, 会議).
     bool wholeSlipLikely = false;
-    if (phrases_.size() > 1 && allKeys.size() <= kWholeSlipKeys && lettersOnly(allKeys)) {
+    if (phrases_.size() > 1 && phrase.begin == 0 && allKeys.size() <= kWholeSlipKeys && lettersOnly(allKeys)) {
         const std::wstring typedAll = typedKanaOf(allKeys);
         const std::int64_t typedCost = costOf(converter_->Best(typedAll, 0, userDictionary_));
         std::vector<std::size_t> starts;
@@ -367,17 +377,24 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
         if (typedKana != shown) {
             asTyped = typed ? std::move(typed) : std::optional<PhraseCandidate>{KanaCandidates(typedKana).back()};
         }
-        // The likeliest readings with a slip undone, each with its likeliest
-        // spellings (きかいが: 機会が, 機械が), then the next readings.
-        const auto found = SlipReadings(keys, {typedKana, shown}, typedCost);
         // Keys that are a clean word (or word + 1-kana particle, e.g. 日程が,
         // 来週に) are not taken for a slip unless a slip reading is dramatically
         // cheaper (e.g. rare 酒精 vs common 修正): otherwise slips wait on Page 2
-        // instead of crowding real homophones on Page 1.
+        // instead of crowding real homophones on Page 1. For ultra-common clean
+        // phrases (low dictionary cost) with a full Page 1 and no slip already
+        // applied, skip the expensive 100+ Viterbi SlipReadings probe entirely.
         const bool cleanTypedPhrase =
             converter_->IsWord(typedKana) ||
             (typedKana.size() >= 2 && IsParticle(typedKana.back(), ParticleRole::EndsPhrase) &&
              converter_->IsWord(typedKana.substr(0, typedKana.size() - 1)));
+        const bool skipCheapCleanSlips =
+            cleanTypedPhrase && typedKana == shown && !asTyped && !wholeSlipBetter &&
+            phrase.candidates.size() >= pageSize_ && typedCost < 2 * kSlipLikelier + 1500;
+        // The likeliest readings with a slip undone, each with its likeliest
+        // spellings (きかいが: 機会が, 機械が), then the next readings.
+        const auto found = skipCheapCleanSlips
+                               ? std::vector<std::pair<PhraseCandidate, std::wstring>>{}
+                               : SlipReadings(keys, {typedKana, shown}, typedCost);
         bool strongSlip = false;
         std::size_t offered = 0;
         for (std::size_t i = 0; i < found.size() && offered < kSlipCandidates; ++i) {

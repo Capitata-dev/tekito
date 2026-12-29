@@ -1251,7 +1251,7 @@ std::vector<double> SentenceReranker::EvaluatePieceLists(std::span<const std::ve
                                                          bool relative) const {
     std::vector<double> result(pieceLists.size(), 0.0);
     if (!IsOpen() || pieceLists.empty()) return result;
-    Scratch scratch;
+    thread_local Scratch scratch;
     Memory local;
     Memory& store = memory ? *memory : local;
     constexpr std::size_t kMostNodes = 2048;
@@ -1535,7 +1535,7 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
                     if (bestAltGap + maxCadBoost < -1.0) needCadPass = false;
                 }
                 if (needCadPass) {
-                    const auto noContext = Evaluate(subset, {}, nullptr, true);
+                    const auto noContext = Evaluate(subset, {}, memory ? &memory->NoCtx() : nullptr, true);
                     if (noContext.size() == active.size()) {
                         const double noCtx0 = noContext[0];
                         for (std::size_t j = 1; j < active.size(); ++j) {

@@ -262,10 +262,15 @@ public:
         ctxK_.clear();
         ctxV_.clear();
         ctxLen_ = 0;
+        if (noCtx_) noCtx_->Clear();
     }
 
 private:
     friend class SentenceReranker;
+    Memory& NoCtx() {
+        if (!noCtx_) noCtx_ = std::make_unique<Memory>();
+        return *noCtx_;
+    }
     struct Node {
         std::uint32_t piece{0};
         std::size_t parent{0};
@@ -280,6 +285,8 @@ private:
     // Cached context KV prefix for TKRR v2 ([ctxLen_ * layers_ * kvDim_]).
     std::vector<float> ctxK_, ctxV_;
     std::size_t ctxLen_{0};
+    // Cached empty-context KV trie reused across CAD passes (Pass 1/2/3).
+    std::unique_ptr<Memory> noCtx_;
 };
 
 class SentenceReranker::Reader final {

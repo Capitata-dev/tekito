@@ -186,7 +186,7 @@ private:
     float escalateMargin_{2.0f};
     std::size_t maxCandidates_{6};
     float candidateScoreCap_{6.0f};
-    std::size_t maxQueries_{0};  // 0 = unlimited
+    std::size_t maxQueries_{16};  // caps worst-case multi-hunk/CAD tail latency (0 = unlimited)
     float lengthBonus_{0.0f};    // optional per-token ΔL adjustment (default 0.0)
     float cadBeta_{0.8f};        // Context-Aware Decoding weight when context is present
     float cadCap_{3.5f};         // per-candidate CAD clamp (nats)

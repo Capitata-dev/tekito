@@ -52,7 +52,7 @@ void ParallelChunks(std::size_t count, std::size_t chunk, std::size_t maxWorkers
     static const std::size_t hwCap = []() -> std::size_t {
         const unsigned hw = std::thread::hardware_concurrency();
         if (hw <= 2) return 1;
-        return std::min<std::size_t>(12, std::max<std::size_t>(2, hw / 2));
+        return std::min<std::size_t>(8, std::max<std::size_t>(2, hw / 2));
     }();
     const std::size_t cap = std::min(maxWorkers, hwCap);
     const std::size_t numChunks = (count + chunk - 1) / chunk;
@@ -717,7 +717,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
     }
 
     const std::size_t tokChunk = (d >= 768) ? 8 : 16;
-    const std::size_t parTokWorkers = (totalT >= 32) ? 8 : 1;
+    const std::size_t parTokWorkers = (totalT * d >= 49152) ? 8 : 1;
 
     // 2. Encoder layers: each layer's weights are streamed from memory ONCE for all B queries!
     for (std::uint32_t l = 0; l < layers_; ++l) {
@@ -758,7 +758,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         // Parallel per-(query, head) bidirectional multi-head attention (global or sliding window)
         const std::size_t totalHeads = B * heads_;
         const std::size_t attnChunk = (totalHeads >= 24) ? 2 : 1;
-        const std::size_t attnWorkers = (totalT >= 24 && totalHeads >= 4) ? 12 : 1;
+        const std::size_t attnWorkers = (totalT >= 48 && totalHeads >= 8) ? 8 : 1;
         ParallelChunks(totalHeads, attnChunk, attnWorkers, [&](std::size_t item0, std::size_t item1) noexcept {
             thread_local std::vector<float> tlsScores;
             if (tlsScores.size() < maxT) tlsScores.resize(maxT);
@@ -902,7 +902,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
 std::vector<SpanReranker::MaskEval> SpanReranker::EvaluateMasked(std::span<const std::uint32_t> inputIds,
                                                                  std::span<const std::uint32_t> maskPositions) const {
     if (!open_ || inputIds.empty() || maskPositions.empty()) return {};
-    Scratch scratch;
+    thread_local Scratch scratch;
     const QuerySpec spec{inputIds, maskPositions};
     std::vector<std::vector<MaskEval>> batchOut;
     RunEncoderBatch(std::span<const QuerySpec>(&spec, 1), scratch, batchOut);
@@ -1162,7 +1162,7 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
     std::vector<double> r2l(K, 0.0);
     std::vector<double> ncL2r(K, 0.0);
     std::vector<double> ncR2l(K, 0.0);
-    Scratch scratch;
+    thread_local Scratch scratch;
     std::vector<QuerySpec> chunkSpecs;
     std::vector<std::size_t> chunkIndices;
     std::vector<std::vector<MaskEval>> batchEvals;
