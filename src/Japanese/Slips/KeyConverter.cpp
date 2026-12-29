@@ -81,20 +81,27 @@ struct Slip {
     }
 };
 
-// Flat open-addressed dedup set for (begin, end, record) keys: zero per-node
-// heap allocations compared to std::unordered_set over thousands of slip hits.
+// Flat open-addressed dedup set for (begin, end, record) keys using generation
+// stamps: zero per-node heap allocations and zero table clears between calls.
 struct FlatRecordSet {
-    static constexpr std::uint64_t kEmpty = ~std::uint64_t{0};
     std::vector<std::uint64_t> keys;
+    std::vector<std::uint32_t> slotGen;
     std::size_t mask{0};
     std::size_t count{0};
+    std::uint32_t gen{0};
 
     void Init(std::size_t expected) {
         std::size_t cap = 512;
         while (cap < expected * 2) cap <<= 1;
-        keys.assign(cap, kEmpty);
-        mask = cap - 1;
         count = 0;
+        if (keys.size() < cap || gen >= 0xFFFFFFF0u) {
+            keys.resize(cap);
+            slotGen.assign(cap, 0);
+            mask = cap - 1;
+            gen = 1;
+        } else {
+            ++gen;
+        }
     }
     static std::size_t Hash(std::uint64_t k) noexcept {
         k ^= k >> 33;
@@ -104,30 +111,76 @@ struct FlatRecordSet {
         return static_cast<std::size_t>(k ^ (k >> 33));
     }
     void Grow() {
-        std::vector<std::uint64_t> old = std::move(keys);
-        const std::size_t cap = old.size() * 2;
-        keys.assign(cap, kEmpty);
+        std::vector<std::uint64_t> oldKeys = std::move(keys);
+        std::vector<std::uint32_t> oldGen = std::move(slotGen);
+        const std::size_t cap = oldKeys.size() * 2;
+        keys.resize(cap);
+        slotGen.assign(cap, 0);
         mask = cap - 1;
-        for (const std::uint64_t k : old) {
-            if (k == kEmpty) continue;
+        const std::uint32_t g = gen;
+        for (std::size_t i = 0; i < oldKeys.size(); ++i) {
+            if (oldGen[i] != g) continue;
+            const std::uint64_t k = oldKeys[i];
             std::size_t slot = Hash(k) & mask;
-            while (keys[slot] != kEmpty) slot = (slot + 1) & mask;
+            while (slotGen[slot] == g) slot = (slot + 1) & mask;
             keys[slot] = k;
+            slotGen[slot] = g;
         }
     }
     bool Insert(std::uint64_t k) {
         if ((count + 1) * 2 >= keys.size()) Grow();
+        const std::uint32_t g = gen;
         std::size_t slot = Hash(k) & mask;
         while (true) {
-            if (keys[slot] == k) return false;
-            if (keys[slot] == kEmpty) {
+            if (slotGen[slot] != g) {
                 keys[slot] = k;
+                slotGen[slot] = g;
                 ++count;
                 return true;
             }
+            if (keys[slot] == k) return false;
             slot = (slot + 1) & mask;
         }
     }
+};
+
+struct BestRight {
+    std::uint16_t right;
+    std::int64_t cost;
+    int node;
+};
+
+struct KeyConvScratch {
+    std::vector<Node> nodes;
+    std::wstring textArena;
+    std::vector<std::vector<int>> beginningAt;
+    std::vector<std::vector<int>> endingAt;
+    std::vector<std::size_t> cleanBeginCount;
+    std::vector<std::size_t> cleanEndCount;
+    FlatRecordSet correctionRecords;
+    std::vector<std::int64_t> best[2];
+    std::vector<int> previous[2];
+    std::vector<int> paths[2];
+    std::vector<BestRight> bestRight[2];
+    std::vector<std::uint32_t> rightGen;
+    std::vector<std::uint32_t> leftGen;
+    std::vector<std::uint32_t> rightSlot;
+    std::vector<std::int64_t> leftBestCost;
+    std::vector<int> leftBestPrev;
+    std::vector<std::uint16_t> uniqueLefts;
+    std::vector<std::int64_t> cleanFwd;
+    std::vector<std::int64_t> cleanBack;
+    std::wstring readKana;
+    ReadingCodes readCodes;
+    std::vector<std::size_t> readKeyAfter;
+    std::vector<std::size_t> bounds;
+    std::vector<ReadingCodes> unitCodes;
+    std::vector<KeySlipEdit> edits;
+    std::wstring slipKeys, prefixKana, tailKana, fullKana;
+    ReadingCodes prefixCodes, tailCodes, fullCodes;
+    std::vector<std::size_t> prefixKeyAfter, tailKeyAfter, fullKeyAfter, unitOffset;
+    std::vector<JapaneseDictionary::PrefixCursor> earlierCursors;
+    std::uint32_t gen{0};
 };
 
 }  // namespace
@@ -155,11 +208,21 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     const bool doubledFirst = n >= costs_.doubledFirstKeys && keys[0] == keys[1] &&
                               std::wstring_view(L"aiueon").find(keys[0]) == std::wstring_view::npos;
 
-    std::vector<Node> nodes;
-    nodes.reserve(n * 64 + 64);
-    std::wstring textArena;
-    textArena.reserve(n * 192 + 128);
-    std::vector<std::vector<int>> beginningAt(n + 1), endingAt(n + 1);
+    thread_local KeyConvScratch sc;
+    auto& nodes = sc.nodes;
+    nodes.clear();
+    if (nodes.capacity() < n * 64 + 64) nodes.reserve(n * 64 + 64);
+    auto& textArena = sc.textArena;
+    textArena.clear();
+    if (textArena.capacity() < n * 192 + 128) textArena.reserve(n * 192 + 128);
+    auto& beginningAt = sc.beginningAt;
+    auto& endingAt = sc.endingAt;
+    if (beginningAt.size() < n + 1) beginningAt.resize(n + 1);
+    if (endingAt.size() < n + 1) endingAt.resize(n + 1);
+    for (std::size_t i = 0; i <= n; ++i) {
+        beginningAt[i].clear();
+        endingAt[i].clear();
+    }
     const auto add = [&](std::uint32_t begin, std::uint32_t end, std::uint16_t left, std::uint16_t right,
                          std::int64_t cost, NodeKind kind, std::wstring_view text, bool corrected = false,
                          std::int64_t slip = 0) {
@@ -183,15 +246,21 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     // record, not the kana, says which word it is (a set of numbers, not of
     // strings, for the thousands of words a long input tries).
     const bool byRecord = dictionary_.OneCodeEachCharacter();
-    FlatRecordSet correctionRecords;
+    auto& correctionRecords = sc.correctionRecords;
     const bool useFlatRecord = byRecord && n < 4096;
     if (useFlatRecord) correctionRecords.Init(n * 32 + 256);
     std::set<std::tuple<std::size_t, std::size_t, std::wstring>> corrections;
+    bool useSingleSlipBound = false;
+    std::int64_t singleSlipLimit = kInfinity;
+    auto& cleanFwd = sc.cleanFwd;
+    auto& cleanBack = sc.cleanBack;
     const auto emitMatch = [&](std::size_t i, std::wstring_view kana, const std::size_t* keyAfter, bool corrected,
                                std::size_t shortest, std::int64_t slipCost, std::size_t length, std::uint32_t record,
                                auto&& visitWords) {
         const std::size_t end = keyAfter[length];
         if (end == kNoKey || length < shortest) return;
+        const std::int64_t spanFloor = useSingleSlipBound && corrected ? (cleanFwd[i] + cleanBack[end]) : 0;
+        if (useSingleSlipBound && corrected && spanFloor + slipCost > singleSlipLimit) return;
         if (corrected) {
             if (useFlatRecord) {
                 const std::uint64_t key = (static_cast<std::uint64_t>(record) << 24) |
@@ -204,9 +273,12 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
         std::size_t forms = 0;
         const std::wstring_view piece = kana.substr(0, length);
         visitWords([&](const DictionaryWord& word) {
-            add(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(end), word.left, word.right,
-                word.cost + (word.spellingCorrection ? kSpellingCorrectionPenalty : 0) + slipCost,
-                NodeKind::Japanese, piece, corrected, slipCost);
+            const std::int64_t wCost =
+                word.cost + (word.spellingCorrection ? kSpellingCorrectionPenalty : 0) + slipCost;
+            if (!useSingleSlipBound || !corrected || spanFloor + wCost <= singleSlipLimit) {
+                add(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(end), word.left, word.right,
+                    wCost, NodeKind::Japanese, piece, corrected, slipCost);
+            }
             return !corrected || ++forms < kCorrectedForms;
         });
     };
@@ -238,9 +310,9 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     };
     // The keys from `i` read as romaji, up to the first unit the table
     // cannot read.
-    std::wstring readKana;
-    ReadingCodes readCodes;
-    std::vector<std::size_t> readKeyAfter;
+    auto& readKana = sc.readKana;
+    auto& readCodes = sc.readCodes;
+    auto& readKeyAfter = sc.readKeyAfter;
     const auto readWords = [&](std::size_t i) {
         readKana.clear();
         readKeyAfter.clear();
@@ -271,7 +343,10 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     // Record the clean-node boundaries in beginningAt/endingAt before any
     // corrected nodes are appended, so Pass 2's layer 0 -> layer 1 transitions
     // only scan clean predecessors and corrected successors.
-    std::vector<std::size_t> cleanBeginCount(n + 1, 0), cleanEndCount(n + 1, 0);
+    auto& cleanBeginCount = sc.cleanBeginCount;
+    auto& cleanEndCount = sc.cleanEndCount;
+    cleanBeginCount.resize(n + 1);
+    cleanEndCount.resize(n + 1);
     for (std::size_t i = 0; i <= n; ++i) {
         cleanBeginCount[i] = beginningAt[i].size();
         cleanEndCount[i] = endingAt[i].size();
@@ -282,28 +357,34 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     // undone a slip up to it. Collapse endingAt[i] by (layer, rightId) and
     // cache best incoming cost per (layer, leftId) using generation-stamped
     // tables (exact Viterbi equivalence in O(uniqueRight * uniqueLeft)).
-    std::vector<std::int64_t> best[2];
-    std::vector<int> previous[2];
-    std::vector<int> paths[2];
-    struct BestRight {
-        std::uint16_t right;
-        std::int64_t cost;
-        int node;
-    };
-    std::vector<BestRight> bestRight[2];
+    auto& best = sc.best;
+    auto& previous = sc.previous;
+    auto& paths = sc.paths;
+    paths[0].clear();
+    paths[1].clear();
+    auto& bestRight = sc.bestRight;
     const std::size_t maxSlips = std::max<std::size_t>(1, n / kKeysPerSlip);
     const std::uint32_t matrixDim = matrix_.Size();
     const std::size_t matrixSize = std::max<std::size_t>(matrixDim, static_cast<std::size_t>(unknown) + 1);
     const std::int64_t maxConnCost = matrix_.MaxInBoundsCost();
     const int connScale = matrix_.Scale();
-    std::vector<std::uint32_t> rightGen(matrixSize, 0), leftGen(matrixSize, 0);
-    std::vector<std::uint32_t> rightSlot(matrixSize, 0);
-    std::vector<std::int64_t> leftBestCost(matrixSize, kInfinity);
-    std::vector<int> leftBestPrev(matrixSize, -1);
-    std::vector<std::uint16_t> uniqueLefts;
-    uniqueLefts.reserve(128);
+    auto& rightGen = sc.rightGen;
+    auto& leftGen = sc.leftGen;
+    auto& rightSlot = sc.rightSlot;
+    auto& leftBestCost = sc.leftBestCost;
+    auto& leftBestPrev = sc.leftBestPrev;
+    auto& uniqueLefts = sc.uniqueLefts;
+    if (rightGen.size() < matrixSize || sc.gen >= 0xFFFF0000u) {
+        rightGen.assign(matrixSize, 0);
+        leftGen.assign(matrixSize, 0);
+        rightSlot.resize(matrixSize);
+        leftBestCost.resize(matrixSize);
+        leftBestPrev.resize(matrixSize);
+        sc.gen = 0;
+    }
+    if (uniqueLefts.capacity() < 128) uniqueLefts.reserve(128);
     std::int64_t pathCost[2] = {kInfinity, kInfinity};
-    std::uint32_t gen = 0;
+    auto& gen = sc.gen;
     // Pass 1 (`correctedPass == false`): solves layer 0 (clean nodes only).
     // Pass 2 (`correctedPass == true`): reuses exact layer-0 costs/path from
     // Pass 1 and solves only layer 1 (paths containing >= 1 corrected node).
@@ -572,20 +653,62 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     // n the next key decides), so the units before that are read once, from
     // the start.
     if (!path.empty()) {
+        // When at most 1 slip is allowed (`maxSlips == 1`), any corrected node
+        // over [b, e) must connect from clean prefix [0..b] and to clean suffix
+        // [e..n]. Compute exact minimum clean forward/backward costs so hopeless
+        // corrected nodes (exceeding clean pathCost[0] + generous LM allowance)
+        // never enter the Layer-1 lattice.
+        if (maxSlips == 1 && pathCost[0] < kInfinity) {
+            cleanFwd.assign(n + 1, kInfinity);
+            cleanBack.assign(n + 1, kInfinity);
+            cleanFwd[0] = 0;
+            for (std::size_t i = 1; i <= n; ++i) {
+                std::int64_t m = kInfinity;
+                for (const int p : endingAt[i]) {
+                    if (best[0][p] < m) m = best[0][p];
+                }
+                cleanFwd[i] = m;
+            }
+            cleanBack[n] = 0;
+            for (std::size_t i = n; i-- > 0;) {
+                std::int64_t m = kInfinity;
+                for (const int k : beginningAt[i]) {
+                    const Node& nd = nodes[k];
+                    const std::int64_t tail = cleanBack[nd.end];
+                    if (tail < kInfinity && nd.cost + tail < m) m = nd.cost + tail;
+                }
+                cleanBack[i] = m;
+            }
+            // Generous margin (12,000 ~= 13.8 nats) preserves every candidate
+            // that `contextDecides` LM re-scoring could ever overturn.
+            useSingleSlipBound = true;
+            singleSlipLimit = pathCost[0] + (costs_.contextDecides ? 12000 : 0);
+        }
         const auto units = ReadRomaji(table_, keys);
-        std::vector<std::size_t> bounds{0};
-        std::vector<ReadingCodes> unitCodes;
-        unitCodes.reserve(units.size());
+        auto& bounds = sc.bounds;
+        bounds.clear();
+        bounds.push_back(0);
+        auto& unitCodes = sc.unitCodes;
+        unitCodes.clear();
+        if (unitCodes.capacity() < units.size()) unitCodes.reserve(units.size());
         for (const auto& unit : units) {
             bounds.push_back(bounds.back() + unit.keys);
             unitCodes.push_back(dictionary_.Encode(unit.kana));
         }
 
-        std::vector<KeySlipEdit> edits;
-        std::wstring slipKeys, prefixKana, tailKana, fullKana;
-        ReadingCodes prefixCodes, tailCodes, fullCodes;
-        std::vector<std::size_t> prefixKeyAfter, tailKeyAfter, fullKeyAfter, unitOffset;
-        std::vector<JapaneseDictionary::PrefixCursor> earlierCursors;
+        auto& edits = sc.edits;
+        auto& slipKeys = sc.slipKeys;
+        auto& prefixKana = sc.prefixKana;
+        auto& tailKana = sc.tailKana;
+        auto& fullKana = sc.fullKana;
+        auto& prefixCodes = sc.prefixCodes;
+        auto& tailCodes = sc.tailCodes;
+        auto& fullCodes = sc.fullCodes;
+        auto& prefixKeyAfter = sc.prefixKeyAfter;
+        auto& tailKeyAfter = sc.tailKeyAfter;
+        auto& fullKeyAfter = sc.fullKeyAfter;
+        auto& unitOffset = sc.unitOffset;
+        auto& earlierCursors = sc.earlierCursors;
         const std::size_t before = nodes.size();
         for (std::size_t g = 0; g <= n && !units.empty(); ++g) {
             // The unit the slip is in, and the one before it.
@@ -700,6 +823,8 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
         const bool readable1 = slips1 > 0 && slips1 <= maxSlips && readable(paths[1]);
         if (!readable1) {
             if (readable0) return std::nullopt;
+        } else if (readable0 && pathCost[1] > pathCost[0] + 10000) {
+            return std::nullopt;
         } else {
             std::int64_t slipCosts = 0;
             for (const int k : paths[1]) slipCosts += nodes[k].slip;
@@ -732,54 +857,5 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     if (phrases) result.phrases = converter_.Convert(result.reading, {}, context, contextWords, user);
     return result;
 }
-
-// Flat open-addressed dedup set for (begin, end, record) keys: zero per-node
-// heap allocations compared to std::unordered_set over thousands of slip hits.
-struct FlatRecordSet {
-    static constexpr std::uint64_t kEmpty = ~std::uint64_t{0};
-    std::vector<std::uint64_t> keys;
-    std::size_t mask{0};
-    std::size_t count{0};
-
-    void Init(std::size_t expected) {
-        std::size_t cap = 512;
-        while (cap < expected * 2) cap <<= 1;
-        keys.assign(cap, kEmpty);
-        mask = cap - 1;
-        count = 0;
-    }
-    static std::size_t Hash(std::uint64_t k) noexcept {
-        k ^= k >> 33;
-        k *= 0xff51afd7ed558ccdULL;
-        k ^= k >> 33;
-        k *= 0xc4ceb9fe1a85ec53ULL;
-        return static_cast<std::size_t>(k ^ (k >> 33));
-    }
-    void Grow() {
-        std::vector<std::uint64_t> old = std::move(keys);
-        const std::size_t cap = old.size() * 2;
-        keys.assign(cap, kEmpty);
-        mask = cap - 1;
-        for (const std::uint64_t k : old) {
-            if (k == kEmpty) continue;
-            std::size_t slot = Hash(k) & mask;
-            while (keys[slot] != kEmpty) slot = (slot + 1) & mask;
-            keys[slot] = k;
-        }
-    }
-    bool Insert(std::uint64_t k) {
-        if ((count + 1) * 2 >= keys.size()) Grow();
-        std::size_t slot = Hash(k) & mask;
-        while (true) {
-            if (keys[slot] == k) return false;
-            if (keys[slot] == kEmpty) {
-                keys[slot] = k;
-                ++count;
-                return true;
-            }
-            slot = (slot + 1) & mask;
-        }
-    }
-};
 
 }  // namespace tekito::japanese

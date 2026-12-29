@@ -43,48 +43,68 @@ inline float Gelu(float x) noexcept {
     return 0.5f * x * (1.0f + std::erff(x * kInvSqrt2));
 }
 
-// DllMain-safe parallel-for over [0, count) in chunks using Windows OS
-// Threadpool (calling thread participates; zero persistent threads).
-template <typename Fn>
-void ParallelChunks(std::size_t count, std::size_t chunk, std::size_t maxWorkers, Fn&& fn) noexcept {
-    if (count == 0) return;
+// DllMain-safe stack-scoped parallel-for over [0, count) using a single
+// reusable Windows OS Threadpool work object across all encoder layers
+// (calling thread participates; zero persistent threads; ~1 Create/Close per
+// RunEncoderBatch instead of ~80).
+struct ScopedChunkPool {
 #if defined(_WIN32)
-    static const std::size_t hwCap = []() -> std::size_t {
-        const unsigned hw = std::thread::hardware_concurrency();
-        if (hw <= 2) return 1;
-        return std::min<std::size_t>(8, std::max<std::size_t>(2, hw / 2));
-    }();
-    const std::size_t cap = std::min(maxWorkers, hwCap);
-    const std::size_t numChunks = (count + chunk - 1) / chunk;
-    if (cap > 1 && numChunks >= 2) {
-        struct Job {
-            std::size_t count;
-            std::size_t chunk;
-            std::atomic<std::size_t> next{0};
-            Fn* fn;
-        };
-        Job job{count, chunk, 0, &fn};
-        auto worker = [](PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
-            auto& j = *static_cast<Job*>(ctx);
-            for (;;) {
-                const std::size_t start = j.next.fetch_add(j.chunk, std::memory_order_relaxed);
-                if (start >= j.count) break;
-                const std::size_t end = std::min(start + j.chunk, j.count);
-                (*j.fn)(start, end);
-            }
-        };
-        if (PTP_WORK work = CreateThreadpoolWork(worker, &job, nullptr)) {
-            const std::size_t workers = std::min(cap, numChunks);
-            for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
-            worker(nullptr, &job, nullptr);
-            WaitForThreadpoolWorkCallbacks(work, FALSE);
-            CloseThreadpoolWork(work);
-            return;
+    struct Dispatch {
+        void (*fn)(void*, std::size_t, std::size_t) noexcept {nullptr};
+        void* ctx{nullptr};
+        std::size_t count{0};
+        std::size_t chunk{1};
+        std::atomic<std::size_t> next{0};
+    };
+    Dispatch job;
+    PTP_WORK work{nullptr};
+    static VOID CALLBACK Worker(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
+        auto& j = *static_cast<Dispatch*>(ctx);
+        for (;;) {
+            const std::size_t start = j.next.fetch_add(j.chunk, std::memory_order_relaxed);
+            if (start >= j.count) break;
+            const std::size_t end = std::min(start + j.chunk, j.count);
+            j.fn(j.ctx, start, end);
         }
     }
+    explicit ScopedChunkPool(bool enable) noexcept {
+        if (enable) work = CreateThreadpoolWork(Worker, &job, nullptr);
+    }
+    ~ScopedChunkPool() noexcept {
+        if (work) CloseThreadpoolWork(work);
+    }
+    ScopedChunkPool(const ScopedChunkPool&) = delete;
+    ScopedChunkPool& operator=(const ScopedChunkPool&) = delete;
+#else
+    explicit ScopedChunkPool(bool) noexcept {}
 #endif
-    fn(0, count);
-}
+    template <typename Fn>
+    void Run(std::size_t count, std::size_t chunk, std::size_t maxWorkers, Fn&& fn) noexcept {
+        if (count == 0) return;
+#if defined(_WIN32)
+        static const std::size_t hwCap = []() -> std::size_t {
+            const unsigned hw = std::thread::hardware_concurrency();
+            if (hw <= 2) return 1;
+            return std::min<std::size_t>(8, std::max<std::size_t>(2, hw / 2));
+        }();
+        const std::size_t cap = std::min(maxWorkers, hwCap);
+        const std::size_t numChunks = (count + chunk - 1) / chunk;
+        if (work && cap > 1 && numChunks >= 2) {
+            job.fn = [](void* c, std::size_t a, std::size_t b) noexcept { (*static_cast<Fn*>(c))(a, b); };
+            job.ctx = &fn;
+            job.count = count;
+            job.chunk = chunk;
+            job.next.store(0, std::memory_order_relaxed);
+            const std::size_t workers = std::min(cap, numChunks);
+            for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
+            Worker(nullptr, &job, nullptr);
+            WaitForThreadpoolWorkCallbacks(work, FALSE);
+            return;
+        }
+#endif
+        fn(0, count);
+    }
+};
 
 // Split-half RoPE (ModernBERT rotate_half): pairs (j, j + headDim / 2).
 inline void ApplySplitHalfRope(float* vec, std::uint32_t heads, std::uint32_t headDim, const float* cosRow,
@@ -718,12 +738,16 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
 
     const std::size_t tokChunk = (d >= 768) ? 8 : 16;
     const std::size_t parTokWorkers = (totalT * d >= 49152) ? 8 : 1;
+    const std::size_t totalHeads = B * heads_;
+    const std::size_t attnChunk = (totalHeads >= 24) ? 2 : 1;
+    const std::size_t attnWorkers = (totalT >= 48 && totalHeads >= 8) ? 8 : 1;
+    ScopedChunkPool pool(parTokWorkers > 1 || attnWorkers > 1);
 
     // 2. Encoder layers: each layer's weights are streamed from memory ONCE for all B queries!
     for (std::uint32_t l = 0; l < layers_; ++l) {
         const auto& layer = encoderLayers_[l];
         if (l == 0 && layer.attnNorm) {
-            ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+            pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
                 for (std::size_t t = t0; t < t1; ++t) {
                     float* norm = s.normed.data() + t * d;
                     tekito::LayerNormNoBias(s.hidden.data() + t * d, layer.attnNorm, d, normEps_, norm);
@@ -739,7 +763,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         // Fused Dequant + Split-Half RoPE across tokens
         const float* cosTable = layer.isGlobal ? globalCos_.data() : localCos_.data();
         const float* sinTable = layer.isGlobal ? globalSin_.data() : localSin_.data();
-        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             for (std::size_t gt = t0; gt < t1; ++gt) {
                 const std::size_t pos = s.tokPos[gt];
                 const std::int32_t* tdots = s.dots.data() + gt * qkvRows;
@@ -756,10 +780,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         });
 
         // Parallel per-(query, head) bidirectional multi-head attention (global or sliding window)
-        const std::size_t totalHeads = B * heads_;
-        const std::size_t attnChunk = (totalHeads >= 24) ? 2 : 1;
-        const std::size_t attnWorkers = (totalT >= 48 && totalHeads >= 8) ? 8 : 1;
-        ParallelChunks(totalHeads, attnChunk, attnWorkers, [&](std::size_t item0, std::size_t item1) noexcept {
+        pool.Run(totalHeads, attnChunk, attnWorkers, [&](std::size_t item0, std::size_t item1) noexcept {
             thread_local std::vector<float> tlsScores;
             if (tlsScores.size() < maxT) tlsScores.resize(maxT);
             for (std::size_t item = item0; item < item1; ++item) {
@@ -791,7 +812,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
 
         // Quantize attention output + batched output projection
         const std::size_t qAttnWorkers = (totalT * d >= 65536) ? parTokWorkers : 1;
-        ParallelChunks(totalT, tokChunk, qAttnWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, qAttnWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             for (std::size_t t = t0; t < t1; ++t) {
                 s.actScale[t] = Quantize(s.attnOut.data() + t * d, d, s.qAct.data() + t * d);
             }
@@ -800,7 +821,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
                      layer.woBias.empty() ? nullptr : layer.woBias.data());
 
         // Fused Wo residual add + MLP LayerNorm + Wi input quantization
-        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             for (std::size_t t = t0; t < t1; ++t) {
                 float* hid = s.hidden.data() + t * d;
                 float* norm = s.normed.data() + t * d;
@@ -813,7 +834,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         // Batched MLP Wi -> L1-fused AVX2 GeGLU + Quantize -> Batched Wdown
         DotRowsBatch(layer.wi, wiRows, d, s.qAct.data(), totalT, s.dots.data(),
                      layer.wiBias.empty() ? nullptr : layer.wiBias.data());
-        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             thread_local std::vector<float> tlsFfn;
             if (tlsFfn.size() < ffn) tlsFfn.resize(ffn);
             for (std::size_t t = t0; t < t1; ++t) {
@@ -827,7 +848,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         // Fused Wdown residual add + next layer's AttnNorm + QKV input quantization
         const float* nextAttnNorm = (l + 1 < layers_) ? encoderLayers_[l + 1].attnNorm : nullptr;
         const bool prepNext = (l + 1 < layers_);
-        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             for (std::size_t t = t0; t < t1; ++t) {
                 float* hid = s.hidden.data() + t * d;
                 DequantAdd(s.dots.data() + t * d, layer.wdownScale, s.actScale[t], d, hid);
