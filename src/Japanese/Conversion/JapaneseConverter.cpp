@@ -350,14 +350,22 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
     // (とうり: 通り, こんいちわ: こんにちわ), each costing more; the particles
     // は and へ typed わ and え, alone.
     std::vector<std::vector<ReadingAlternation>> alternationsAt(alternations ? n : 0);
-    for (std::size_t p = 0; p < alternationsAt.size(); ++p) ReadingAlternationsAt(reading, p, alternationsAt[p]);
+    std::vector<std::vector<ReadingSpanAlternation>> spanAlternationsAt(alternations ? n : 0);
+    for (std::size_t p = 0; p < alternationsAt.size(); ++p) {
+        ReadingAlternationsAt(reading, p, alternationsAt[p]);
+        ReadingSpanAlternationsAt(reading, p, spanAlternationsAt[p]);
+    }
     const auto alternationCode = [&](wchar_t with) {
         const auto code = dictionary.Encode(std::wstring_view(&with, 1));
         return code.size() == 1 ? std::optional<std::uint8_t>(code[0]) : std::nullopt;
     };
+    const auto hasKatakana = [](std::wstring_view s) {
+        return std::any_of(s.begin(), s.end(), [](wchar_t c) { return c >= 0x30A1 && c <= 0x30FA; });
+    };
     const auto addAlternated = [&](std::size_t i) {
         // Within the longest a word read so may be.
-        constexpr std::size_t kWordKana = 12;
+        constexpr std::size_t kWordKana = 14;
+        constexpr std::size_t kMaxVariants = 16;
         const std::size_t last = std::min(n, i + kWordKana);
         struct Variant {
             ReadingCodes codes;
@@ -371,7 +379,7 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
         for (std::size_t p = i + 1; p < last; ++p) {
             const std::size_t count = variants.size();
             for (std::size_t v = 0; v < count; ++v) {
-                if (variants[v].changed >= 2) continue;
+                if (variants[v].changed >= 2 || variants.size() >= kMaxVariants) continue;
                 for (const auto& alternation : alternationsAt[p]) {
                     if (alternation.kind == ReadingAlternationKind::Particle) continue;
                     const auto code = alternationCode(alternation.with);
@@ -383,6 +391,7 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
                     changed.cost += alternations->Cost(alternation.kind);
                     ++changed.changed;
                     variants.push_back(std::move(changed));
+                    if (variants.size() >= kMaxVariants) break;
                 }
             }
         }
@@ -395,6 +404,45 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
                     addWord(i, length, word, part, variant.cost);
                 });
             });
+        }
+        // Variable-length phonological / loanword alternations starting within [i, last).
+        // Each span variant maps alternated prefix length back to the exact source kana length.
+        for (std::size_t p = i; p < last; ++p) {
+            for (const auto& alt : spanAlternationsAt[p]) {
+                if (p + alt.consume > last) continue;
+                const auto replCodes = dictionary.Encode(alt.with);
+                if (replCodes.size() != alt.with.size()) continue;
+                const std::size_t prefixLen = p - i;
+                const std::size_t suffixStart = p + alt.consume;
+                const std::size_t suffixLen = last - suffixStart;
+                ReadingCodes altCodes;
+                altCodes.reserve(prefixLen + replCodes.size() + suffixLen);
+                altCodes.append(ReadingCodesView(codes).substr(i, prefixLen));
+                altCodes.append(replCodes);
+                altCodes.append(ReadingCodesView(codes).substr(suffixStart, suffixLen));
+
+                std::wstring altReading;
+                altReading.reserve(prefixLen + alt.with.size() + suffixLen);
+                altReading.append(reading.substr(i, prefixLen));
+                altReading.append(alt.with);
+                altReading.append(reading.substr(suffixStart, suffixLen));
+
+                const std::size_t minAltLen = prefixLen + alt.with.size();
+                const std::int64_t altCost = alternations->Cost(alt.kind);
+                dictionary.ForEachCommonPrefix(altCodes, [&](std::size_t length, std::uint32_t, auto&& visitWords) {
+                    if (length < minAltLen) return;
+                    const std::size_t origLen = length - alt.with.size() + alt.consume;
+                    if (origLen < 2 || i + origLen > n || crosses(i, i + origLen)) return;
+                    const auto part = std::wstring_view(altReading).substr(0, length);
+                    visitWords([&](const DictionaryWord& word) {
+                        const auto surface = dictionary.Surface(word, part);
+                        // Loanword span alternations target katakana words (length >= 2)
+                        // so they never hijack ordinary kanji/hiragana words.
+                        if (surface.size() < 2 || !hasKatakana(surface)) return;
+                        addWord(i, origLen, word, part, altCost);
+                    });
+                });
+            }
         }
         for (const auto& alternation : alternationsAt[i]) {
             if (alternation.kind != ReadingAlternationKind::Particle) continue;
