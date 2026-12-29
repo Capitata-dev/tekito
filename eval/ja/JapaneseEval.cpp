@@ -2057,6 +2057,21 @@ int main(int argc, char** argv) {
             if (const char* sm = std::getenv("TEKITO_EVAL_SPAN_MARGIN"); sm && *sm) {
                 spanReranker.SetEscalateMargin(std::strtof(sm, nullptr));
             }
+            if (const char* mode = std::getenv("TEKITO_EVAL_SPAN_MODE"); mode && *mode) {
+                const std::string_view mv(mode);
+                if (mv == "r2l" || mv == "R2L") spanReranker.SetScoringMode(tekito::japanese::SpanScoringMode::R2L);
+                else if (mv == "l2r" || mv == "L2R") spanReranker.SetScoringMode(tekito::japanese::SpanScoringMode::L2R);
+                else spanReranker.SetScoringMode(tekito::japanese::SpanScoringMode::Symmetric);
+            }
+            if (const char* mc = std::getenv("TEKITO_EVAL_SPAN_MAX_CANDS"); mc && *mc) {
+                spanReranker.SetMaxCandidates(static_cast<std::size_t>(std::strtoul(mc, nullptr, 10)));
+            }
+            if (const char* sc = std::getenv("TEKITO_EVAL_SPAN_CAP"); sc && *sc) {
+                spanReranker.SetCandidateScoreCap(std::strtof(sc, nullptr));
+            }
+            if (const char* ctx = std::getenv("TEKITO_EVAL_SPAN_CTX"); ctx && *ctx) {
+                spanReranker.SetMaxContextChars(static_cast<std::uint32_t>(std::strtoul(ctx, nullptr, 10)));
+            }
         }
         tekito::japanese::KanaSlips slips;
         if (!slipsPack.empty() && !slips.Open(slipsPack)) {

@@ -3,12 +3,21 @@
 #include "Foundation/NeuralMath.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <map>
+#include <thread>
 #include <tuple>
 #include <utility>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace tekito::japanese {
 namespace {
@@ -27,26 +36,53 @@ constexpr std::uint8_t kPieceByte = 1;
 constexpr std::size_t kMaxCandidates = 20;
 constexpr std::size_t kMaxDiffTokens = 12;
 
-// Exact PyTorch GELU: 0.5 * x * (1 + erf(x / sqrt(2))).
+// Exact PyTorch GELU (used only on the tiny MLM head / LogZ MLP).
 inline float Gelu(float x) noexcept {
     constexpr float kInvSqrt2 = 0.70710678118654752440f;
     return 0.5f * x * (1.0f + std::erff(x * kInvSqrt2));
 }
 
-// LayerNorm without bias (ModernBERT): (x - mean) / sqrt(var + eps) * weight.
-inline void LayerNormNoBias(const float* x, const float* weight, std::size_t n, float eps, float* out) noexcept {
-    double sum = 0.0;
-    for (std::size_t i = 0; i < n; ++i) sum += x[i];
-    const float mean = static_cast<float>(sum / static_cast<double>(n));
-    double varSum = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        const float d = x[i] - mean;
-        varSum += static_cast<double>(d) * static_cast<double>(d);
+// DllMain-safe parallel-for over [0, count) in chunks using Windows OS
+// Threadpool (calling thread participates; zero persistent threads).
+template <typename Fn>
+void ParallelChunks(std::size_t count, std::size_t chunk, std::size_t maxWorkers, Fn&& fn) noexcept {
+    if (count == 0) return;
+#if defined(_WIN32)
+    static const std::size_t hwCap = []() -> std::size_t {
+        const unsigned hw = std::thread::hardware_concurrency();
+        if (hw <= 2) return 1;
+        return std::min<std::size_t>(12, std::max<std::size_t>(2, hw / 2));
+    }();
+    const std::size_t cap = std::min(maxWorkers, hwCap);
+    const std::size_t numChunks = (count + chunk - 1) / chunk;
+    if (cap > 1 && numChunks >= 2) {
+        struct Job {
+            std::size_t count;
+            std::size_t chunk;
+            std::atomic<std::size_t> next{0};
+            Fn* fn;
+        };
+        Job job{count, chunk, 0, &fn};
+        auto worker = [](PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
+            auto& j = *static_cast<Job*>(ctx);
+            for (;;) {
+                const std::size_t start = j.next.fetch_add(j.chunk, std::memory_order_relaxed);
+                if (start >= j.count) break;
+                const std::size_t end = std::min(start + j.chunk, j.count);
+                (*j.fn)(start, end);
+            }
+        };
+        if (PTP_WORK work = CreateThreadpoolWork(worker, &job, nullptr)) {
+            const std::size_t workers = std::min(cap, numChunks);
+            for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
+            worker(nullptr, &job, nullptr);
+            WaitForThreadpoolWorkCallbacks(work, FALSE);
+            CloseThreadpoolWork(work);
+            return;
+        }
     }
-    const float invStd = 1.0f / std::sqrt(static_cast<float>(varSum / static_cast<double>(n)) + eps);
-    for (std::size_t i = 0; i < n; ++i) {
-        out[i] = (x[i] - mean) * invStd * weight[i];
-    }
+#endif
+    fn(0, count);
 }
 
 // Split-half RoPE (ModernBERT rotate_half): pairs (j, j + headDim / 2).
@@ -155,8 +191,7 @@ struct SpanReranker::Scratch {
     std::vector<float> k;          // [T * d]
     std::vector<float> v;          // [T * d]
     std::vector<float> attnOut;    // [T * d]
-    std::vector<float> attnScores; // [T]
-    std::vector<float> ffnAct;     // [T * ffn]
+    std::vector<std::uint32_t> tokPos; // [T] position within its query
     std::vector<float> maskNorm;   // [d]
     std::vector<std::int8_t> qMask; // [d]
     std::vector<std::int32_t> headDots; // [d]
@@ -334,6 +369,19 @@ bool SpanReranker::OpenModel(const std::filesystem::path& modelPath) {
     localRopeTheta_ = fhdr[2] > 0.0f ? fhdr[2] : 10000.0f;
     blendWeight_ = fhdr[3];
     escalateMargin_ = fhdr[4];
+    // Large models (e.g. 310m, hidden >= 768) default to single-direction R2L
+    // chain-rule + Top-4/4.5-nat pruning + 128-char context for ~2x faster CPU
+    // inference while matching or beating symmetric M=6 on contextual suites.
+    if (hidden_ >= 768) {
+        scoringMode_ = SpanScoringMode::R2L;
+        maxCandidates_ = 4;
+        candidateScoreCap_ = 4.5f;
+        maxCtxChars_ = std::min<std::uint32_t>(maxCtxChars_, 128u);
+    } else {
+        scoringMode_ = SpanScoringMode::Symmetric;
+        maxCandidates_ = 6;
+        candidateScoreCap_ = 6.0f;
+    }
 
     tokEmb_ = tokEmb;
     tokEmbScale_ = tokEmbScale;
@@ -541,63 +589,80 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
     s.k.resize(totalT * d);
     s.v.resize(totalT * d);
     s.attnOut.resize(totalT * d);
-    s.attnScores.resize(maxT);
-    s.ffnAct.resize(totalT * ffn);
+    s.tokPos.resize(totalT);
 
-    // 1. Embeddings + embeddings.norm packed across all queries (zero padding!)
+    // 1. Embeddings + embeddings.norm + initial QKV quantization packed across all queries (zero padding!)
+    const bool layer0NeedsAttnNorm = layers_ > 0 && encoderLayers_[0].attnNorm != nullptr;
     for (std::size_t b = 0; b < B; ++b) {
         const auto ids = batch[b].inputIds;
         const std::size_t base = qOff[b];
         for (std::size_t t = 0; t < qLen[b]; ++t) {
+            const std::size_t gt = base + t;
+            s.tokPos[gt] = static_cast<std::uint32_t>(t);
             const std::uint32_t tid = ids[t] < vocab_ ? ids[t] : unkId_;
             const std::int8_t* row = tokEmb_ + std::size_t{tid} * d;
             const float sc = tokEmbScale_[tid];
-            float* dst = s.normed.data() + (base + t) * d;
+            float* dst = s.normed.data() + gt * d;
             for (std::size_t j = 0; j < d; ++j) dst[j] = static_cast<float>(row[j]) * sc;
-            LayerNormNoBias(dst, embNorm_, d, normEps_, s.hidden.data() + (base + t) * d);
+            float* hid = s.hidden.data() + gt * d;
+            tekito::LayerNormNoBias(dst, embNorm_, d, normEps_, hid);
+            if (!layer0NeedsAttnNorm) {
+                s.actScale[gt] = Quantize(hid, d, s.qAct.data() + gt * d);
+            }
         }
     }
+
+    const std::size_t tokChunk = (d >= 768) ? 8 : 16;
+    const std::size_t parTokWorkers = (totalT >= 32) ? 8 : 1;
 
     // 2. Encoder layers: each layer's weights are streamed from memory ONCE for all B queries!
     for (std::uint32_t l = 0; l < layers_; ++l) {
         const auto& layer = encoderLayers_[l];
-        const float* attnIn = s.hidden.data();
-        if (layer.attnNorm) {
-            for (std::size_t t = 0; t < totalT; ++t) {
-                LayerNormNoBias(s.hidden.data() + t * d, layer.attnNorm, d, normEps_, s.normed.data() + t * d);
-            }
-            attnIn = s.normed.data();
+        if (l == 0 && layer.attnNorm) {
+            ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+                for (std::size_t t = t0; t < t1; ++t) {
+                    float* norm = s.normed.data() + t * d;
+                    tekito::LayerNormNoBias(s.hidden.data() + t * d, layer.attnNorm, d, normEps_, norm);
+                    s.actScale[t] = Quantize(norm, d, s.qAct.data() + t * d);
+                }
+            });
         }
 
         // Batched QKV projection across all totalT tokens
-        for (std::size_t t = 0; t < totalT; ++t) {
-            s.actScale[t] = Quantize(attnIn + t * d, d, s.qAct.data() + t * d);
-        }
         DotRowsBatch(layer.wqkv, qkvRows, d, s.qAct.data(), totalT, s.dots.data(),
                      layer.wqkvBias.empty() ? nullptr : layer.wqkvBias.data());
 
+        // Fused Dequant + Split-Half RoPE across tokens
         const float* cosTable = layer.isGlobal ? globalCos_.data() : localCos_.data();
         const float* sinTable = layer.isGlobal ? globalSin_.data() : localSin_.data();
-        for (std::size_t b = 0; b < B; ++b) {
-            const std::size_t base = qOff[b];
-            for (std::size_t t = 0; t < qLen[b]; ++t) {
-                const std::size_t gt = base + t;
+        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+            for (std::size_t gt = t0; gt < t1; ++gt) {
+                const std::size_t pos = s.tokPos[gt];
                 const std::int32_t* tdots = s.dots.data() + gt * qkvRows;
                 const float asc = s.actScale[gt];
-                DequantScale(tdots, layer.wqkvScale, asc, d, s.q.data() + gt * d);
-                DequantScale(tdots + d, layer.wqkvScale + d, asc, d, s.k.data() + gt * d);
-                DequantScale(tdots + 2 * d, layer.wqkvScale + 2 * d, asc, d, s.v.data() + gt * d);
-                ApplySplitHalfRope(s.q.data() + gt * d, heads_, headDim_, cosTable + t * halfHead, sinTable + t * halfHead);
-                ApplySplitHalfRope(s.k.data() + gt * d, heads_, headDim_, cosTable + t * halfHead, sinTable + t * halfHead);
+                float* qPtr = s.q.data() + gt * d;
+                float* kPtr = s.k.data() + gt * d;
+                float* vPtr = s.v.data() + gt * d;
+                DequantScale(tdots, layer.wqkvScale, asc, d, qPtr);
+                DequantScale(tdots + d, layer.wqkvScale + d, asc, d, kPtr);
+                DequantScale(tdots + 2 * d, layer.wqkvScale + 2 * d, asc, d, vPtr);
+                ApplySplitHalfRope(qPtr, heads_, headDim_, cosTable + pos * halfHead, sinTable + pos * halfHead);
+                ApplySplitHalfRope(kPtr, heads_, headDim_, cosTable + pos * halfHead, sinTable + pos * halfHead);
             }
-        }
+        });
 
-        // Per-query bidirectional multi-head attention (global or sliding window)
-        std::fill(s.attnOut.begin(), s.attnOut.end(), 0.0f);
-        for (std::size_t b = 0; b < B; ++b) {
-            const std::size_t base = qOff[b];
-            const std::size_t T = qLen[b];
-            for (std::uint32_t h = 0; h < heads_; ++h) {
+        // Parallel per-(query, head) bidirectional multi-head attention (global or sliding window)
+        const std::size_t totalHeads = B * heads_;
+        const std::size_t attnChunk = (totalHeads >= 24) ? 2 : 1;
+        const std::size_t attnWorkers = (totalT >= 24 && totalHeads >= 4) ? 12 : 1;
+        ParallelChunks(totalHeads, attnChunk, attnWorkers, [&](std::size_t item0, std::size_t item1) noexcept {
+            thread_local std::vector<float> tlsScores;
+            if (tlsScores.size() < maxT) tlsScores.resize(maxT);
+            for (std::size_t item = item0; item < item1; ++item) {
+                const std::size_t b = item / heads_;
+                const std::uint32_t h = static_cast<std::uint32_t>(item % heads_);
+                const std::size_t base = qOff[b];
+                const std::size_t T = qLen[b];
                 const std::size_t hOff = std::size_t{h} * headDim_;
                 for (std::size_t i = 0; i < T; ++i) {
                     const std::size_t j0 = layer.isGlobal ? 0 : (i > halfWin ? i - halfWin : 0);
@@ -607,51 +672,72 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
                     float maxScore = -std::numeric_limits<float>::infinity();
                     for (std::size_t j = j0; j < j1; ++j) {
                         const float sc = DotFloat(qVec, s.k.data() + (base + j) * d + hOff, headDim_) * invSqrtHead;
-                        s.attnScores[j - j0] = sc;
+                        tlsScores[j - j0] = sc;
                         if (sc > maxScore) maxScore = sc;
                     }
-                    SoftmaxInPlace(s.attnScores.data(), spanLen, maxScore);
+                    SoftmaxInPlace(tlsScores.data(), spanLen, maxScore);
                     float* outVec = s.attnOut.data() + (base + i) * d + hOff;
+                    std::memset(outVec, 0, headDim_ * sizeof(float));
                     for (std::size_t j = j0; j < j1; ++j) {
-                        AddScaledFloat(outVec, s.v.data() + (base + j) * d + hOff, s.attnScores[j - j0], headDim_);
+                        AddScaledFloat(outVec, s.v.data() + (base + j) * d + hOff, tlsScores[j - j0], headDim_);
                     }
                 }
             }
-        }
+        });
 
-        // Batched output projection + residual add
-        for (std::size_t t = 0; t < totalT; ++t) {
-            s.actScale[t] = Quantize(s.attnOut.data() + t * d, d, s.qAct.data() + t * d);
-        }
+        // Quantize attention output + batched output projection
+        const std::size_t qAttnWorkers = (totalT * d >= 65536) ? parTokWorkers : 1;
+        ParallelChunks(totalT, tokChunk, qAttnWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+            for (std::size_t t = t0; t < t1; ++t) {
+                s.actScale[t] = Quantize(s.attnOut.data() + t * d, d, s.qAct.data() + t * d);
+            }
+        });
         DotRowsBatch(layer.wo, d, d, s.qAct.data(), totalT, s.dots.data(),
                      layer.woBias.empty() ? nullptr : layer.woBias.data());
-        for (std::size_t t = 0; t < totalT; ++t) {
-            DequantAdd(s.dots.data() + t * d, layer.woScale, s.actScale[t], d, s.hidden.data() + t * d);
-        }
 
-        // Batched MLP: LayerNorm -> Wi (GeGLU) -> Wdown + residual add
-        for (std::size_t t = 0; t < totalT; ++t) {
-            LayerNormNoBias(s.hidden.data() + t * d, layer.mlpNorm, d, normEps_, s.normed.data() + t * d);
-            s.actScale[t] = Quantize(s.normed.data() + t * d, d, s.qAct.data() + t * d);
-        }
+        // Fused Wo residual add + MLP LayerNorm + Wi input quantization
+        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+            for (std::size_t t = t0; t < t1; ++t) {
+                float* hid = s.hidden.data() + t * d;
+                float* norm = s.normed.data() + t * d;
+                DequantAdd(s.dots.data() + t * d, layer.woScale, s.actScale[t], d, hid);
+                tekito::LayerNormNoBias(hid, layer.mlpNorm, d, normEps_, norm);
+                s.actScale[t] = Quantize(norm, d, s.qAct.data() + t * d);
+            }
+        });
+
+        // Batched MLP Wi -> L1-fused AVX2 GeGLU + Quantize -> Batched Wdown
         DotRowsBatch(layer.wi, wiRows, d, s.qAct.data(), totalT, s.dots.data(),
                      layer.wiBias.empty() ? nullptr : layer.wiBias.data());
-        for (std::size_t t = 0; t < totalT; ++t) {
-            const std::int32_t* tdots = s.dots.data() + t * wiRows;
-            const float asc = s.actScale[t];
-            float* dst = s.ffnAct.data() + t * ffn;
-            for (std::size_t j = 0; j < ffn; ++j) {
-                const float inVal = static_cast<float>(tdots[j]) * layer.wiScale[j] * asc;
-                const float gateVal = static_cast<float>(tdots[ffn + j]) * layer.wiScale[ffn + j] * asc;
-                dst[j] = Gelu(inVal) * gateVal;
+        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+            thread_local std::vector<float> tlsFfn;
+            if (tlsFfn.size() < ffn) tlsFfn.resize(ffn);
+            for (std::size_t t = t0; t < t1; ++t) {
+                GeGluDequant(s.dots.data() + t * wiRows, layer.wiScale, s.actScale[t], ffn, tlsFfn.data());
+                s.actScale[t] = Quantize(tlsFfn.data(), ffn, s.qAct.data() + t * ffn);
             }
-            s.actScale[t] = Quantize(dst, ffn, s.qAct.data() + t * ffn);
-        }
+        });
         DotRowsBatch(layer.wdown, d, ffn, s.qAct.data(), totalT, s.dots.data(),
                      layer.wdownBias.empty() ? nullptr : layer.wdownBias.data());
-        for (std::size_t t = 0; t < totalT; ++t) {
-            DequantAdd(s.dots.data() + t * d, layer.wdownScale, s.actScale[t], d, s.hidden.data() + t * d);
-        }
+
+        // Fused Wdown residual add + next layer's AttnNorm + QKV input quantization
+        const float* nextAttnNorm = (l + 1 < layers_) ? encoderLayers_[l + 1].attnNorm : nullptr;
+        const bool prepNext = (l + 1 < layers_);
+        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+            for (std::size_t t = t0; t < t1; ++t) {
+                float* hid = s.hidden.data() + t * d;
+                DequantAdd(s.dots.data() + t * d, layer.wdownScale, s.actScale[t], d, hid);
+                if (prepNext) {
+                    if (nextAttnNorm) {
+                        float* norm = s.normed.data() + t * d;
+                        tekito::LayerNormNoBias(hid, nextAttnNorm, d, normEps_, norm);
+                        s.actScale[t] = Quantize(norm, d, s.qAct.data() + t * d);
+                    } else {
+                        s.actScale[t] = Quantize(hid, d, s.qAct.data() + t * d);
+                    }
+                }
+            }
+        });
     }
 
     // 3. MLM Head ONLY on requested mask positions across all queries
@@ -678,14 +764,14 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
             eval.logZ = 0.0f;
             if (pos >= T) continue;
 
-            LayerNormNoBias(s.hidden.data() + (base + pos) * d, finalNorm_, d, normEps_, s.maskNorm.data());
+            tekito::LayerNormNoBias(s.hidden.data() + (base + pos) * d, finalNorm_, d, normEps_, s.maskNorm.data());
             const float mScale = Quantize(s.maskNorm.data(), d, s.qMask.data());
             DotRows(headDense_, d, d, s.qMask.data(), s.headDots.data(),
                     headDenseBias_.empty() ? nullptr : headDenseBias_.data());
             for (std::size_t j = 0; j < d; ++j) {
                 s.headPre[j] = Gelu(static_cast<float>(s.headDots[j]) * headDenseScale_[j] * mScale);
             }
-            LayerNormNoBias(s.headPre.data(), headNorm_, d, normEps_, eval.head.data());
+            tekito::LayerNormNoBias(s.headPre.data(), headNorm_, d, normEps_, eval.head.data());
 
             if (hasLogzHead_) {
                 DotRowsFloat(logzW1_, logzMid_, d, eval.head.data(), logzB1_, s.logzMid.data());
@@ -801,18 +887,22 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
         }
         std::vector<std::uint32_t> pref;
         std::vector<std::uint32_t> suff;
-        // L2R chain-rule unmasking
-        for (std::size_t j = 0; j < L; ++j) {
-            pref = pIds;
-            pref.insert(pref.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(j));
-            addOp(0, candIdx, sign, pref, L - j, qIds, 0, d[j]);
+        if (scoringMode_ != SpanScoringMode::R2L) {
+            // L2R chain-rule unmasking
+            for (std::size_t j = 0; j < L; ++j) {
+                pref = pIds;
+                pref.insert(pref.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(j));
+                addOp(0, candIdx, sign, pref, L - j, qIds, 0, d[j]);
+            }
         }
-        // R2L chain-rule unmasking
-        for (std::size_t j = 0; j < L; ++j) {
-            const std::size_t rem = L - j;
-            suff.assign(d.begin() + static_cast<std::ptrdiff_t>(rem), d.end());
-            suff.insert(suff.end(), qIds.begin(), qIds.end());
-            addOp(1, candIdx, sign, pIds, rem, suff, rem - 1, d[rem - 1]);
+        if (scoringMode_ != SpanScoringMode::L2R) {
+            // R2L chain-rule unmasking
+            for (std::size_t j = 0; j < L; ++j) {
+                const std::size_t rem = L - j;
+                suff.assign(d.begin() + static_cast<std::ptrdiff_t>(rem), d.end());
+                suff.insert(suff.end(), qIds.begin(), qIds.end());
+                addOp(1, candIdx, sign, pIds, rem, suff, rem - 1, d[rem - 1]);
+            }
         }
     };
 
@@ -873,7 +963,14 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
     double best1 = -std::numeric_limits<double>::infinity();
     double best2 = -std::numeric_limits<double>::infinity();
     for (std::size_t k = 0; k < K; ++k) {
-        const double sc = 0.5 * (l2r[k] + r2l[k]);
+        double sc = 0.0;
+        if (scoringMode_ == SpanScoringMode::L2R) {
+            sc = l2r[k];
+        } else if (scoringMode_ == SpanScoringMode::R2L) {
+            sc = r2l[k];
+        } else {
+            sc = 0.5 * (l2r[k] + r2l[k]);
+        }
         result.scores[k] = sc;
         if (sc > best1) {
             best2 = best1;

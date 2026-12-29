@@ -3605,19 +3605,22 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
         }
 
         // Verify batched int8 GEMM matches single-vector DotRows bit-for-bit
-        // across all tail paths (4, 2, 1 vectors and odd row counts).
-        for (const std::size_t rowCount : {std::size_t{1}, std::size_t{3}, std::size_t{5}, std::size_t{9}}) {
+        // across all tail paths (4, 3, 2, 1 vectors, odd row counts, and precomputed rowBias).
+        for (const std::size_t rowCount : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{5}, std::size_t{9}, std::size_t{65}}) {
             constexpr std::size_t n = 64;
             std::vector<std::int8_t> mat(rowCount * n);
             for (std::size_t i = 0; i < mat.size(); ++i) mat[i] = static_cast<std::int8_t>((i * 37) % 255 - 127);
+            std::vector<std::int32_t> rowBias;
+            tekito::ComputeRowBias(mat.data(), rowCount, n, rowBias);
             for (const std::size_t batch : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4},
                                             std::size_t{7}, std::size_t{8}, std::size_t{9}, std::size_t{15}}) {
                 std::vector<std::int8_t> vecs(batch * n);
                 for (std::size_t i = 0; i < vecs.size(); ++i) vecs[i] = static_cast<std::int8_t>((i * 53 + 11) % 255 - 127);
-                std::vector<std::int32_t> batched(batch * rowCount, 0), single(rowCount, 0);
+                std::vector<std::int32_t> batched(batch * rowCount, 0), batchedBias(batch * rowCount, 0), single(rowCount, 0);
                 tekito::DotRowsBatch(mat.data(), rowCount, n, vecs.data(), batch, batched.data());
+                tekito::DotRowsBatch(mat.data(), rowCount, n, vecs.data(), batch, batchedBias.data(), rowBias.data());
                 for (std::size_t b = 0; b < batch; ++b) {
-                    tekito::DotRows(mat.data(), rowCount, n, vecs.data() + b * n, single.data());
+                    tekito::DotRows(mat.data(), rowCount, n, vecs.data() + b * n, single.data(), rowBias.data());
                     for (std::size_t r = 0; r < rowCount; ++r) {
                         std::int32_t ref = 0;
                         for (std::size_t c = 0; c < n; ++c) {
@@ -3625,8 +3628,46 @@ void TestSentenceReranker(const RomajiTable& table, const MiniPack& pack) {
                         }
                         Require(single[r] == ref, "DotRows matches scalar reference bit-for-bit");
                         Require(batched[b * rowCount + r] == ref, "DotRowsBatch matches scalar reference bit-for-bit");
+                        Require(batchedBias[b * rowCount + r] == ref, "DotRowsBatch(rowBias) matches scalar reference bit-for-bit");
                     }
                 }
+            }
+        }
+
+        // Verify AVX2 GeGluDequant and LayerNormNoBias against exact scalar math across tail lengths.
+        for (const std::size_t len : {std::size_t{5}, std::size_t{8}, std::size_t{16}, std::size_t{31}, std::size_t{64}}) {
+            std::vector<std::int32_t> dots(2 * len);
+            std::vector<float> wiScale(2 * len);
+            std::vector<float> gotGelu(len, 0.0f);
+            for (std::size_t i = 0; i < 2 * len; ++i) {
+                dots[i] = static_cast<std::int32_t>((i * 73) % 601) - 300;
+                wiScale[i] = 0.015f + static_cast<float>(i % 7) * 0.002f;
+            }
+            const float actScale = 0.75f;
+            tekito::GeGluDequant(dots.data(), wiScale.data(), actScale, len, gotGelu.data());
+            for (std::size_t j = 0; j < len; ++j) {
+                const float a = wiScale[j] * actScale * static_cast<float>(dots[j]);
+                const float g = wiScale[len + j] * actScale * static_cast<float>(dots[len + j]);
+                const float ref = (0.5f * a * (1.0f + std::erff(a * 0.70710678118654752440f))) * g;
+                Require(std::abs(gotGelu[j] - ref) <= 5e-4f * std::abs(g) + 1e-5f * std::abs(ref) + 1e-5f,
+                        "GeGluDequant matches exact erf-GELU within tolerance");
+            }
+
+            std::vector<float> x(len), w(len), gotNorm(len, 0.0f);
+            double sum = 0.0;
+            for (std::size_t i = 0; i < len; ++i) {
+                x[i] = std::sin(static_cast<float>(i) * 0.41f + 0.3f) * 2.5f + 0.4f;
+                w[i] = 0.8f + static_cast<float>(i % 5) * 0.1f;
+                sum += x[i];
+            }
+            const double mean = sum / static_cast<double>(len);
+            double var = 0.0;
+            for (std::size_t i = 0; i < len; ++i) var += (x[i] - mean) * (x[i] - mean);
+            const double inv = 1.0 / std::sqrt(var / static_cast<double>(len) + 1e-5);
+            tekito::LayerNormNoBias(x.data(), w.data(), len, 1e-5f, gotNorm.data());
+            for (std::size_t i = 0; i < len; ++i) {
+                const float ref = static_cast<float>((x[i] - mean) * inv * w[i]);
+                Require(std::abs(gotNorm[i] - ref) <= 1e-4f, "LayerNormNoBias matches exact scalar reference");
             }
         }
 

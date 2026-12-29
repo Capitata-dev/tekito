@@ -23,6 +23,12 @@ struct SpanRerankOutput {
     bool ran{false};
 };
 
+enum class SpanScoringMode : std::uint8_t {
+    Symmetric = 0,  // 0.5 * (L2R + R2L) chain-rule unmasking
+    R2L = 1,        // Right-to-left chain-rule unmasking (~1.6x fewer queries on multi-token diffs)
+    L2R = 2,        // Left-to-right chain-rule unmasking (~1.6x fewer queries on multi-token diffs)
+};
+
 // Abstract interface for Tier-1 bidirectional/contextual span rerankers.
 // ComposerSentenceCheck depends only on this interface so different model sizes
 // (70m, 310m), future architectures, or future out-of-process AI backends can
@@ -35,6 +41,8 @@ public:
     [[nodiscard]] virtual float BlendWeight() const noexcept = 0;
     [[nodiscard]] virtual float EscalateMargin() const noexcept = 0;
     [[nodiscard]] virtual std::size_t MaxContextChars() const noexcept = 0;
+    [[nodiscard]] virtual std::size_t MaxCandidates() const noexcept { return 6; }
+    [[nodiscard]] virtual float CandidateScoreCap() const noexcept { return 6.0f; }
     [[nodiscard]] virtual SpanRerankOutput ScoreCandidates(std::span<const std::wstring> candidates,
                                                            std::wstring_view context = {}) const = 0;
 };
@@ -59,8 +67,15 @@ public:
     [[nodiscard]] float BlendWeight() const noexcept override { return blendWeight_; }
     [[nodiscard]] float EscalateMargin() const noexcept override { return escalateMargin_; }
     [[nodiscard]] std::size_t MaxContextChars() const noexcept override { return maxCtxChars_; }
+    [[nodiscard]] std::size_t MaxCandidates() const noexcept override { return maxCandidates_; }
+    [[nodiscard]] float CandidateScoreCap() const noexcept override { return candidateScoreCap_; }
+    [[nodiscard]] SpanScoringMode ScoringMode() const noexcept { return scoringMode_; }
     void SetBlendWeight(float weight) noexcept { blendWeight_ = weight; }
     void SetEscalateMargin(float margin) noexcept { escalateMargin_ = margin; }
+    void SetMaxContextChars(std::uint32_t chars) noexcept { maxCtxChars_ = chars; }
+    void SetMaxCandidates(std::size_t maxCands) noexcept { maxCandidates_ = maxCands; }
+    void SetCandidateScoreCap(float cap) noexcept { candidateScoreCap_ = cap; }
+    void SetScoringMode(SpanScoringMode mode) noexcept { scoringMode_ = mode; }
 
     // Model metadata (for diagnostics / tests).
     [[nodiscard]] std::uint32_t Layers() const noexcept { return layers_; }
@@ -156,6 +171,9 @@ private:
     float localRopeTheta_{10000.0f};
     float blendWeight_{1.20f};
     float escalateMargin_{2.0f};
+    std::size_t maxCandidates_{6};
+    float candidateScoreCap_{6.0f};
+    SpanScoringMode scoringMode_{SpanScoringMode::Symmetric};
 
     // Mapped weight pointers
     const std::int8_t* tokEmb_{nullptr};

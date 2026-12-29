@@ -770,18 +770,18 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
             if (ai && spanReranker_ && spanReranker_->IsOpen() && features.size() >= 2 &&
                 lastCheckedSentences_.shown.size() == features.size() &&
                 (top1 - top2) < static_cast<double>(spanReranker_->EscalateMargin())) {
-                constexpr std::size_t kMaxSpanCands = 6;
-                constexpr double kSpanScoreCap = 6.0;
+                const std::size_t maxSpanCands = std::max<std::size_t>(2, spanReranker_->MaxCandidates());
+                const double spanScoreCap = static_cast<double>(spanReranker_->CandidateScoreCap());
                 std::vector<std::size_t> order(features.size());
                 for (std::size_t k = 0; k < features.size(); ++k) order[k] = k;
                 std::stable_sort(order.begin(), order.end(),
                                  [&](std::size_t a, std::size_t b) { return tier0Scores[a] > tier0Scores[b]; });
                 std::vector<std::size_t> selected;
-                selected.reserve(std::min(features.size(), kMaxSpanCands));
+                selected.reserve(std::min(features.size(), maxSpanCands));
                 selected.push_back(order[0]);
                 const double bestTier0 = tier0Scores[order[0]];
-                for (std::size_t i = 1; i < order.size() && selected.size() < kMaxSpanCands; ++i) {
-                    if (bestTier0 - tier0Scores[order[i]] <= kSpanScoreCap) {
+                for (std::size_t i = 1; i < order.size() && selected.size() < maxSpanCands; ++i) {
+                    if (bestTier0 - tier0Scores[order[i]] <= spanScoreCap) {
                         selected.push_back(order[i]);
                     }
                 }

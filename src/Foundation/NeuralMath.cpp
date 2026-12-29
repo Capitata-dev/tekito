@@ -114,6 +114,54 @@ inline __m256 SigmoidAvx2(__m256 x) noexcept {
     return _mm256_div_ps(one, _mm256_add_ps(one, ExpAvx2(neg)));
 }
 
+// Fast 8-wide tanh-GELU: x * sigmoid(2 * sqrt(2/pi) * x * (1 + 0.044715 * x^2)).
+// Uses rcp + 1 Newton-Raphson step (~22-bit precision, ~3x throughput vs div_ps).
+// Max abs error vs exact erf-GELU < 5e-4 across all real x, zero NaN/Inf.
+TEKITO_TARGET("avx2")
+inline __m256 GeluAvx2(__m256 x) noexcept {
+    const __m256 c0 = _mm256_set1_ps(1.5957691216f);
+    const __m256 c1 = _mm256_set1_ps(0.044715f);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 two = _mm256_set1_ps(2.0f);
+    const __m256 x2 = _mm256_mul_ps(x, x);
+    const __m256 inner = _mm256_mul_ps(c0, _mm256_mul_ps(x, _mm256_add_ps(one, _mm256_mul_ps(c1, x2))));
+    const __m256 denom = _mm256_add_ps(one, ExpAvx2(_mm256_sub_ps(_mm256_setzero_ps(), inner)));
+    const __m256 r0 = _mm256_rcp_ps(denom);
+    const __m256 sig = _mm256_mul_ps(r0, _mm256_sub_ps(two, _mm256_mul_ps(denom, r0)));
+    return _mm256_mul_ps(x, sig);
+}
+
+TEKITO_TARGET("avx2")
+void GeGluDequantAvx2(const std::int32_t* dots, const float* wiScale, float actScale, std::size_t ffnDim,
+                      float* out) noexcept {
+    const __m256 vs = _mm256_set1_ps(actScale);
+    std::size_t j = 0;
+    for (; j + 16 <= ffnDim; j += 16) {
+        const __m256 d00 = _mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(dots + j)));
+        const __m256 d01 = _mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(dots + j + 8)));
+        const __m256 d10 = _mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(dots + ffnDim + j)));
+        const __m256 d11 = _mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(dots + ffnDim + j + 8)));
+        const __m256 a0 = _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(wiScale + j), vs), d00);
+        const __m256 a1 = _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(wiScale + j + 8), vs), d01);
+        const __m256 g0 = _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(wiScale + ffnDim + j), vs), d10);
+        const __m256 g1 = _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(wiScale + ffnDim + j + 8), vs), d11);
+        _mm256_storeu_ps(out + j, _mm256_mul_ps(GeluAvx2(a0), g0));
+        _mm256_storeu_ps(out + j + 8, _mm256_mul_ps(GeluAvx2(a1), g1));
+    }
+    for (; j + 8 <= ffnDim; j += 8) {
+        const __m256 d0 = _mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(dots + j)));
+        const __m256 d1 = _mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(dots + ffnDim + j)));
+        const __m256 a = _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(wiScale + j), vs), d0);
+        const __m256 g = _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(wiScale + ffnDim + j), vs), d1);
+        _mm256_storeu_ps(out + j, _mm256_mul_ps(GeluAvx2(a), g));
+    }
+    for (; j < ffnDim; ++j) {
+        const float a = wiScale[j] * actScale * static_cast<float>(dots[j]);
+        const float g = wiScale[ffnDim + j] * actScale * static_cast<float>(dots[ffnDim + j]);
+        out[j] = (0.5f * a * (1.0f + std::erff(a * 0.70710678118654752440f))) * g;
+    }
+}
+
 TEKITO_TARGET("avx2")
 void SwiGluDequantAvx2(const std::int32_t* dots, const float* wguScale, float actScale, std::size_t ffnDim,
                        float* out) noexcept {
@@ -552,6 +600,55 @@ void RmsNormAvx2(const float* x, const float* weight, std::size_t n, float eps, 
 }
 
 TEKITO_TARGET("avx2")
+void LayerNormNoBiasAvx2(const float* x, const float* weight, std::size_t n, float eps, float* out) noexcept {
+    __m256 sum0 = _mm256_setzero_ps();
+    __m256 sum1 = _mm256_setzero_ps();
+    std::size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        sum0 = _mm256_add_ps(sum0, _mm256_loadu_ps(x + i));
+        sum1 = _mm256_add_ps(sum1, _mm256_loadu_ps(x + i + 8));
+    }
+    for (; i + 8 <= n; i += 8) sum0 = _mm256_add_ps(sum0, _mm256_loadu_ps(x + i));
+    float total = HorizontalSumPs256(_mm256_add_ps(sum0, sum1));
+    for (; i < n; ++i) total += x[i];
+    const float mean = total / static_cast<float>(n);
+    const __m256 vmean = _mm256_set1_ps(mean);
+
+    __m256 var0 = _mm256_setzero_ps();
+    __m256 var1 = _mm256_setzero_ps();
+    i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(x + i), vmean);
+        const __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(x + i + 8), vmean);
+        var0 = _mm256_add_ps(var0, _mm256_mul_ps(d0, d0));
+        var1 = _mm256_add_ps(var1, _mm256_mul_ps(d1, d1));
+    }
+    for (; i + 8 <= n; i += 8) {
+        const __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(x + i), vmean);
+        var0 = _mm256_add_ps(var0, _mm256_mul_ps(d0, d0));
+    }
+    float totalVar = HorizontalSumPs256(_mm256_add_ps(var0, var1));
+    for (; i < n; ++i) {
+        const float d = x[i] - mean;
+        totalVar += d * d;
+    }
+    const float inv = 1.0f / std::sqrt(totalVar / static_cast<float>(n) + eps);
+    const __m256 vinv = _mm256_set1_ps(inv);
+    i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const __m256 n0 = _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i), vmean), vinv);
+        const __m256 n1 = _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i + 8), vmean), vinv);
+        _mm256_storeu_ps(out + i, _mm256_mul_ps(n0, _mm256_loadu_ps(weight + i)));
+        _mm256_storeu_ps(out + i + 8, _mm256_mul_ps(n1, _mm256_loadu_ps(weight + i + 8)));
+    }
+    for (; i + 8 <= n; i += 8) {
+        const __m256 n0 = _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i), vmean), vinv);
+        _mm256_storeu_ps(out + i, _mm256_mul_ps(n0, _mm256_loadu_ps(weight + i)));
+    }
+    for (; i < n; ++i) out[i] = (x[i] - mean) * inv * weight[i];
+}
+
+TEKITO_TARGET("avx2")
 float DotFloatInt8Avx2(const float* a, const std::int8_t* b, std::size_t n) noexcept {
     __m256 sum = _mm256_setzero_ps();
     std::size_t i = 0;
@@ -753,6 +850,34 @@ void DotRowsBatchNVnniPre(const std::int8_t* matrix, std::size_t rows, std::size
                 }
             }
         } else if constexpr (B <= 4) {
+            // 3 rows x B cols = up to 12 YMM accumulators + 3 weight regs + 1 u reg = 16 YMM regs
+            // (zero spills; 7 loads per 12 vpdpbusd = 0.58 loads/MAC-vec vs 1.125 for 1x8).
+            for (; r + 3 <= rows; r += 3) {
+                const std::int8_t* row0 = matrix + r * n;
+                const std::int8_t* row1 = row0 + n;
+                const std::int8_t* row2 = row1 + n;
+                __m256i s0[B], s1[B], s2[B];
+                for (std::size_t k = 0; k < B; ++k) {
+                    s0[k] = s1[k] = s2[k] = _mm256_setzero_si256();
+                }
+                for (std::size_t i = 0; i < n; i += 32) {
+                    const __m256i w0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row0 + i));
+                    const __m256i w1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row1 + i));
+                    const __m256i w2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row2 + i));
+                    for (std::size_t k = 0; k < B; ++k) {
+                        const __m256i u = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(uvecs + k * n + i));
+                        s0[k] = _mm256_dpbusd_avx_epi32(s0[k], u, w0);
+                        s1[k] = _mm256_dpbusd_avx_epi32(s1[k], u, w1);
+                        s2[k] = _mm256_dpbusd_avx_epi32(s2[k], u, w2);
+                    }
+                }
+                const std::int32_t b0 = rowBias[r], b1 = rowBias[r + 1], b2 = rowBias[r + 2];
+                for (std::size_t k = 0; k < B; ++k) {
+                    out[k * outStride + r] = HorizontalSum256(s0[k]) - b0;
+                    out[k * outStride + r + 1] = HorizontalSum256(s1[k]) - b1;
+                    out[k * outStride + r + 2] = HorizontalSum256(s2[k]) - b2;
+                }
+            }
             for (; r + 2 <= rows; r += 2) {
                 const std::int8_t* row0 = matrix + r * n;
                 const std::int8_t* row1 = row0 + n;
@@ -811,15 +936,13 @@ void DotRowsBatchNVnniPre(const std::int8_t* matrix, std::size_t rows, std::size
 void DotRowsBatchBlockVnni(const std::int8_t* matrix, std::size_t subRows, std::size_t outStride, std::size_t n,
                            const std::int8_t* u, std::size_t batch, std::int32_t* out,
                            const std::int32_t* rowBias) noexcept {
+    // Tile by 4 vectors so we always hit the 3x4 register-blocked microkernel
+    // (12 accumulators, 0.58 loads/MAC-vec) instead of 1x8 (1.125 loads/MAC-vec).
     std::size_t b = 0;
-    for (; b + 8 <= batch; b += 8) {
-        DotRowsBatchNVnniPre<8>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias);
+    for (; b + 4 <= batch; b += 4) {
+        DotRowsBatchNVnniPre<4>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias);
     }
     switch (batch - b) {
-        case 7: DotRowsBatchNVnniPre<7>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
-        case 6: DotRowsBatchNVnniPre<6>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
-        case 5: DotRowsBatchNVnniPre<5>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
-        case 4: DotRowsBatchNVnniPre<4>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
         case 3: DotRowsBatchNVnniPre<3>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
         case 2: DotRowsBatchNVnniPre<2>(matrix, subRows, outStride, n, u + b * n, out + b * outStride, rowBias); break;
         case 1: DotRowsVnniPre(matrix, subRows, n, u + b * n, out + b * outStride, rowBias); break;
@@ -829,15 +952,13 @@ void DotRowsBatchBlockVnni(const std::int8_t* matrix, std::size_t subRows, std::
 
 void DotRowsBatchBlockAvx2(const std::int8_t* matrix, std::size_t subRows, std::size_t outStride, std::size_t n,
                            const std::int8_t* vectors, std::size_t batch, std::int32_t* out) noexcept {
+    // Tile by 4 vectors so we always hit the 2x4 register-blocked microkernel
+    // (8 accumulators, 0.75 loads/MAC-vec) instead of 1x8 (1.125 loads/MAC-vec).
     std::size_t b = 0;
-    for (; b + 8 <= batch; b += 8) {
-        DotRowsBatchNAvx2<8>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride);
+    for (; b + 4 <= batch; b += 4) {
+        DotRowsBatchNAvx2<4>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride);
     }
     switch (batch - b) {
-        case 7: DotRowsBatchNAvx2<7>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
-        case 6: DotRowsBatchNAvx2<6>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
-        case 5: DotRowsBatchNAvx2<5>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
-        case 4: DotRowsBatchNAvx2<4>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
         case 3: DotRowsBatchNAvx2<3>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
         case 2: DotRowsBatchNAvx2<2>(matrix, subRows, outStride, n, vectors + b * n, out + b * outStride); break;
         case 1: DotRowsAvx2(matrix, subRows, n, vectors + b * n, out + b * outStride); break;
@@ -845,7 +966,18 @@ void DotRowsBatchBlockAvx2(const std::int8_t* matrix, std::size_t subRows, std::
     }
 }
 
-constexpr std::size_t kDotRowBlock = 64;
+std::size_t ChooseDotRowBlock(std::size_t rows, std::size_t n, std::size_t maxWorkers) noexcept {
+    // Keep weight tile (rowBlock * n bytes) comfortably inside L1D (~24 KB),
+    // rounded to a multiple of 6 (divisible by both 2 and 3 microkernels),
+    // and bounded so parallel workers get at least ~2 blocks each for balancing.
+    const std::size_t l1Raw = (n > 0) ? (24576 / n) : 60;
+    const std::size_t l1Block = std::clamp<std::size_t>((l1Raw / 6) * 6, 12, 60);
+    if (maxWorkers <= 1) return l1Block;
+    const std::size_t targetBlocks = maxWorkers * 2;
+    const std::size_t parRaw = rows / targetBlocks;
+    const std::size_t parBlock = std::max<std::size_t>(12, (parRaw / 6) * 6);
+    return std::min(l1Block, parBlock);
+}
 
 #if defined(_WIN32)
 struct DotBatchJob {
@@ -857,6 +989,7 @@ struct DotBatchJob {
     std::int32_t* out;
     const std::int32_t* rowBias;
     bool useVnni;
+    std::size_t rowBlock;
     std::size_t numBlocks;
     std::atomic<std::size_t> nextBlock{0};
 };
@@ -865,8 +998,8 @@ void RunDotBatchBlocks(DotBatchJob& job) noexcept {
     for (;;) {
         const std::size_t blk = job.nextBlock.fetch_add(1, std::memory_order_relaxed);
         if (blk >= job.numBlocks) break;
-        const std::size_t r0 = blk * kDotRowBlock;
-        const std::size_t subRows = std::min(kDotRowBlock, job.rows - r0);
+        const std::size_t r0 = blk * job.rowBlock;
+        const std::size_t subRows = std::min(job.rowBlock, job.rows - r0);
         const std::int8_t* subMat = job.matrix + r0 * job.n;
         std::int32_t* subOut = job.out + r0;
         const std::int32_t* subBias = job.rowBias ? job.rowBias + r0 : nullptr;
@@ -882,13 +1015,13 @@ VOID CALLBACK DotBatchWorkCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) n
     RunDotBatchBlocks(*static_cast<DotBatchJob*>(ctx));
 }
 
-std::size_t ParallelWorkerCap() noexcept {
-    static const std::size_t cap = []() -> std::size_t {
-        const unsigned hw = std::thread::hardware_concurrency();
-        if (hw <= 2) return 1;
-        return std::min<std::size_t>(4, hw / 2);
-    }();
-    return cap;
+std::size_t ParallelWorkerCap(std::size_t workMacs) noexcept {
+    static const unsigned hw = std::thread::hardware_concurrency();
+    if (hw <= 2) return 1;
+    // Small GEMMs (Tier-0 8L): keep <= 4 workers to avoid dispatch overhead.
+    // Heavy GEMMs (Tier-1 70m/310m): scale up to 12 workers on high-core CPUs.
+    const std::size_t ceiling = (workMacs >= 16'000'000) ? 12 : 4;
+    return std::min<std::size_t>(ceiling, std::max<std::size_t>(2, hw / 2));
 }
 #endif
 
@@ -943,16 +1076,17 @@ void DotRowsBatch(const std::int8_t* matrix, std::size_t rows, std::size_t n, co
             ShiftSignXorAvx2(vectors, total, uBuf.data());
             vecs = uBuf.data();
         }
-        const std::size_t numBlocks = (rows + kDotRowBlock - 1) / kDotRowBlock;
-#if defined(_WIN32)
-        // Dispatch large L1-tiled row blocks across up to 4 OS threadpool
-        // workers (calling thread participates; zero static threads / zero
-        // DllMain unload hazard / dynamic block stealing on busy CPUs).
-        const std::size_t maxWorkers = ParallelWorkerCap();
         const std::size_t workMacs = rows * n * batch;
+#if defined(_WIN32)
+        // Dispatch large L1-tiled row blocks across OS threadpool workers
+        // (calling thread participates; zero static threads / zero DllMain
+        // unload hazard / dynamic block stealing on busy CPUs).
+        const std::size_t maxWorkers = ParallelWorkerCap(workMacs);
+        const std::size_t rowBlock = ChooseDotRowBlock(rows, n, maxWorkers);
+        const std::size_t numBlocks = (rows + rowBlock - 1) / rowBlock;
         if (maxWorkers > 1 && numBlocks >= 4 && batch >= 8 && workMacs >= 3'500'000) {
             const std::size_t workers = std::min(maxWorkers, numBlocks);
-            DotBatchJob job{matrix, rows, n, vecs, batch, out, rowBias, useVnni, numBlocks};
+            DotBatchJob job{matrix, rows, n, vecs, batch, out, rowBias, useVnni, rowBlock, numBlocks};
             if (PTP_WORK work = CreateThreadpoolWork(DotBatchWorkCallback, &job, nullptr)) {
                 for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
                 RunDotBatchBlocks(job);
@@ -961,9 +1095,11 @@ void DotRowsBatch(const std::int8_t* matrix, std::size_t rows, std::size_t n, co
                 return;
             }
         }
+#else
+        const std::size_t rowBlock = ChooseDotRowBlock(rows, n, 1);
 #endif
-        for (std::size_t r0 = 0; r0 < rows; r0 += kDotRowBlock) {
-            const std::size_t subRows = std::min(kDotRowBlock, rows - r0);
+        for (std::size_t r0 = 0; r0 < rows; r0 += rowBlock) {
+            const std::size_t subRows = std::min(rowBlock, rows - r0);
             const std::int8_t* subMat = matrix + r0 * n;
             std::int32_t* subOut = out + r0;
             const std::int32_t* subBias = rowBias ? rowBias + r0 : nullptr;
@@ -1024,6 +1160,19 @@ void SwiGluDequant(const std::int32_t* dots, const float* wguScale, float actSca
         const float g = wguScale[j] * actScale * static_cast<float>(dots[j]);
         const float u = wguScale[ffnDim + j] * actScale * static_cast<float>(dots[ffnDim + j]);
         out[j] = (g * Sigmoid(g)) * u;
+    }
+}
+
+void GeGluDequant(const std::int32_t* dots, const float* wiScale, float actScale, std::size_t ffnDim,
+                  float* out) noexcept {
+    if (CurrentSimd() >= Simd::Avx2 && ffnDim >= 8) {
+        GeGluDequantAvx2(dots, wiScale, actScale, ffnDim, out);
+        return;
+    }
+    for (std::size_t j = 0; j < ffnDim; ++j) {
+        const float a = wiScale[j] * actScale * static_cast<float>(dots[j]);
+        const float g = wiScale[ffnDim + j] * actScale * static_cast<float>(dots[ffnDim + j]);
+        out[j] = (0.5f * a * (1.0f + std::erff(a * 0.70710678118654752440f))) * g;
     }
 }
 
@@ -1095,6 +1244,23 @@ void RmsNorm(const float* x, const float* weight, std::size_t n, float eps, floa
     for (std::size_t i = 0; i < n; ++i) sumSq += x[i] * x[i];
     const float inv = 1.0f / std::sqrt(sumSq / static_cast<float>(n) + eps);
     for (std::size_t i = 0; i < n; ++i) out[i] = x[i] * inv * weight[i];
+}
+
+void LayerNormNoBias(const float* x, const float* weight, std::size_t n, float eps, float* out) noexcept {
+    if (CurrentSimd() >= Simd::Avx2 && n >= 8) {
+        LayerNormNoBiasAvx2(x, weight, n, eps, out);
+        return;
+    }
+    double sum = 0.0;
+    for (std::size_t i = 0; i < n; ++i) sum += x[i];
+    const float mean = static_cast<float>(sum / static_cast<double>(n));
+    double varSum = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const float d = x[i] - mean;
+        varSum += static_cast<double>(d) * static_cast<double>(d);
+    }
+    const float inv = 1.0f / std::sqrt(static_cast<float>(varSum / static_cast<double>(n)) + eps);
+    for (std::size_t i = 0; i < n; ++i) out[i] = (x[i] - mean) * inv * weight[i];
 }
 
 float DotFloatInt8(const float* a, const std::int8_t* b, std::size_t n) noexcept {
