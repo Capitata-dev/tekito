@@ -1,5 +1,6 @@
 #include "Japanese/Composition/JapaneseComposer.h"
 #include "Japanese/Composition/ComposerShared.h"
+#include "Japanese/Text/Particles.h"
 
 // Slips: keys read with a slip undone, offered in the list or put right.
 
@@ -32,13 +33,13 @@ std::optional<JapaneseComposer::SlipFix> JapaneseComposer::BestSlipFix(const std
     // 8 for both (3 changed chunks typed right).
     // The conversions are then weighed as a noisy channel: ln p of the kana
     // (kana LSTM) + ln p of the sentence (sentence model) - what the slips
-    // cost, the keys as typed winning by kSlipMargin nats. Two models weigh
+    // cost, the keys as typed winning by kSlipChannelMargin nats. Two models weigh
     // the words against one cost, so the cost counts kSlipCostWeight times.
     // Chosen on dev sets only, none typed right changed: at 1 readings with
     // a kana dropped won (あるよ to ある), at 2 slips were left in; the three
     // best readings tried (Space p95 on sentences with slips ~175 -> ~195 ms),
     // five no better and slower.
-    constexpr double kSlipMargin = 3.0;
+    constexpr double kSlipChannelMargin = 3.0;
     constexpr std::size_t kSlipTries = 3;
     constexpr double kSlipCostWeight = 1.5;
     const auto found = slips_->Find(keys, *table_, kSlipTries, keyConverter_ ? keyConverter_->SlipCosts() : KeySlipCosts{});
@@ -126,7 +127,7 @@ std::optional<JapaneseComposer::SlipFix> JapaneseComposer::BestSlipFix(const std
         std::vector<std::wstring> sentences{sentenceOf(current)};
         for (const auto& t : tried) sentences.push_back(sentenceOf(t.phrases));
         const auto logProbabilities = reranker_->LogProbabilities(sentences, preceding, memory);
-        double best = found[0].score + logProbabilities[0] + kSlipMargin;
+        double best = found[0].score + logProbabilities[0] + kSlipChannelMargin;
         chosen = tried.size();
         for (std::size_t i = 0; i < tried.size(); ++i) {
             const double score = tried[i].kana + logProbabilities[i + 1] - kSlipCostWeight * tried[i].cost;
@@ -343,6 +344,23 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
         // offered right after it.
         const std::wstring shown = conversionReading_.substr(phrase.begin, phrase.length);
         const std::wstring typedKana = typedKanaOf(keys);
+        // Skip Japanese romaji slips when the chunk is already a recognized
+        // English word with leftover non-romaji letters (e.g. meeting,
+        // calender, fiel -> avoid 明珍[sl]/科ぇんで[sl]/フィぇ[sl]) or a
+        // resolved mixed English+Japanese split (e.g. GitHubに -> avoid
+        // 技テュに[sl]). Unknown non-words like Shysuei (only 2 forms) still
+        // receive Japanese slips.
+        if (!phrase.candidates.empty()) {
+            const auto& front = phrase.candidates.front();
+            const bool knownEnglishChunk = front.kind == PhraseCandidate::Kind::English &&
+                                           LeftoverLetters(ToFullWidthAscii(typedKana)) > 0 &&
+                                           phrase.candidates.size() >= 3;
+            const bool resolvedMixedSplit =
+                std::any_of(front.text.begin(), front.text.end(),
+                            [](wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z'); }) &&
+                std::any_of(front.text.begin(), front.text.end(), [](wchar_t c) { return c >= 0x3040; });
+            if (knownEnglishChunk || resolvedMixedSplit) return;
+        }
         auto typed = converter_->Best(typedKana, 0, userDictionary_);
         if (typed && typed->spellingCorrection) typed.reset();
         const std::int64_t typedCost = costOf(typed);
@@ -352,13 +370,19 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
         // The likeliest readings with a slip undone, each with its likeliest
         // spellings (きかいが: 機会が, 機械が), then the next readings.
         const auto found = SlipReadings(keys, {typedKana, shown}, typedCost);
-        // Keys that are a word as typed (あした: 明日) are not taken for a
-        // slip however cheap one reads (ました, a word that only follows
-        // another): its readings wait their place further down.
-        const bool typedWord = converter_->IsWord(typedKana);
+        // Keys that are a clean word (or word + 1-kana particle, e.g. 日程が,
+        // 来週に) are not taken for a slip unless a slip reading is dramatically
+        // cheaper (e.g. rare 酒精 vs common 修正): otherwise slips wait on Page 2
+        // instead of crowding real homophones on Page 1.
+        const bool cleanTypedPhrase =
+            converter_->IsWord(typedKana) ||
+            (typedKana.size() >= 2 && IsParticle(typedKana.back(), ParticleRole::EndsPhrase) &&
+             converter_->IsWord(typedKana.substr(0, typedKana.size() - 1)));
+        bool strongSlip = false;
         std::size_t offered = 0;
         for (std::size_t i = 0; i < found.size() && offered < kSlipCandidates; ++i) {
-            likelier = likelier || (i == 0 && !typedWord && found[i].first.cost + kSlipLikelier < typedCost);
+            likelier = likelier || (i == 0 && !cleanTypedPhrase && found[i].first.cost + kSlipLikelier < typedCost);
+            strongSlip = strongSlip || (i == 0 && found[i].first.cost + 2 * kSlipLikelier < typedCost);
             if (i >= kSlipSpelledReadings) {
                 if (offer(found[i].first)) ++offered;
                 continue;
@@ -375,6 +399,14 @@ void JapaneseComposer::AddSlipCandidatesFor(PhraseState& phrase) const {
                 if (offer(candidate)) ++offered;
                 ++spellings;
             }
+        }
+        if (cleanTypedPhrase && !likelier && !strongSlip && !asTyped && !wholeSlipBetter) {
+            // Defer low-confidence slips on clean words/phrases to Page 2.
+            const std::size_t afterPage1 = std::min(phrase.candidates.size(), pageSize_);
+            phrase.candidates.insert(phrase.candidates.begin() + static_cast<std::ptrdiff_t>(afterPage1),
+                                     std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()));
+            if (phrase.selected >= afterPage1) phrase.selected += added.size();
+            added.clear();
         }
     }
     // Right after the first choice when a slip reads much more likely (or

@@ -312,4 +312,26 @@ std::wstring RomajiTable::KeysFor(std::wstring_view kana) const {
     return it == keysForKana_.end() ? std::wstring{} : it->second;
 }
 
+std::vector<std::wstring> RomajiTable::OutputsStartingWith(std::wstring_view prefix) const {
+    std::vector<std::wstring> raw;
+    if (prefix.empty()) return raw;
+    const auto isKana = [](wchar_t c) { return (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA); };
+    for (auto it = rules_.lower_bound(prefix); it != rules_.end() && it->first.starts_with(prefix); ++it) {
+        const auto& out = it->second.output;
+        if (out.empty() || !std::all_of(out.begin(), out.end(), isKana)) continue;
+        if (std::find(raw.begin(), raw.end(), out) == raw.end()) raw.push_back(out);
+    }
+    // Keep only minimal non-redundant prefixes (e.g. "に" already covers "にゃ"/"にゅ"/"にょ").
+    std::sort(raw.begin(), raw.end(), [](const std::wstring& a, const std::wstring& b) {
+        return a.size() != b.size() ? a.size() < b.size() : a < b;
+    });
+    std::vector<std::wstring> minimal;
+    for (auto& out : raw) {
+        const bool covered = std::any_of(minimal.begin(), minimal.end(),
+                                         [&](const std::wstring& shorter) { return out.starts_with(shorter); });
+        if (!covered) minimal.push_back(std::move(out));
+    }
+    return minimal;
+}
+
 }  // namespace tekito::japanese

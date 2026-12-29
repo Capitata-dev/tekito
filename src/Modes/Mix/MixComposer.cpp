@@ -131,16 +131,144 @@ std::optional<std::wstring> MixComposer::TypedWithCapitals(std::wstring_view key
 }
 
 void MixComposer::Backspace() {
-    if (chunkJudge_ && !Typing() && !settled_.empty()) {
-        const auto chunk = settled_.back();
-        settled_.pop_back();
-        RecountSentence();
-        for (const wchar_t key : chunk.typed) Insert(key);
-        return;
+    if (chunkJudge_ && !Typing()) {
+        if (!settled_.empty()) {
+            const auto chunk = settled_.back();
+            settled_.pop_back();
+            RecountSentence();
+            for (const wchar_t key : chunk.typed) Insert(key);
+            return;
+        }
+        if (!following_.empty()) {
+            const auto chunk = following_.front();
+            following_.erase(following_.begin());
+            RestoreChunkForEdit(chunk, false);
+            return;
+        }
     }
     // What was typed after the caret is kept no longer.
     if (chunkJudge_ && caret_ != units_.size()) typedCaseKept_ = false;
     JapaneseComposer::Backspace();
+    if (chunkJudge_ && !Typing() && settled_.empty() && !following_.empty()) {
+        const auto chunk = following_.front();
+        following_.erase(following_.begin());
+        RestoreChunkForEdit(chunk, false);
+    }
+}
+
+void MixComposer::MoveFocus(int delta) {
+    if (!chunkJudge_ || !IsConverted() || delta == 0) {
+        JapaneseComposer::MoveFocus(delta);
+        return;
+    }
+    if (SentenceChosen()) DropWholeChoice();
+    const bool stepWithin = (delta < 0 && focus_ > 0) || (delta > 0 && focus_ + 1 < phrases_.size());
+    if (stepWithin) {
+        JapaneseComposer::MoveFocus(delta);
+        return;
+    }
+    if (delta < 0 && focus_ == 0 && !settled_.empty()) {
+        if (!preview_) TakeLongerWord();
+        listOpen_ = false;
+        if (phrases_.size() > 1) DropWholeChoice();
+        SettledChunk current = SnapshotActiveChunk();
+        following_.insert(following_.begin(), std::move(current));
+        SettledChunk prev = std::move(settled_.back());
+        settled_.pop_back();
+        RestoreChunkForEdit(prev, /*focusEnd=*/true);
+        return;
+    }
+    if (delta > 0 && focus_ + 1 >= phrases_.size() && !following_.empty()) {
+        if (!preview_) TakeLongerWord();
+        listOpen_ = false;
+        if (phrases_.size() > 1) DropWholeChoice();
+        SettledChunk current = SnapshotActiveChunk();
+        settled_.push_back(std::move(current));
+        LowerSentenceStarts();
+        SettledChunk next = std::move(following_.front());
+        following_.erase(following_.begin());
+        RestoreChunkForEdit(next, /*focusEnd=*/false);
+        return;
+    }
+    JapaneseComposer::MoveFocus(delta);
+}
+
+MixComposer::SettledChunk MixComposer::SnapshotActiveChunk() {
+    SettledChunk chunk = ChunkAsSettled();
+    chunk.isEnglish = ChoseEnglish();
+    std::wstring text = Preedit();
+    while (!text.empty() && text.back() == L' ') text.pop_back();
+    const bool edited = std::any_of(phrases_.begin(), phrases_.end(), [](const PhraseState& p) {
+        return p.userEdited || p.form.has_value() || p.selected != 0;
+    });
+    if (edited) chunk.locked = chunk.picked = true;
+    if (!chunk.isEnglish && slipUndone_) chunk.locked = true;
+    if (!chunk.isEnglish && std::any_of(text.begin(), text.end(), [](wchar_t c) {
+            return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
+        })) {
+        chunk.locked = true;
+    }
+    (chunk.isEnglish ? chunk.english : chunk.japanese) = text;
+    std::erase(chunk.japaneseChoices, chunk.japanese);
+    chunk.japaneseChoices.insert(chunk.japaneseChoices.begin(), chunk.japanese);
+    chunk.ownEnglish = chunk.english;
+    return chunk;
+}
+
+void MixComposer::RestoreChunkForEdit(const SettledChunk& chunk, bool focusEnd) {
+    ClearChunk();
+    typedCase_.clear();
+    typedCaseKept_ = true;
+    RecountSentence();
+    sentenceStart_ = chunk.sentenceStart;
+    context_ = chunk.context;
+    spaceAfterEnglish_ = false;
+    for (const auto& s : settled_) {
+        if (!s.marksOnly) spaceAfterEnglish_ = s.isEnglish;
+    }
+    // Re-feed the chunk's raw keys directly without triggering SettleChunk or SplitAfterCapitals.
+    for (wchar_t key : chunk.typed) {
+        typedCase_.push_back(key);
+        if (key >= L'A' && key <= L'Z') key = static_cast<wchar_t>(key - L'A' + L'a');
+        if (!TypeOverCloser(key) && !JoinSoundMark(key) && !FeedAscii(key)) {
+            RejoinConsonant(key);
+            Feed(key);
+        }
+    }
+    committing_ = true;
+    navigatingChunks_ = true;
+    navigatingEnglish_ = chunk.marksOnly ? std::nullopt : std::optional<bool>(chunk.isEnglish);
+    BuildPhrases(true);
+    navigatingEnglish_.reset();
+    navigatingChunks_ = false;
+    committing_ = false;
+    // Preserve the chunk's currently displayed text at index 0 so browsing
+    // across chunks with <- / -> never causes text to flicker or revert.
+    const std::wstring target = chunk.isEnglish ? chunk.english : chunk.japanese;
+    if (!target.empty() && !phrases_.empty()) {
+        std::wstring current = Preedit();
+        while (!current.empty() && current.back() == L' ') current.pop_back();
+        if (current != target) {
+            if (phrases_.size() == 1) {
+                auto& candidates = phrases_.front().candidates;
+                const auto found = std::find_if(candidates.begin(), candidates.end(),
+                                                [&](const PhraseCandidate& c) { return c.text == target; });
+                if (found != candidates.end()) {
+                    std::rotate(candidates.begin(), found, found + 1);
+                } else {
+                    candidates.insert(candidates.begin(),
+                                      {target, 0,
+                                       chunk.isEnglish ? PhraseCandidate::Kind::English : PhraseCandidate::Kind::Dictionary,
+                                       false});
+                }
+                phrases_.front().selected = 0;
+            } else if (SelectWritten(target)) {
+                PutShownFirst();
+            }
+        }
+    }
+    focus_ = phrases_.empty() ? 0 : (focusEnd ? phrases_.size() - 1 : 0);
+    listOpen_ = false;
 }
 
 std::vector<PreeditSegment> MixComposer::Segments() const {
@@ -156,14 +284,43 @@ std::vector<PreeditSegment> MixComposer::Segments() const {
         segments.push_back(std::move(segment));
     }
     // English converted with Space shows the space it will be followed by,
-    // so what is typed next is seen as a word of its own.
-    if (chunkJudge_ && ChoseEnglish() && !segments.empty()) {
+    // so what is typed next is seen as a word of its own — except right before
+    // a following Japanese or punctuation chunk when navigating back with <-.
+    const bool activeEnglish = chunkJudge_ && ChoseEnglish();
+    const bool japaneseFollows = !following_.empty() && !following_.front().marksOnly && !following_.front().isEnglish;
+    const bool markFollows = !following_.empty() && following_.front().marksOnly;
+    if (activeEnglish && !segments.empty() && !japaneseFollows && !markFollows) {
         const auto& last = segments.back().text;
         const wchar_t tail = last.empty() ? L'\0' : (allFullWidth_ ? ToHalfWidthAsciiText(last).back() : last.back());
         if (tail && tail < 0x3000 && tail != L' ') segments.push_back({L" ", false, false});
     }
+    for (auto& seg : FollowingSegments(activeEnglish)) segments.push_back(std::move(seg));
     if (allFullWidth_) {
         for (auto& segment : segments) segment.text = ToFullWidth(segment.text);
+    }
+    return segments;
+}
+
+std::vector<PreeditSegment> MixComposer::FollowingSegments(bool activeEnglish) const {
+    std::vector<PreeditSegment> segments;
+    if (following_.empty()) return segments;
+    bool englishBefore = activeEnglish;
+    for (std::size_t i = 0; i < following_.size(); ++i) {
+        const auto& chunk = following_[i];
+        const bool english = chunk.marksOnly ? englishBefore : chunk.isEnglish;
+        if (english && !chunk.marksOnly && chunk.english.empty()) continue;
+        std::wstring text;
+        // Space between consecutive following English chunks (the space after
+        // the active English chunk was already emitted above).
+        if (i > 0 && englishBefore && english && !chunk.marksOnly) text.push_back(L' ');
+        text += english ? chunk.english : chunk.japanese;
+        const bool undecided = !chunk.marksOnly && !chunk.locked && chunk.Either();
+        if (!segments.empty() && segments.back().english == english && segments.back().undecided == undecided) {
+            segments.back().text += text;
+        } else {
+            segments.push_back({std::move(text), true, false, true, english, false, undecided});
+        }
+        englishBefore = english;
     }
     return segments;
 }
@@ -243,11 +400,13 @@ std::wstring MixComposer::Commit() {
         }
     }
     std::wstring text;
-    if (settled_.empty()) {
+    if (settled_.empty() && following_.empty()) {
         text = CommitChunk();
     } else {
-        // Then the sentence.
+        // Then the sentence (including any following chunks held while navigating back).
         if (Typing()) SettleChunk();
+        for (auto& chunk : following_) settled_.push_back(std::move(chunk));
+        following_.clear();
         text = CommitSentence();
     }
     // No space is left after the text (Hello, nice to meet you.); English
@@ -333,7 +492,7 @@ void MixComposer::CommittingJapanese(std::size_t keyEnd) {
 }
 
 bool MixComposer::CanCommitToFocus() const noexcept {
-    if (!settled_.empty() || (chunkJudge_ && ChoseEnglish())) return false;
+    if (!settled_.empty() || !following_.empty() || (chunkJudge_ && ChoseEnglish())) return false;
     return JapaneseComposer::CanCommitToFocus();
 }
 
@@ -350,8 +509,9 @@ void MixComposer::Clear() noexcept {
     JapaneseComposer::Clear();
     // The chunks held for Enter go too, so they do not come back with what
     // is typed next.
-    if (!settled_.empty()) {
+    if (!settled_.empty() || !following_.empty()) {
         settled_.clear();
+        following_.clear();
         RecountSentence();
     }
     spaceBeforeSentence_ = false;
@@ -382,21 +542,30 @@ void MixComposer::SetSentenceStart(bool start) noexcept {
 std::wstring MixComposer::TypedKeys() const {
     std::wstring keys;
     for (const auto& chunk : settled_) keys += chunk.typed + L" ";
-    keys += JapaneseComposer::TypedKeys();
+    const std::wstring active = JapaneseComposer::TypedKeys();
+    if (!active.empty()) keys += active + L" ";
+    for (const auto& chunk : following_) keys += chunk.typed + L" ";
     while (!keys.empty() && keys.back() == L' ') keys.pop_back();
     return keys;
 }
 
 std::wstring MixComposer::ReportReading() const {
-    std::wstring reading;
-    for (const auto& chunk : settled_) {
+    const auto chunkReading = [&](const SettledChunk& chunk) {
         std::wstring kana;
         if (!chunk.isEnglish && table_) {
             for (const auto& token : ReadRomaji(*table_, chunk.keys)) kana += token.kana;
         }
-        reading += (kana.empty() ? chunk.typed : ToHiragana(kana)) + L" ";
+        return (kana.empty() ? chunk.typed : ToHiragana(kana)) + L" ";
+    };
+    std::wstring reading;
+    for (const auto& chunk : settled_) reading += chunkReading(chunk);
+    reading += JapaneseComposer::ReportReading();
+    if (!following_.empty()) {
+        if (!reading.empty() && reading.back() != L' ') reading.push_back(L' ');
+        for (const auto& chunk : following_) reading += chunkReading(chunk);
+        while (!reading.empty() && reading.back() == L' ') reading.pop_back();
     }
-    return reading + JapaneseComposer::ReportReading();
+    return reading;
 }
 
 }  // namespace tekito::mix

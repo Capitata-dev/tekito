@@ -92,6 +92,8 @@ struct KeyOptions {
     std::size_t pageSize{9};
     // Shift+Enter commits up to the focused phrase (CommitToFocus).
     bool shiftEnterToFocus{false};
+    // Number keys 1-9 choose a candidate while the list is active.
+    bool numberKeys{true};
     // Vertical writing (tategaki): rotate arrow keys 90 degrees clockwise so
     // Up/Down move along the vertical text and Left/Right step candidates.
     bool vertical{false};
@@ -191,6 +193,7 @@ void MarkWidths(std::vector<CandidateList::Row>& rows);
 // (叛乱) is not marked.
 void MarkVariantForms(std::vector<CandidateList::Row>& rows, const KanjiSets* sets);
 
-[[nodiscard]] CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pageSize);
+[[nodiscard]] CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pageSize,
+                                             bool numberKeys = true);
 
 }  // namespace tekito::japanese

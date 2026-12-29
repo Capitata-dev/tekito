@@ -323,17 +323,23 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
         });
         if (printableAscii) {
             bool hasAlpha = false;
+            bool hasDigit = false;
+            bool hasHyphen = false;
             bool hasTechSep = false;
             bool hasOtherSymbol = false;
             for (std::size_t i = 0; i < keys.size(); ++i) {
                 const wchar_t c = keys[i];
                 if (c >= L'a' && c <= L'z') {
                     hasAlpha = true;
+                } else if (c >= L'0' && c <= L'9') {
+                    hasDigit = true;
+                } else if (c == L'-') {
+                    hasHyphen = true;
                 } else if (c == L'/' || c == L'\\' || c == L'_') {
                     hasTechSep = true;
                 } else if (c == L'@' && i + 1 < keys.size() && keys[i + 1] >= L'a' && keys[i + 1] <= L'z') {
                     hasTechSep = true;
-                } else if (!(c >= L'0' && c <= L'9') && c != L'-' && c != L'\'') {
+                } else if (c != L'\'') {
                     hasOtherSymbol = true;
                 }
             }
@@ -342,7 +348,15 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
                 judgement.word = true;
                 return judgement;
             }
-            if (hasAlpha && hasOtherSymbol) {
+            if (hasAlpha && (hasOtherSymbol || (hasHyphen && hasDigit))) {
+                if (hasHyphen && hasDigit && forms_) {
+                    if (const auto own = OwnForm(keys); own && !own->japaneseOnly) {
+                        judgement.english = true;
+                        judgement.word = true;
+                        judgement.written = own->written;
+                        return judgement;
+                    }
+                }
                 bool readableParts = true;
                 std::size_t segStart = 0;
                 while (segStart < keys.size() && readableParts) {
@@ -504,14 +518,30 @@ ChunkJudge::Judgement ChunkJudge::JudgeLanguage(std::wstring_view keys, std::siz
     const double logit = EnglishLogit(spaceWeights_, evidence, englishBefore, japaneseInSentence, GrammarIn(before));
     judgement.weighed = true;
     const bool close = std::abs(logit) < kEitherMargin;
-    // Inside an English-only run so far, non-romaji keys that English Auto
-    // puts right to a common English word (e.g. "We shoudl", "Make srue") stay
-    // English when the classifier is undecided.
-    const bool englishTypoInRun = englishBefore >= 1 && !japaneseInSentence && !evidence.readable &&
-                                  evidence.spelledAsWord && evidence.spelledScore >= thresholds_.commonWord && close;
-    judgement.english = logit > 0 || (englishFirst && close) || englishTypoInRun;
+    // Inside an English-only run so far, keys that English Auto puts right to a
+    // known English word (e.g. "We shoudl", "meeting tomorow") stay English,
+    // even if a 2+ word English run hits a typo that happens to read as odd
+    // romaji ("mesage").
+    const bool englishTypoInRun =
+        englishBefore >= 1 && !japaneseInSentence && evidence.spelledAsWord &&
+        evidence.spelledScore >= thresholds_.knownWord &&
+        ((!evidence.readable && (close || englishBefore >= 2)) ||
+         (englishBefore >= 2 && evidence.englishScore < thresholds_.listedWord && !evidence.japaneseWord &&
+          (!evidence.japaneseCostPerKana || *evidence.japaneseCostPerKana >= thresholds_.costPerKana)));
+    // Inside a Japanese sentence (not after an English word), a 4+ letter
+    // pure-romaji-alphabet chunk ending in a romaji vowel/n with zero English
+    // evidence (not listed, not a name, not spell-correctable to English, no
+    // foreign letters, no split) is kept Japanese so multi-edit KanaSlips
+    // (e.g. shysuei -> 修正) can fix it.
+    const bool japaneseMultiSlip =
+        slips_ != nullptr && japaneseInSentence && englishBefore == 0 && !evidence.readable &&
+        !ForeignLetters(keys, true) && evidence.englishScore == 0.0 && !evidence.name && !evidence.ownForm &&
+        !evidence.spelledAsWord && !evidence.splits &&
+        (evidence.runTogetherWords == 0 || keys.size() < kSentenceLetters) && keys.size() >= 4;
+    judgement.english = !japaneseMultiSlip && (logit > 0 || (englishFirst && close) || englishTypoInRun);
     judgement.margin = judgement.english ? logit : -logit;
-    judgement.verdict = VerdictOf(evidence, judgement.english, logit);
+    judgement.verdict = japaneseMultiSlip ? Verdict::Unknown : VerdictOf(evidence, judgement.english, logit);
+    if (japaneseMultiSlip) judgement.weighed = false;
     if (gathered) *gathered = std::move(evidence);
     if (!judgement.english) {
         judgement.written = std::wstring(keys);
@@ -723,15 +753,28 @@ ChunkJudge::Evidence ChunkJudge::Gather(std::wstring_view keys, const EnglishSpe
     if (e.readable && !e.kana.empty()) e.japaneseWord = converter_.IsWord(e.kana);
     e.englishThenJapanese = EnglishThenJapanese(keys);
     e.splits = Split(keys).has_value();
-    // Keys romaji cannot read: the Japanese a slip correction makes of
-    // them, and how naturally it converts (eigawomietnaite: 映画を見て泣いて).
-    if (!e.readable && slips_) {
+    // Keys romaji cannot read, or non-English keys whose literal romaji reading
+    // is unnatural gibberish (e.g. mondia -> もんぢあ): check whether Japanese
+    // 1-slip correction recovers natural Japanese (eigawomietnaite, mondai).
+    const bool checkReadableSlip =
+        e.readable && e.englishScore < thresholds_.listedWord && !e.name && !e.ownForm &&
+        (!e.japaneseCostPerKana || *e.japaneseCostPerKana >= thresholds_.costPerKana);
+    if ((!e.readable || checkReadableSlip) && slips_) {
         if (const auto corrected = slips_->Convert(keys, 0, {}, nullptr, false)) {
-            e.slipMakesJapanese = true;
             if (!corrected->reading.empty()) {
                 if (const auto cost = converter_.Cost(corrected->reading)) {
-                    e.japaneseCostPerKana = static_cast<double>(*cost) / static_cast<double>(corrected->reading.size());
+                    const double perKana = static_cast<double>(*cost) / static_cast<double>(corrected->reading.size());
+                    if (!e.readable) {
+                        e.slipMakesJapanese = true;
+                        e.japaneseCostPerKana = perKana;
+                    } else if (perKana < thresholds_.costPerKana &&
+                               (!e.japaneseCostPerKana || perKana + 800.0 < *e.japaneseCostPerKana)) {
+                        e.slipMakesJapanese = true;
+                        e.japaneseCostPerKana = perKana;
+                    }
                 }
+            } else if (!e.readable) {
+                e.slipMakesJapanese = true;
             }
         }
     }
@@ -870,6 +913,14 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
                 const auto jpFound = converter_.Cost(*kana);
                 if (jpFound && *jpFound < thresholds_.costPerKana * static_cast<std::int64_t>(kana->size())) {
                     exactCost = jpFound;
+                } else if (begin > 0 && end - begin == kShortPiece &&
+                           IsTypedParticle(span, ParticleRole::AfterEnglish)) {
+                    // A 2-letter 1-kana particle after an English word (teamto -> team + と)
+                    // carries a large BOS penalty when scored at context=0, even
+                    // though it attaches naturally after an English noun.
+                    // Never accept 1-letter vowels ("e" -> へ) that chop English typos
+                    // like "seperate" or "servre".
+                    exactCost = thresholds_.costPerKana / 2;
                 }
             }
             costs.emplace(key, exactCost);
@@ -1199,10 +1250,24 @@ std::optional<std::vector<ChunkJudge::Piece>> ChunkJudge::Split(std::wstring_vie
         checkAt = w.end;
     }
     if (checkAt < len && slipReadings.contains({checkAt, len})) usedJapaneseSlip = true;
+    // Never let a Japanese-slip tail combine with only short (<4-letter)
+    // non-acronym English fragments (cal + ender -> Calえんでる,
+    // sai + kdiou -> Sai起動), which hijacks intact English/Japanese typos.
+    if (usedJapaneseSlip) {
+        const bool hasSolidEnglish = std::any_of(chosen.begin(), chosen.end(), [&](const Word& w) {
+            if (w.end - w.begin >= 4) return true;
+            const auto typed = keys.substr(w.begin, w.end - w.begin);
+            const auto form = forms_ ? OwnForm(std::wstring(typed)) : std::nullopt;
+            return form && !form->japaneseOnly &&
+                   std::none_of(form->written.begin(), form->written.end(), [](wchar_t c) { return std::iswlower(c) != 0; });
+        });
+        if (!hasSolidEnglish) return std::nullopt;
+    }
     const bool hasExactUnreadableEnglish = std::any_of(chosen.begin(), chosen.end(), [&](const Word& w) {
         if (w.corrected || w.end - w.begin < 3) return false;
         const auto typed = keys.substr(w.begin, w.end - w.begin);
-        return !kanaOf(typed) || ForeignLetters(typed, false);
+        if (!kanaOf(typed) || ForeignLetters(typed, false)) return true;
+        return typed.size() >= 5 && english_.Score(typed) >= thresholds_.commonWord;
     });
 
     // Nor than the keys read as Japanese with a slip undone, scaled by true

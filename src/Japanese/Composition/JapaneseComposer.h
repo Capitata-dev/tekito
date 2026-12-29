@@ -490,7 +490,7 @@ public:
     void PreviousCandidate();
     void SelectCandidate(std::size_t index);
     // Left and Right: which phrase the candidates are for.
-    void MoveFocus(int delta);
+    virtual void MoveFocus(int delta);
     // Shift+Left and Shift+Right: the focused phrase takes one character
     // less or more, and what follows is converted again.
     void ResizeFocus(int delta);
@@ -648,6 +648,10 @@ protected:
         // The chunk candidates were looked for, as the list opened: not again
         // for each candidate picked after (the sentence shown then is another).
         bool chunksTried{false};
+        // The user explicitly changed this phrase (candidate, kana form, or
+        // resize); whole-sentence and cross-phrase [C] candidates covering it
+        // are now stale and must not overwrite the user's edit.
+        bool userEdited{false};
         // Learning put another candidate first: the sentence check keeps it.
         bool learned{false};
         // Live: an address (name@example.com) or URL, kept as typed.
@@ -798,7 +802,9 @@ protected:
     // korehagithub), split by Splitter(): the Japanese converted and the
     // word, when the keys leave letters romaji cannot read.
     // `foreign`: an English word in it has letters romaji hardly uses.
-    [[nodiscard]] std::optional<std::wstring> RunTogetherEnglish(bool* foreign = nullptr) const;
+    // `modelText`: the same sentence as the sentence model reads it.
+    [[nodiscard]] std::optional<std::wstring> RunTogetherEnglish(bool* foreign = nullptr,
+                                                                 std::wstring* modelText = nullptr) const;
     // Keys that leave letters romaji cannot read and spell an English word
     // (mix, which may come out みん): the word and its katakana, offered
     // right after the first candidate for the whole input.
@@ -850,6 +856,10 @@ protected:
     // A whole-input reading chosen in any phrase goes back to that phrase's
     // own first candidate, so the phrases are shown one by one again.
     void DropWholeChoice() noexcept;
+    // After the user edits `editedPhrase`, mark it user-edited and strip stale
+    // [WHOLE] candidates from other phrases and overlapping [C] candidates so
+    // moving back to an earlier phrase cannot revert the user's edit.
+    void InvalidateStaleWholeAndChunks(std::size_t editedPhrase) noexcept;
     // The context after committing `text` whose last word is `rightId`.
     [[nodiscard]] static std::uint16_t ContextAfter(std::wstring_view text, std::uint16_t rightId) noexcept;
     // Keeps the content words of committed `text` for the next conversions.
@@ -998,7 +1008,12 @@ protected:
     [[nodiscard]] virtual bool AiReadsConversions() const noexcept { return true; }
     // How much likelier keys with `edits` slips undone must read
     // (ComposerSlips::FixSlips).
-    [[nodiscard]] virtual double SlipGate(std::size_t edits) const noexcept { return edits <= 1 ? 8.0 : 3.0; }
+    [[nodiscard]] virtual double SlipGate(std::size_t edits) const noexcept {
+        if (edits >= 2) return 3.0;
+        // Double ん (んん from triple-n typing like unntennn) never occurs in
+        // Japanese words, so a lighter 1-edit gate safely removes the extra n.
+        return Reading().find(L"\u3093\u3093") != std::wstring::npos ? 1.5 : 4.0;
+    }
     // Whether the segments mark English (Mix underlines it).
     [[nodiscard]] virtual bool MarksEnglish() const noexcept { return false; }
     // Whether a chunk of English is chosen (Mix): no kanji variants or

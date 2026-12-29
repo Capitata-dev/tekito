@@ -509,10 +509,12 @@ void JapaneseComposer::ShowCandidates() {
     if (!IsConverted()) Convert();
     if (!IsConverted()) return;
     StartPicking();
+    const std::size_t beforeCount = phrases_[focus_].candidates.size();
     AddChunkCandidates(focus_);
     AddLongerWords(focus_);
     auto& phrase = phrases_[focus_];
     AddSlipCandidates(phrase);
+    if (phrase.candidates.size() != beforeCount) TidyFirstPage(phrase);
     if (phrase.candidates.empty()) {
         phrase.candidates = KanaCandidates(conversionReading_.substr(phrase.begin, phrase.length));
     }
@@ -525,10 +527,12 @@ void JapaneseComposer::NextCandidate() {
         return;
     }
     StartPicking();
+    const std::size_t beforeCount = phrases_[focus_].candidates.size();
     AddChunkCandidates(focus_);
     AddLongerWords(focus_);
     auto& phrase = phrases_[focus_];
     AddSlipCandidates(phrase);
+    if (phrase.candidates.size() != beforeCount) TidyFirstPage(phrase);
     if (phrase.candidates.empty()) {
         phrase.candidates = KanaCandidates(conversionReading_.substr(phrase.begin, phrase.length));
     }
@@ -543,10 +547,12 @@ void JapaneseComposer::PreviousCandidate() {
         return;
     }
     StartPicking();
+    const std::size_t beforeCount = phrases_[focus_].candidates.size();
     AddChunkCandidates(focus_);
     AddLongerWords(focus_);
     auto& phrase = phrases_[focus_];
     AddSlipCandidates(phrase);
+    if (phrase.candidates.size() != beforeCount) TidyFirstPage(phrase);
     if (phrase.candidates.empty()) {
         phrase.candidates = KanaCandidates(conversionReading_.substr(phrase.begin, phrase.length));
     }
@@ -560,10 +566,14 @@ void JapaneseComposer::SelectCandidate(std::size_t index) {
     if (!IsConverted()) return;
     auto& phrase = phrases_[focus_];
     if (index >= phrase.candidates.size()) return;
+    const bool changed = phrase.selected != index || phrase.form.has_value();
     phrase.selected = index;
     phrase.form.reset();
     listOpen_ = false;
     TakeLongerWord();
+    if (changed && focus_ < phrases_.size() && !WholeChoice()) {
+        InvalidateStaleWholeAndChunks(focus_);
+    }
 }
 
 void JapaneseComposer::MoveFocus(int delta) {
@@ -577,6 +587,12 @@ void JapaneseComposer::MoveFocus(int delta) {
     if (phrases_.empty()) return;
     // The whole input read at once is one piece: moving shows the phrases.
     if (phrases_.size() > 1) DropWholeChoice();
+    // Leaving a phrase the user changed (e.g. via Down/Space) marks it edited
+    // so moving back to an earlier phrase will not show stale [WHOLE]/[C].
+    if (!fromLive && focus_ < phrases_.size() &&
+        (phrases_[focus_].selected != 0 || phrases_[focus_].form.has_value())) {
+        InvalidateStaleWholeAndChunks(focus_);
+    }
     const auto count = static_cast<int>(phrases_.size());
     const int from = fromLive ? count : static_cast<int>(focus_);
     focus_ = static_cast<std::size_t>(std::clamp(from + delta, 0, count - 1));
@@ -606,6 +622,14 @@ void JapaneseComposer::ResizeFocus(int delta) {
         return;
     }
     for (std::size_t i = 0; i < kept.size(); ++i) phrases_[i] = std::move(kept[i]);
+    // Run the same display-candidate pipeline on the resized phrase and tail
+    // (Mozc ResizeSegment parity): number styling, kanji variants, typed-forms
+    // tail (so Up reaches hira/kata/keys), and Page-1 curation.
+    ApplyNumberStyle(focus_);
+    AddVariantForms();
+    AddTypedForms();
+    for (std::size_t i = focus_; i < phrases_.size(); ++i) TidyFirstPage(phrases_[i]);
+    InvalidateStaleWholeAndChunks(focus_);
     listOpen_ = false;
 }
 
@@ -630,6 +654,7 @@ void JapaneseComposer::CycleKana() {
         phrase.form = KanaForm::Hiragana;
     }
     listOpen_ = false;
+    InvalidateStaleWholeAndChunks(focus_);
 }
 
 void JapaneseComposer::Transliterate(KanaForm form) {
@@ -645,6 +670,7 @@ void JapaneseComposer::Transliterate(KanaForm form) {
     phrase.letterCase = IsAlphanumeric(form) && phrase.form == form ? (phrase.letterCase + 1) % 4 : 0;
     phrase.form = form;
     listOpen_ = false;
+    InvalidateStaleWholeAndChunks(focus_);
 }
 
 const PhraseCandidate* JapaneseComposer::WholeChoice() const noexcept {
@@ -675,6 +701,41 @@ void JapaneseComposer::DropWholeChoice() noexcept {
         const auto own = std::find_if(phrase.candidates.begin(), phrase.candidates.end(),
                                       [](const PhraseCandidate& c) { return c.reading.empty(); });
         phrase.selected = own == phrase.candidates.end() ? 0 : static_cast<std::size_t>(own - phrase.candidates.begin());
+    }
+}
+
+void JapaneseComposer::InvalidateStaleWholeAndChunks(std::size_t editedPhrase) noexcept {
+    if (preview_ || editedPhrase >= phrases_.size()) return;
+    phrases_[editedPhrase].userEdited = true;
+    if (phrases_.size() <= 1) return;
+    const std::size_t editedBegin = phrases_[editedPhrase].begin;
+    for (std::size_t k = 0; k < phrases_.size(); ++k) {
+        if (k == editedPhrase) continue;
+        auto& phrase = phrases_[k];
+        auto& candidates = phrase.candidates;
+        const std::wstring keptText =
+            phrase.selected < candidates.size() ? candidates[phrase.selected].text : std::wstring{};
+        const auto keptGroup =
+            phrase.selected < candidates.size() ? candidates[phrase.selected].group : PhraseCandidate::Group::Word;
+        bool removed = false;
+        for (std::size_t c = candidates.size(); c-- > 0;) {
+            const bool staleWhole = !candidates[c].reading.empty();
+            const bool staleChunk =
+                candidates[c].chunk && k < editedPhrase && phrase.begin + candidates[c].length > editedBegin;
+            if (!staleWhole && !staleChunk) continue;
+            candidates.erase(candidates.begin() + static_cast<std::ptrdiff_t>(c));
+            removed = true;
+        }
+        if (removed && !candidates.empty()) {
+            auto found = std::find_if(candidates.begin(), candidates.end(), [&](const PhraseCandidate& c) {
+                return c.text == keptText && c.group == keptGroup;
+            });
+            if (found == candidates.end()) {
+                found = std::find_if(candidates.begin(), candidates.end(),
+                                     [&](const PhraseCandidate& c) { return c.text == keptText; });
+            }
+            phrase.selected = found == candidates.end() ? 0 : static_cast<std::size_t>(found - candidates.begin());
+        }
     }
 }
 
