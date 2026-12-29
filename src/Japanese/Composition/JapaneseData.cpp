@@ -142,11 +142,8 @@ const JapaneseData* ProcessJapaneseData() {
                                                           *table);
         }
         (void)loaded->reranker.Open(PackDirectory(L"japanese-reranker"));
-        // Tier-1 span reranker: prefer optional high-accuracy DLC pack when
-        // installed, otherwise fall back to the standard pack.
-        if (!loaded->spanReranker.Open(PackDirectory(L"japanese-span-strong"))) {
-            (void)loaded->spanReranker.Open(PackDirectory(L"japanese-span"));
-        }
+        // Tier-1 span reranker (70M standard pack).
+        (void)loaded->spanReranker.Open(PackDirectory(L"japanese-span"));
         (void)loaded->slips.Open(PackDirectory(L"japanese-slips"));
         (void)loaded->loanwords.Open(PackDirectory(L"japanese-loanwords"));
         (void)loaded->loanwords.OpenEnglish(PackDirectory(L"japanese-english"));
