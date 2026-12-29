@@ -384,23 +384,32 @@ bool TextService::OnAltHookKey(WPARAM key, LPARAM flags) {
     if (isAlt) {
         const bool right = key == VK_RMENU || (flags & (1 << 24)) != 0;
         exact = right ? keys::Key::RightAlt : keys::Key::LeftAlt;
-        others = KeyDown(VK_CONTROL) || KeyDown(VK_SHIFT) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
+        others = KeyDown(VK_CONTROL) || KeyDown(VK_SHIFT) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN) ||
+                 KeyDown(right ? VK_LMENU : VK_RMENU) || KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON) ||
+                 KeyDown(VK_MBUTTON);
     } else if (isShift) {
         const UINT scan = static_cast<UINT>((flags >> 16) & 0xFF);
         const bool right = key == VK_RSHIFT || MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT;
         exact = right ? keys::Key::RightShift : keys::Key::LeftShift;
         others = KeyDown(VK_CONTROL) || KeyDown(VK_MENU) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN) ||
-                 KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON);
+                 KeyDown(right ? VK_LSHIFT : VK_RSHIFT) || KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON) ||
+                 KeyDown(VK_MBUTTON);
     } else {
         const bool right = key == VK_RCONTROL || (flags & (1 << 24)) != 0;
         exact = right ? keys::Key::RightCtrl : keys::Key::LeftCtrl;
         others = KeyDown(VK_SHIFT) || KeyDown(VK_MENU) || KeyDown(VK_LWIN) || KeyDown(VK_RWIN) ||
-                 KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON);
+                 KeyDown(right ? VK_LCONTROL : VK_RCONTROL) || KeyDown(VK_LBUTTON) || KeyDown(VK_RBUTTON) ||
+                 KeyDown(VK_MBUTTON);
     }
     if (!up) {
         // Held down (auto-repeat): keep as it was; holding Shift still types uppercase.
         if ((flags & (1 << 30)) != 0) return false;
         if (altKeys_ && !others && !ProcessPassesThrough() && ModifierTapModeKey(exact)) {
+            // Clear the click-since-last-check latch so fast Shift/Ctrl/Alt+clicks
+            // that press and release the mouse before modifier-up are rejected.
+            (void)GetAsyncKeyState(VK_LBUTTON);
+            (void)GetAsyncKeyState(VK_RBUTTON);
+            (void)GetAsyncKeyState(VK_MBUTTON);
             altTap_ = exact;
             altDownAt_ = GetTickCount64();
         } else {
@@ -408,8 +417,9 @@ bool TextService::OnAltHookKey(WPARAM key, LPARAM flags) {
         }
         return false;
     }
-    const bool tapped = altTap_ && *altTap_ == exact && GetTickCount64() - altDownAt_ <= kTapMs &&
-                        !KeyDown(VK_LBUTTON) && !KeyDown(VK_RBUTTON);
+    const bool mouseUsed = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
+                             GetAsyncKeyState(VK_MBUTTON)) & 0x8001) != 0;
+    const bool tapped = altTap_ && *altTap_ == exact && GetTickCount64() - altDownAt_ <= kTapMs && !mouseUsed;
     altTap_.reset();
     if (!tapped || !altKeys_) return false;
     if (TraceEnabled()) Trace(L"Modifier tapped");
@@ -441,7 +451,8 @@ void CALLBACK TextService::OnAltTapTimer(HWND, UINT, UINT_PTR id, DWORD) {
     if (!tapped) return;
     self->SyncRuntimeState();
     if (const auto key = self->ModifierTapModeKey(*tapped)) {
-        self->ApplyModeKey(self->sinkContext_.Get(), *key);
+        ITfContext* context = self->compositionContext_ ? self->compositionContext_ : self->sinkContext_.Get();
+        self->ApplyModeKey(context, *key);
     }
 }
 
@@ -508,30 +519,30 @@ void TextService::ChangeInputMode(InputMode mode) {
 
 void TextService::UpdatePreservedKeys(bool on) {
     if (!threadManager_ || clientId_ == TF_CLIENTID_NULL) return;
-    std::vector<keys::KeyChord> wanted;
+    std::vector<PreservedKey> wanted;
     TF_PRESERVEDKEY preserved{};
     if (on && !ProcessPassesThrough()) {
         for (const auto& row : keymap_.Rows()) {
             if (!keys::IsModeOperation(row.operation) || !PreservedKeyFor(row.chord, preserved)) continue;
-            if (wanted.size() < kModeKeyGuidCount && std::find(wanted.begin(), wanted.end(), row.chord) == wanted.end()) {
-                wanted.push_back(row.chord);
+            const PreservedKey entry{row.chord, preserved};
+            if (wanted.size() < kModeKeyGuidCount && std::find(wanted.begin(), wanted.end(), entry) == wanted.end()) {
+                wanted.push_back(entry);
             }
         }
     }
-    if (wanted == preservedChords_) return;
+    if (wanted == preservedKeys_) return;
     ComPtr<ITfKeystrokeMgr> keystrokeManager;
     if (FAILED(threadManager_->QueryInterface(IID_PPV_ARGS(keystrokeManager.Put())))) return;
-    for (std::size_t i = 0; i < preservedChords_.size(); ++i) {
-        if (PreservedKeyFor(preservedChords_[i], preserved)) keystrokeManager->UnpreserveKey(kModeKeyGuids[i], &preserved);
+    for (std::size_t i = 0; i < preservedKeys_.size(); ++i) {
+        keystrokeManager->UnpreserveKey(kModeKeyGuids[i], &preservedKeys_[i].key);
     }
-    preservedChords_.clear();
-    for (const auto& chord : wanted) {
-        if (!PreservedKeyFor(chord, preserved)) continue;
+    preservedKeys_.clear();
+    for (const auto& entry : wanted) {
         constexpr wchar_t kDescription[] = L"Switch TEKITO's mode";
-        const HRESULT hr = keystrokeManager->PreserveKey(clientId_, kModeKeyGuids[preservedChords_.size()], &preserved,
+        const HRESULT hr = keystrokeManager->PreserveKey(clientId_, kModeKeyGuids[preservedKeys_.size()], &entry.key,
                                                          kDescription, static_cast<ULONG>(std::size(kDescription) - 1));
         if (SUCCEEDED(hr)) {
-            preservedChords_.push_back(chord);
+            preservedKeys_.push_back(entry);
         } else {
             TraceHr(L"PreserveKey failed", hr);
         }
@@ -564,7 +575,8 @@ void TextService::ToggleKanaInput(ITfContext* context) {
     }
     userSettings_.japanese.kanaInput = !userSettings_.japanese.kanaInput;
     // Kept, and every app told: they read the settings again.
-    if (settingsRepository_ && settingsRepository_->SaveSettings(userSettings_) && runtimeMode_) {
+    constexpr const char* kKeys[] = {"japanese_kana_input"};
+    if (settingsRepository_ && settingsRepository_->SaveSettingValues(userSettings_, kKeys) && runtimeMode_) {
         runtimeMode_->NotifySettingsChanged();
         runtimeSettingsGeneration_ = runtimeMode_->SettingsGeneration();
     }

@@ -194,10 +194,10 @@ HRESULT TextService::OnPreservedKey(ITfContext* context, REFGUID guid, BOOL* eat
         *eaten = TRUE;
         return S_OK;
     }
-    for (std::size_t i = 0; i < preservedChords_.size(); ++i) {
+    for (std::size_t i = 0; i < preservedKeys_.size(); ++i) {
         if (guid != kModeKeyGuids[i]) continue;
         SyncRuntimeState();
-        if (const auto key = ModeKeyFor(preservedChords_[i])) ApplyModeKey(context, *key);
+        if (const auto key = ModeKeyFor(preservedKeys_[i].chord)) ApplyModeKey(context, *key);
         *eaten = TRUE;
         return S_OK;
     }

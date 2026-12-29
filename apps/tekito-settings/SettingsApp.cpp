@@ -580,7 +580,8 @@ bool SettingsApp::SetCurrentMode(tekito::InputMode mode, std::wstring& error) {
     const auto previousMode = runtime_ ? runtime_->Mode() : settings_.lastInputMode;
     if (runtime_) runtime_->SetMode(mode);
     settings_.lastInputMode = mode;
-    if (!repository_ || !repository_->SaveSettings(settings_)) {
+    constexpr const char* kKeys[] = {"last_input_mode"};
+    if (!repository_ || !repository_->SaveSettingValues(settings_, kKeys)) {
         settings_ = previousSettings;
         if (runtime_) runtime_->SetMode(previousMode);
         error = Text(L"The current mode could not be saved.", L"入力モードを保存できませんでした。");
@@ -596,7 +597,8 @@ bool SettingsApp::SetCurrentJapaneseMode(tekito::InputMode mode, std::wstring& e
     if (runtime_) runtime_->SetJapaneseMode(mode);
     settings_.lastJapaneseProfileMode = mode;
     if (!tekito::TypesJapanese(mode)) settings_.japaneseProfileEnglishMode = mode;
-    if (!repository_ || !repository_->SaveSettings(settings_)) {
+    constexpr const char* kKeys[] = {"last_japanese_profile_mode", "japanese_profile_english_mode"};
+    if (!repository_ || !repository_->SaveSettingValues(settings_, kKeys)) {
         settings_ = previousSettings;
         if (runtime_) runtime_->SetJapaneseMode(previousMode);
         error = Text(L"The current mode could not be saved.", L"入力モードを保存できませんでした。");

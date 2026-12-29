@@ -3593,6 +3593,36 @@ void TestSqliteUserSettingsRepository() {
                 loaded.excludedApps[1] == L"game.exe",
             "settings repository keeps excluded apps once each, ignoring case");
 
+    {
+        // Partial settings save: updating runtime mode fields from a stale
+        // snapshot must never clobber toggleKey, customToggleKey, keyChanges,
+        // or excludedApps.
+        tekito::userdata::UserSettings stale;
+        stale.toggleKey = 3;
+        stale.customToggleKey.clear();
+        stale.keyChanges.clear();
+        stale.excludedApps.clear();
+        stale.lastJapaneseProfileMode = tekito::InputMode::Mixed;
+        stale.japaneseProfileEnglishMode = tekito::InputMode::Convert;
+        tekito::userdata::UserSettings afterPartial;
+        {
+            tekito::userdata::SqliteUserDictionaryRepository repository(path);
+            constexpr const char* kModeKeys[] = {"last_japanese_profile_mode", "japanese_profile_english_mode"};
+            constexpr const char* kBadKeys[] = {"no_such_setting_key"};
+            Require(repository.Open() && repository.SaveSettingValues(stale, kModeKeys),
+                    "partial settings save updates only the named keys");
+            Require(!repository.SaveSettingValues(stale, kBadKeys),
+                    "partial settings save refuses unknown keys");
+            Require(repository.LoadSettings(afterPartial), "settings reload after partial save");
+        }
+        Require(afterPartial.lastJapaneseProfileMode == tekito::InputMode::Mixed &&
+                    afterPartial.japaneseProfileEnglishMode == tekito::InputMode::Convert,
+                "partial settings save persists the updated mode fields");
+        Require(afterPartial.toggleKey == 4 && afterPartial.customToggleKey == L"Shift" &&
+                    afterPartial.keyChanges == source.keyChanges && afterPartial.excludedApps.size() == 2,
+                "partial settings save leaves unrelated settings untouched");
+    }
+
     const std::vector<tekito::japanese::UserWord> sourceWords{
         {L"なかの", L"中埜", tekito::japanese::UserWordKind::Surname},
         {L"てきとう", L"TEKITO", tekito::japanese::UserWordKind::ProperNoun},

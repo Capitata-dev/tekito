@@ -256,7 +256,9 @@ HRESULT TextService::Deactivate() {
         latestSettings.lastJapaneseProfileMode = nextJaMode;
         latestSettings.japaneseProfileEnglishMode = userSettings_.japaneseProfileEnglishMode;
         userSettings_ = latestSettings;
-        if (settingsChanged && (!settingsRepository_ || !settingsRepository_->SaveSettings(latestSettings))) {
+        constexpr const char* kModeKeys[] = {"last_input_mode", "last_japanese_profile_mode",
+                                               "japanese_profile_english_mode"};
+        if (settingsChanged && (!settingsRepository_ || !settingsRepository_->SaveSettingValues(latestSettings, kModeKeys))) {
             Trace(L"Deactivate UserSettings save failed");
         }
         if (userLearning_.Dirty()) {
@@ -583,7 +585,8 @@ void TextService::ShowCompanion(bool on) {
     if (settingsRepository_) (void)settingsRepository_->LoadSettings(latest);
     if (!latest.desktopCompanion) return;
     latest.companionShown = on;
-    if (!settingsRepository_ || !settingsRepository_->SaveSettings(latest)) return;
+    constexpr const char* kKeys[] = {"desktop_companion_shown"};
+    if (!settingsRepository_ || !settingsRepository_->SaveSettingValues(latest, kKeys)) return;
     userSettings_.companionShown = on;
     if (runtimeMode_) runtimeMode_->NotifySettingsChanged();
     // Started again if it was closed (it runs once only).
@@ -648,6 +651,7 @@ HRESULT TextService::OnSetFocus(BOOL foreground) {
         if (runtimeMode_) runtimeMode_->SetActiveProcess(GetCurrentProcessId());
     }
     if (!foreground) {
+        altTap_.reset();
         FinalizeReconstructBoundary();
         FlushPendingConversions();
         candidateWindow_.Hide();

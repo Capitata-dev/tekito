@@ -188,15 +188,25 @@ export function useKeyCapture(recording, onCapture, onStop, { cancelOnEscape = f
         return;
       }
       if (event.key === "Alt") {
-        modAlone = event.code === "AltRight" ? "RightAlt" : "LeftAlt";
+        if (!event.repeat) {
+          modAlone = !modAlone && !event.ctrlKey && !event.shiftKey && !event.metaKey
+            ? (event.code === "AltRight" ? "RightAlt" : "LeftAlt")
+            : null;
+        }
         return;
       }
       if (event.key === "Shift") {
-        modAlone = "Shift";
+        if (!event.repeat) {
+          modAlone = !modAlone && !event.ctrlKey && !event.altKey && !event.metaKey ? "Shift" : null;
+        }
         return;
       }
       if (event.key === "Control") {
-        modAlone = event.code === "ControlRight" ? "RightCtrl" : "LeftCtrl";
+        if (!event.repeat) {
+          modAlone = !modAlone && !event.altKey && !event.shiftKey && !event.metaKey
+            ? (event.code === "ControlRight" ? "RightCtrl" : "LeftCtrl")
+            : null;
+        }
         return;
       }
       modAlone = null;

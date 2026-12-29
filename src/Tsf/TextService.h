@@ -180,8 +180,15 @@ private:
     void UnadviseContextSinks();
     // The mode keys with Ctrl or Alt, preserved with TSF (they reach a text
     // service no other way), each under one of kModeKeyGuids; none when off.
+    struct PreservedKey {
+        keys::KeyChord chord;
+        TF_PRESERVEDKEY key{};
+        friend bool operator==(const PreservedKey& a, const PreservedKey& b) noexcept {
+            return a.chord == b.chord && a.key.uVKey == b.key.uVKey && a.key.uModifiers == b.key.uModifiers;
+        }
+    };
     void UpdatePreservedKeys(bool on = true);
-    std::vector<keys::KeyChord> preservedChords_;
+    std::vector<PreservedKey> preservedKeys_;
     // Alt+カタカナひらがな turns かな入力 on or off, as in Microsoft IME
     // (UserSettings::japaneseKanaInputKey).
     void UpdateKanaInputKey(bool on);

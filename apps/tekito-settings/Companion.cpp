@@ -1075,11 +1075,11 @@ private:
 
     // A setting changed here, kept, and every app told.
     template <typename Change>
-    void SaveSetting(Change change) {
-        tekito::userdata::UserSettings current;
-        if (!repository_->LoadSettings(current)) return;
+    void SaveSetting(const char* storedKey, Change change) {
+        tekito::userdata::UserSettings current = settings_;
         change(current);
-        if (!repository_->SaveSettings(current)) return;
+        const char* keys[] = {storedKey};
+        if (!repository_->SaveSettingValues(current, keys)) return;
         change(settings_);
         runtime_->NotifySettingsChanged();
     }
@@ -1179,17 +1179,21 @@ private:
     void SetModeTo(tekito::InputMode next) {
         if (profile_ == Profile::None) return;
         const bool japanese = profile_ == Profile::Japanese;
-        tekito::userdata::UserSettings saved;
-        if (!repository_->LoadSettings(saved)) saved = settings_;
+        tekito::userdata::UserSettings saved = settings_;
+        bool wrote = false;
         if (japanese) {
             runtime_->SetJapaneseMode(next);
             saved.lastJapaneseProfileMode = next;
             if (!tekito::TypesJapanese(next)) saved.japaneseProfileEnglishMode = next;
+            constexpr const char* kKeys[] = {"last_japanese_profile_mode", "japanese_profile_english_mode"};
+            wrote = repository_->SaveSettingValues(saved, kKeys);
         } else {
             runtime_->SetMode(next);
             saved.lastInputMode = next;
+            constexpr const char* kKeys[] = {"last_input_mode"};
+            wrote = repository_->SaveSettingValues(saved, kKeys);
         }
-        if (repository_->SaveSettings(saved)) {
+        if (wrote) {
             settings_ = saved;
             ApplyForcedText();
             runtime_->NotifySettingsChanged();
@@ -1274,12 +1278,13 @@ private:
         } else if (chosen == kMenuSettings) {
             OpenSettings();
         } else if (chosen == kMenuLock) {
-            SaveSetting([](tekito::userdata::UserSettings& s) { s.companionLocked = !s.companionLocked; });
+            SaveSetting("desktop_companion_locked",
+                        [](tekito::userdata::UserSettings& s) { s.companionLocked = !s.companionLocked; });
         } else if (chosen == kMenuHide) {
             // Put away for now, the setting left on: the taskbar mode
             // button's menu shows it again.
             Say(japanese ? L"タスクバーのモードメニューから再表示できます" : L"Show it again from the taskbar mode menu", L"", 5.0);
-            SaveSetting([](tekito::userdata::UserSettings& s) { s.companionShown = false; });
+            SaveSetting("desktop_companion_shown", [](tekito::userdata::UserSettings& s) { s.companionShown = false; });
             Check();
         }
     }

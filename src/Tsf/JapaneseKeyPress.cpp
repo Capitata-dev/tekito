@@ -134,9 +134,11 @@ UINT VirtualKeyFor(keys::Key key) {
     case Key::Muhenkan: return VK_NONCONVERT;
     default: break;
     }
-    // A mark: the key where it is on a US keyboard.
-    for (const UINT scan : {0x0Cu, 0x0Du, 0x1Au, 0x1Bu, 0x27u, 0x28u, 0x29u, 0x2Bu, 0x33u, 0x34u, 0x35u, 0x56u}) {
-        if (MarkKeyAt(scan) == key) return MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
+    // A mark: the key where it is on a US keyboard (Oem102 tries ISO 0x56 then JIS 0x73).
+    for (const UINT scan : {0x0Cu, 0x0Du, 0x1Au, 0x1Bu, 0x27u, 0x28u, 0x29u, 0x2Bu, 0x33u, 0x34u, 0x35u, 0x56u, 0x73u}) {
+        if (MarkKeyAt(scan) == key) {
+            if (const UINT vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK); vk != 0) return vk;
+        }
     }
     return 0;
 }

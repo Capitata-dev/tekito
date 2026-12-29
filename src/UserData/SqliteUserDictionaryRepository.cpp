@@ -470,6 +470,47 @@ bool SqliteUserDictionaryRepository::SaveSettings(const UserSettings& settings) 
     return success;
 }
 
+bool SqliteUserDictionaryRepository::SaveSettingValues(const UserSettings& settings,
+                                                       std::span<const char* const> keys) noexcept {
+    if (!database_) return false;
+    if (keys.empty()) return true;
+    if (!BeginWrite()) return false;
+
+    bool success = true;
+    sqlite3_stmt* statement = nullptr;
+    constexpr const char* query =
+        "INSERT INTO settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+    if (sqlite3_prepare_v2(database_, query, -1, &statement, nullptr) != SQLITE_OK) {
+        success = false;
+    }
+
+    const auto all = AllSettings();
+    for (const char* key : keys) {
+        if (!success) break;
+        if (!key) {
+            success = false;
+            break;
+        }
+        const auto it = std::find_if(all.begin(), all.end(), [&](const Setting& setting) {
+            return setting.stored && std::strcmp(setting.stored, key) == 0;
+        });
+        if (it == all.end()) {
+            success = false;
+            break;
+        }
+        success = sqlite3_bind_text(statement, 1, it->stored, -1, SQLITE_STATIC) == SQLITE_OK &&
+                  sqlite3_bind_int(statement, 2, it->get(settings)) == SQLITE_OK &&
+                  sqlite3_step(statement) == SQLITE_DONE;
+        sqlite3_reset(statement);
+        sqlite3_clear_bindings(statement);
+    }
+    if (statement) sqlite3_finalize(statement);
+
+    success = EndTransaction(database_, success);
+    return success;
+}
+
 bool SqliteUserDictionaryRepository::LoadLearning(UserLearningStore& learning) const noexcept {
     try {
     if (!database_) return false;
