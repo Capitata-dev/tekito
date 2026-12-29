@@ -90,6 +90,7 @@ export const settingTags = {
   // 候補一覧
   windowSize: [...ALL, "list", "look"],
   rows: [...ALL, "list", "look"],
+  numberKeys: [...ALL, "list", "keys"],
   meanings: [...ALL, "list", "dictionary"],
   candidateWindow: [...ALL, "list", "look"],
   showTypedKeys: [...JM, "list", "look"],
@@ -113,6 +114,7 @@ export const settingTags = {
   casedWords: [J, "keys"],
   romaji: [...JM, "keys"],
   brackets: [...ALL, "keys"],
+  downSelects: [E, "keys", "list"],
   escStepsBack: [...JM, "keys", "convert"],
   shiftEnter: [...JM, "keys", "convert"],
   keyList: [...ALL, "keys"],

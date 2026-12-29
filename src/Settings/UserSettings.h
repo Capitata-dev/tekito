@@ -57,6 +57,10 @@ struct AutoSettings {
     bool spacelessEnglish{true};
     // Letters, digits, symbols and spaces are all output in full-width.
     bool allFullWidth{false};
+    // Down arrow while typing a word enters the candidate list (matching Mix
+    // and Japanese). Off: Down ends the word and moves the caret in the app,
+    // and Tab enters the candidate list.
+    bool downSelectsCandidate{true};
 };
 
 // What Japanese mode and Mix each have: the same kinds of option, each
@@ -246,6 +250,10 @@ struct UserSettings {
     static constexpr int kMinCandidateRows = 3;
     static constexpr int kMaxCandidateRows = 20;
     int candidateRows{0};
+    // Number keys 1-9 choose a candidate while navigating the candidate list
+    // (and show 1-9 beside those candidates). Off hides the numbers and leaves
+    // digit keys to type digits.
+    bool candidateNumberKeys{true};
     // The candidate list shows what the highlighted word means, in a pane
     // beside it (the japanese-slang, japanese-wiktionary, japanese-wordnet
     // and dictionary-display packs).

@@ -47,6 +47,7 @@ namespace tekito::userdata {
     keys.fullWidthSpace = options.allFullWidth || options.spaceWidth != 1;
     keys.pageSize = JapanesePageSize(settings);
     keys.shiftEnterToFocus = options.shiftEnterToFocus;
+    keys.numberKeys = settings.candidateNumberKeys;
     return keys;
 }
 
@@ -138,6 +139,7 @@ inline void ApplyMixSettings(mix::MixComposer& composer, const UserSettings& set
     options.bracketPairs = english.bracketPairs;
     options.wordBefore = english.wordBeforeCheck;
     options.allFullWidth = english.allFullWidth;
+    options.numberKeys = settings.candidateNumberKeys;
     auto& conversion = options.conversion;
     conversion.correctionEnabled = english.correction;
     conversion.capitalizedCorrection = english.capitalizedCorrection;

@@ -127,7 +127,10 @@ bool TextService::TranslateJapaneseKey(WPARAM wParam, LPARAM lParam, KeyInput& i
     // With the candidate list open its digits still choose.
     const bool keypad = (wParam >= VK_NUMPAD0 && wParam <= VK_DIVIDE) && wParam != VK_SEPARATOR;
     const auto& modeOptions = userdata::ModeOptions(userSettings_, mode_ == InputMode::Mixed);
-    if (modeOptions.numpadDirect && !modeOptions.allFullWidth && keypad && !HasCommandModifier() && !Composer().IsCandidateListOpen()) {
+    const bool numberSelectActive =
+        userSettings_.candidateNumberKeys &&
+        (Composer().IsCandidateListOpen() || Composer().ChosenPrediction().has_value());
+    if (modeOptions.numpadDirect && !modeOptions.allFullWidth && keypad && !HasCommandModifier() && !numberSelectActive) {
         if (!Composer().IsComposing()) return false;
         input.type = KeyInput::Type::EndComposition;
         return true;
@@ -564,7 +567,7 @@ CandidateDetail TextService::SelectedEnglishMeaning() const {
 
 void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editCookie) {
     using Kind = japanese::CandidateList::Kind;
-    const auto list = japanese::CandidateListFor(Composer(), japanesePage_);
+    const auto list = japanese::CandidateListFor(Composer(), japanesePage_, userSettings_.candidateNumberKeys);
     if (TraceEnabled()) {
         wchar_t line[96]{};
         swprintf_s(line, L"Japanese list converted=%d open=%d predictions=%zu", Composer().IsConverted() ? 1 : 0,
@@ -639,8 +642,10 @@ void TextService::ShowJapaneseCandidates(ITfContext* context, TfEditCookie editC
     candidateWindow_.SetRainbow(userSettings_.rainbowAccent);
     candidateWindow_.SetJapanese(userdata::UseJapaneseUi(userSettings_.uiLanguage));
     candidateWindow_.SetVertical(verticalWriting_);
+    const bool showNumbers = userSettings_.candidateNumberKeys &&
+                             (list.kind == Kind::Candidates || (list.kind == Kind::Predictions && selected.has_value()));
     candidateWindow_.Show(anchor, rows, selected ? *selected : CandidateWindow::kNoSelection, list.pageStart,
-                          list.count, detail, caption, list.columnRows, list.page, list.pages);
+                          list.count, detail, caption, list.columnRows, list.page, list.pages, showNumbers);
 }
 
 HRESULT TextService::CommitJapanese(ITfContext* context, TfEditCookie editCookie) {

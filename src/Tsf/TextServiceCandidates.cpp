@@ -31,8 +31,9 @@ bool TextService::ShowCandidates(ITfContext* context, TfEditCookie editCookie) {
     candidateWindow_.SetJapanese(userdata::UseJapaneseUi(userSettings_.uiLanguage));
     candidateWindow_.SetVertical(verticalWriting_);
     const auto& machine = english_.Machine();
+    const bool showNumbers = userSettings_.candidateNumberKeys && machine.IsCandidateNavigationActive();
     candidateWindow_.Show(anchor, EnglishRows(), machine.SelectedIndex(), machine.PageStart(), machine.VisibleCount(),
-                          SelectedEnglishMeaning(), {}, 0, machine.PageIndex(), machine.PageCount());
+                          SelectedEnglishMeaning(), {}, 0, machine.PageIndex(), machine.PageCount(), showNumbers);
     return true;
 }
 

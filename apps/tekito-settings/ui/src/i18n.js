@@ -103,6 +103,10 @@ const en = {
       title: "Candidates per page", description: "Automatic shows 5 in English and 12 in Japanese.", automatic: "Automatic", other: "Other",
       unit: "rows", range: (min, max) => `${min} to ${max}. Number keys choose the first nine.`,
     },
+    numberKeys: {
+      title: "Select candidates with number keys",
+      description: "Shows 1–9 while choosing from the candidate list so you can press a number to pick one.",
+    },
     meanings: { title: "Meanings", description: "Shows what the selected candidate means, beside the list." },
     meaningsLanguage: { title: "Japanese meanings in English", description: "e.g. 会議 → meeting" },
     switching: "Switching",
@@ -285,6 +289,10 @@ const en = {
     punctuation: "Punctuation",
     doubleSpace: { title: "Period with two spaces", description: "Pressing Space twice types a period and a space." },
     smart: { title: "Curly quotes and dashes", description: "e.g. \"\" → “”, -- → —" },
+    downSelects: {
+      title: "Down arrow enters candidates",
+      description: "Pressing ↓ while typing steps into the candidate list, as in Japanese and Mix. Off: ↓ moves the cursor and Tab enters the list.",
+    },
   },
 
   keymap: {
@@ -641,6 +649,10 @@ const ja = {
       title: "1ページの候補数", description: "「自動」では英語は5件、日本語は12件です", automatic: "自動", other: "その他",
       unit: "件", range: (min, max) => `${min}〜${max}件。数字キーで選べるのは9件目までです`,
     },
+    numberKeys: {
+      title: "数字キー（1〜9）で候補を選択",
+      description: "候補の選択中に 1〜9 の番号を表示し、数字キーで選べます",
+    },
     meanings: { title: "語の意味", description: "選択中の候補の意味を一覧の横に表示します" },
     meaningsLanguage: { title: "英単語の意味を日本語で表示", description: "例：meeting → 会議、ミーティング" },
     switching: "切り替え",
@@ -823,6 +835,10 @@ const ja = {
     punctuation: "句読点",
     doubleSpace: { title: "Space 2回でピリオド", description: "Space を続けて2回押すとピリオドとスペースを入れます" },
     smart: { title: "引用符とダッシュを変換", description: "例：\"\" → “”、-- → —" },
+    downSelects: {
+      title: "↓ キーで候補一覧に入る",
+      description: "入力中に ↓ を押すと日本語・まぜ打ちと同様に候補を選びます。オフにするとカーソル移動になり、Tab で候補に入ります",
+    },
   },
 
   keymap: {

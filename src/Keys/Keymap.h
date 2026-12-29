@@ -190,6 +190,8 @@ struct KeyChoices {
     int altRightMode{0};
     int switchModes{1 | 2 | 4};
     int switchOrder{1234};
+    // Down arrow while typing a word in English Auto enters the candidate list.
+    bool englishDownSelectsCandidate{true};
 };
 // The changes to a preset that make its mode keys do what `choices` say.
 [[nodiscard]] std::wstring ChangesForChoices(const KeyChoices& choices);
