@@ -22,6 +22,8 @@ public:
     [[nodiscard]] bool Save(const UserDictionary& dictionary) noexcept override;
     [[nodiscard]] bool LoadSettings(UserSettings& settings) const noexcept override;
     [[nodiscard]] bool SaveSettings(const UserSettings& settings) noexcept override;
+    [[nodiscard]] bool SaveSettingValues(const UserSettings& settings,
+                                         std::span<const char* const> keys) noexcept override;
     [[nodiscard]] bool LoadLearning(UserLearningStore& learning) const noexcept override;
     [[nodiscard]] bool SaveLearning(const UserLearningStore& learning) noexcept override;
     [[nodiscard]] bool ResetLearning() noexcept override;

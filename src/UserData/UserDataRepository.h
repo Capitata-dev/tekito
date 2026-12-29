@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 
 namespace tekito::userdata {
 
@@ -31,6 +32,11 @@ public:
     [[nodiscard]] virtual bool Save(const UserDictionary& dictionary) noexcept = 0;
     [[nodiscard]] virtual bool LoadSettings(UserSettings& settings) const noexcept = 0;
     [[nodiscard]] virtual bool SaveSettings(const UserSettings& settings) noexcept = 0;
+    // Updates only the named stored keys in `settings` without touching any
+    // other setting rows (prevents stale snapshots from clobbering unrelated
+    // or newer settings).
+    [[nodiscard]] virtual bool SaveSettingValues(const UserSettings& settings,
+                                                 std::span<const char* const> keys) noexcept = 0;
     [[nodiscard]] virtual bool LoadLearning(UserLearningStore& learning) const noexcept = 0;
     [[nodiscard]] virtual bool SaveLearning(const UserLearningStore& learning) noexcept = 0;
     [[nodiscard]] virtual bool ResetLearning() noexcept = 0;
