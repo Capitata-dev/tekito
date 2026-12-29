@@ -4,6 +4,7 @@
 #include "Japanese/Conversion/JapaneseConverter.h"
 #include "Japanese/Text/KanjiSets.h"
 #include "Japanese/Conversion/SentenceReranker.h"
+#include "Japanese/Conversion/SpanReranker.h"
 #include "Special/SpecialConversions.h"
 
 #include <array>
@@ -164,6 +165,9 @@ public:
     // Converting checks the likeliest sentences as a whole with `reranker`
     // and takes the one that reads best (not in Mix); nullptr: off.
     void SetSentenceReranker(const SentenceReranker* reranker) noexcept { reranker_ = reranker; }
+    // Optional Tier-1 contextual span reranker (cascaded after Tier-0 when the
+    // top-2 margin is below its escalation threshold); nullptr: off.
+    void SetSpanReranker(const ISpanReranker* spanReranker) noexcept { spanReranker_ = spanReranker; }
     // The user's switch for it (on by default).
     void SetSentenceCheck(bool on) noexcept { sentenceCheck_ = on; }
     // The list also offers the phrase and the ones after it written another
@@ -473,6 +477,11 @@ public:
     void SetTextBefore(std::wstring_view text);
     // Whether an AI model reads the conversions (SetAiJudge).
     [[nodiscard]] bool UsesAi() const noexcept { return aiJudge_ != nullptr; }
+    // Whether any contextual reranker (Tier-1 span reranker or Tier-2 AI judge)
+    // benefits from reading preceding document text before the caret.
+    [[nodiscard]] bool UsesContext() const noexcept {
+        return aiJudge_ != nullptr || (spanReranker_ != nullptr && spanReranker_->IsOpen());
+    }
     // Space and Henkan: converts, then steps through the candidates.
     void Convert();
     void NextCandidate();
@@ -1024,6 +1033,7 @@ protected:
     SpecialConversionOptions specialOptions_;
     JapaneseLearningStore* learning_{nullptr};
     const SentenceReranker* reranker_{nullptr};
+    const ISpanReranker* spanReranker_{nullptr};
     const AiJudge* aiJudge_{nullptr};
     // How many texts read with other phrase breaks (BestSentences) the
     // sentence check reads too (SetWholeSentences).

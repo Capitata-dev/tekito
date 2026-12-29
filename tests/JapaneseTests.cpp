@@ -5148,6 +5148,73 @@ void TestAllFullWidth(const RomajiTable& table, const MiniPack& pack) {
     }
 }
 
+void TestSpanRerankerCascade(const RomajiTable& table, const MiniPack& pack) {
+    // Missing pack fails cleanly without crashing.
+    tekito::japanese::SpanReranker missing;
+    Require(!missing.Open(L"no-such-span-pack-dir") && !missing.IsOpen(), "missing span reranker pack stays closed");
+
+    class MockSpanReranker final : public tekito::japanese::ISpanReranker {
+    public:
+        MockSpanReranker(float weight, float margin) : weight_(weight), margin_(margin) {}
+        bool IsOpen() const noexcept override { return true; }
+        float BlendWeight() const noexcept override { return weight_; }
+        float EscalateMargin() const noexcept override { return margin_; }
+        std::size_t MaxContextChars() const noexcept override { return 220; }
+        tekito::japanese::SpanRerankOutput ScoreCandidates(std::span<const std::wstring> candidates,
+                                                           std::wstring_view context) const override {
+            ++calls;
+            lastContext.assign(context);
+            tekito::japanese::SpanRerankOutput out;
+            out.scores.assign(candidates.size(), 0.0);
+            if (candidates.size() >= 2) {
+                picked = candidates.back();
+                out.scores.back() = 100.0;
+            }
+            out.ran = true;
+            return out;
+        }
+        mutable int calls{0};
+        mutable std::wstring lastContext;
+        mutable std::wstring picked;
+
+    private:
+        float weight_;
+        float margin_;
+    };
+
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    tekito::japanese::SentenceReranker miniReranker;
+    Require(miniReranker.Open(std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-reranker-v2-mini"),
+            "mini sentence reranker opens for span cascade test");
+
+    // 1. UsesContext reflects Tier-1 span reranker presence.
+    JapaneseComposer composer(&table);
+    composer.SetConverter(&converter);
+    composer.SetSentenceReranker(&miniReranker);
+    Require(!composer.UsesContext(), "UsesContext is false without AI or span reranker");
+
+    // 2. When EscalateMargin is negative, Tier-1 is gated off (never called).
+    MockSpanReranker gatedOff(1.0f, -1000.0f);
+    composer.SetSpanReranker(&gatedOff);
+    Require(composer.UsesContext(), "UsesContext is true with an open span reranker");
+    composer.SetRecentText(L"駅で");
+    for (wchar_t c : std::wstring_view(L"watashinonamaehanakanodesu")) composer.Insert(c);
+    composer.Convert();
+    Require(gatedOff.calls == 0, "Tier-1 span reranker is skipped when Tier-0 margin exceeds escalation threshold");
+    composer.Clear();
+
+    // 3. When EscalateMargin is high, Tier-1 runs, receives context, and picks its preferred candidate.
+    MockSpanReranker gatedOn(1.5f, 1000.0f);
+    composer.SetSpanReranker(&gatedOn);
+    composer.SetRecentText(L"新聞の");
+    for (wchar_t c : std::wstring_view(L"watashinonamaehanakanodesu")) composer.Insert(c);
+    composer.Convert();
+    Require(gatedOn.calls > 0 && !gatedOn.picked.empty(),
+            "Tier-1 span reranker runs when Tier-0 margin is below escalation threshold");
+    Require(gatedOn.lastContext == L"新聞の", "Tier-1 span reranker receives preceding context");
+    RequireText(composer.Preedit(), gatedOn.picked, "Tier-1 span reranker promotes its preferred candidate");
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -5186,6 +5253,7 @@ int main(int argc, char** argv) {
     TestUserWords(*table, *pack);
     TestSpecialConversions(*table, *pack);
     TestSentenceReranker(*table, *pack);
+    TestSpanRerankerCascade(*table, *pack);
     TestReadingAlternations();
     TestKeySlips();
     TestKanaSlips(*table, *pack);
