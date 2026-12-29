@@ -195,8 +195,32 @@ public:
     // pair, with the longest end of `before` it knows; nothing when it has
     // no such pair.
     [[nodiscard]] std::optional<double> PairFit(std::wstring_view before, std::wstring_view word) const;
+    // Reusable Viterbi scratch buffers for repeated Best() calls (e.g. slip
+    // candidate enumeration), avoiding per-call allocation of matrix-sized tables.
+    struct BestScratch {
+        struct BestRight {
+            std::uint16_t right;
+            std::int64_t cost;
+            int node;
+        };
+        ReadingCodes codes;
+        std::vector<bool> noBoundary;
+        std::vector<std::int64_t> best;
+        std::vector<int> previous;
+        std::vector<BestRight> bestRight;
+        std::vector<std::uint32_t> rightGen;
+        std::vector<std::uint32_t> leftGen;
+        std::vector<std::uint32_t> rightSlot;
+        std::vector<std::int64_t> leftBestCost;
+        std::vector<int> leftBestPrev;
+        std::vector<std::uint16_t> uniqueLefts;
+        std::uint32_t gen{0};
+    };
     [[nodiscard]] std::optional<PhraseCandidate> Best(std::wstring_view reading, std::uint16_t context = 0,
                                                       const JapaneseUserDictionary* user = nullptr) const;
+    [[nodiscard]] std::optional<PhraseCandidate> Best(std::wstring_view reading, std::uint16_t context,
+                                                      const JapaneseUserDictionary* user, BestScratch& scratch,
+                                                      bool coreOnly = false) const;
     // What the likeliest words for the whole reading cost, as Convert finds
     // them (with the language model), after `context`; nothing when there
     // are none.

@@ -185,6 +185,23 @@ void TestRomajiTable(const RomajiTable& table) {
     Require(!table.HasLongerInput(L"ka"), "ka is complete");
     RequireText(table.KeysFor(L"か"), L"ka", "か is typed ka, not ca");
     RequireText(table.KeysFor(L"し"), L"si", "し is typed with the shortest keys");
+
+    // Flat ASCII trie Lookup() matches Find() + HasLongerInput(), including
+    // after copy/move and non-ASCII fallback.
+    for (const wchar_t* probe : {L"", L"k", L"ka", L"kk", L"ky", L"kya", L"n", L"nn", L"ltsu", L"zzz", L"あ"}) {
+        const auto hit = table.Lookup(probe);
+        Require(hit.rule == table.Find(probe), "Lookup().rule matches Find()");
+        Require(hit.hasLonger == table.HasLongerInput(probe), "Lookup().hasLonger matches HasLongerInput()");
+    }
+    RomajiTable copied(table);
+    RomajiTable moved(std::move(copied));
+    Require(moved.Lookup(L"ka").rule && moved.Lookup(L"ka").rule->output == L"か" && !moved.Lookup(L"ka").hasLonger,
+            "RomajiTable trie remains valid after copy and move");
+    moved.ApplyChanges({{L"あ", L"い", L""}});
+    Require(moved.Lookup(L"あ").rule && moved.Lookup(L"あ").rule->output == L"い",
+            "RomajiTable falls back cleanly for non-ASCII keys");
+    Require(moved.Lookup(L"ka").rule && moved.Lookup(L"ka").rule->output == L"か",
+            "ASCII keys still resolve under non-ASCII fallback");
 }
 
 void TestRomajiConversion(const RomajiTable& table) {
@@ -521,6 +538,26 @@ void TestAddedWords(const MiniPack& pack) {
     });
     Require(second == 1, "a key both added files have holds both their words");
     RequireText(written, L"天気中野天気中野", "each written as its file has it");
+
+    // Pre-narrowed PrefixCursor & Base-only prefix search parity.
+    tekito::japanese::ReadingCodes fullCodes;
+    dictionary.EncodeInto(L"てんきなかのです", fullCodes);
+    const auto prefixCodes = dictionary.Encode(L"てんき");
+    const auto cursor = dictionary.NarrowPrefix(prefixCodes);
+    Require(cursor.hasLonger, "NarrowPrefix finds longer keys in added files");
+    std::vector<std::size_t> fromLengths;
+    dictionary.ForEachCommonPrefixFrom(cursor, fullCodes, 4, [&](std::size_t length, std::uint32_t, auto&&) {
+        fromLengths.push_back(length);
+    });
+    Require(std::find(fromLengths.begin(), fromLengths.end(), 6) != fromLengths.end(),
+            "ForEachCommonPrefixFrom finds added key longer than prefix");
+    const auto baseCursor = dictionary.NarrowPrefixBase(prefixCodes);
+    std::vector<std::size_t> baseFromLengths;
+    dictionary.ForEachCommonPrefixBaseFrom(baseCursor, fullCodes, 4, [&](std::size_t length, std::uint32_t, auto&&) {
+        baseFromLengths.push_back(length);
+    });
+    Require(std::find(baseFromLengths.begin(), baseFromLengths.end(), 6) == baseFromLengths.end(),
+            "ForEachCommonPrefixBaseFrom skips added-only keys");
 }
 
 void TestDictionary(const MiniPack& pack) {
@@ -3826,6 +3863,23 @@ void TestKanaSlips(const RomajiTable& table, const MiniPack& pack) {
         Require(std::abs(slips.NeuralLogProbabilities(one).front() - neural) < 0.1, ("LSTM ln p of " + Utf8(kana)).c_str());
     }
     Require(rows == 6, "every expected slips row is read");
+
+    // BFS level-batched NeuralLogProbabilities produces identical scores when
+    // multiple readings share prefixes in one batch vs scored individually.
+    const std::vector<std::wstring> batch{
+        L"きょうはいいてんきですね。",
+        L"きょうはいいてんきでうね。",
+        L"きょうはわるいてんきですね。",
+        L"きょうはあめです。",
+        L"あしたははれです。",
+    };
+    const auto batched = slips.NeuralLogProbabilities(batch);
+    Require(batched.size() == batch.size(), "batched neural scores match input count");
+    for (std::size_t i = 0; i < batch.size(); ++i) {
+        const std::wstring single[] = {batch[i]};
+        const double solo = slips.NeuralLogProbabilities(single).front();
+        Require(std::abs(batched[i] - solo) < 1e-4, "BFS-batched neural log-prob matches single-reading score");
+    }
 
     // The typed keys come first; each other reading is the typed keys with
     // its edits made.

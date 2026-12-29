@@ -182,7 +182,8 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
                      const Notation* notation = nullptr, int notationLevel = Notation::kDefault,
                      std::int64_t notationCost = 0, const UnusualReadings* unusual = nullptr,
                      std::int64_t unusualCost = 0, std::int64_t archaicCost = 0,
-                     const ReadingAlternationCosts* alternations = nullptr) {
+                     const ReadingAlternationCosts* alternations = nullptr, bool coreOnly = false,
+                     bool includeUnknown = true) {
     const std::size_t n = codes.size();
     Lattice lattice;
     if (compounds && compoundCost > 0) lattice.compoundCost = compoundCost;
@@ -395,9 +396,16 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
                 }
             }
         }
+        const auto searchPrefixes = [&](ReadingCodesView view, auto&& onHit) {
+            if (coreOnly) {
+                dictionary.ForEachCommonPrefixBase(view, 1, onHit);
+            } else {
+                dictionary.ForEachCommonPrefix(view, onHit);
+            }
+        };
         for (std::size_t v = 1; v < variants.size(); ++v) {
             const auto& variant = variants[v];
-            dictionary.ForEachCommonPrefix(variant.codes, [&](std::size_t length, std::uint32_t, auto&& visitWords) {
+            searchPrefixes(variant.codes, [&](std::size_t length, std::uint32_t, auto&& visitWords) {
                 if (length < variant.after || crosses(i, i + length)) return;
                 const auto part = std::wstring_view(variant.reading).substr(0, length);
                 visitWords([&](const DictionaryWord& word) {
@@ -429,7 +437,7 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
 
                 const std::size_t minAltLen = prefixLen + alt.with.size();
                 const std::int64_t altCost = alternations->Cost(alt.kind);
-                dictionary.ForEachCommonPrefix(altCodes, [&](std::size_t length, std::uint32_t, auto&& visitWords) {
+                searchPrefixes(altCodes, [&](std::size_t length, std::uint32_t, auto&& visitWords) {
                     if (length < minAltLen) return;
                     const std::size_t origLen = length - alt.with.size() + alt.consume;
                     if (origLen < 2 || i + origLen > n || crosses(i, i + origLen)) return;
@@ -458,14 +466,18 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
         }
     };
     for (std::size_t i = 0; i < n; ++i) {
-        dictionary.ForEachCommonPrefix(ReadingCodesView(codes).substr(i),
-                                       [&](std::size_t length, std::uint32_t, auto&& visitWords) {
+        const auto onBaseHit = [&](std::size_t length, std::uint32_t, auto&& visitWords) {
             if (crosses(i, i + length)) return;
             const auto part = reading.substr(i, length);
             visitWords([&](const DictionaryWord& word) {
                 addWord(i, length, word, part, -1);
             });
-        });
+        };
+        if (coreOnly) {
+            dictionary.ForEachCommonPrefixBase(ReadingCodesView(codes).substr(i), 1, onBaseHit);
+        } else {
+            dictionary.ForEachCommonPrefix(ReadingCodesView(codes).substr(i), onBaseHit);
+        }
         if (alternations) addAlternated(i);
         if (user) {
             user->ForEachPrefixOf(reading.substr(i), [&](std::size_t length, const JapaneseUserDictionary::Entry& entry) {
@@ -571,22 +583,24 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
                 add(std::move(numeral));
             }
         }
-        Node single;
-        single.begin = static_cast<std::uint32_t>(i);
-        single.end = static_cast<std::uint32_t>(i + 1);
-        single.left = single.right = unknown;
-        single.cost = kUnknownCharacterCost;
-        add(std::move(single));
-        if (codes[i] == 0 && (i == 0 || codes[i - 1] != 0)) {
-            std::size_t end = i;
-            while (end < n && codes[end] == 0 && (end == i || !fixedBoundary[end])) ++end;
-            if (end - i > 1) {
-                Node run;
-                run.begin = static_cast<std::uint32_t>(i);
-                run.end = static_cast<std::uint32_t>(end);
-                run.left = run.right = unknown;
-                run.cost = kUnknownRunCost;
-                add(std::move(run));
+        if (includeUnknown) {
+            Node single;
+            single.begin = static_cast<std::uint32_t>(i);
+            single.end = static_cast<std::uint32_t>(i + 1);
+            single.left = single.right = unknown;
+            single.cost = kUnknownCharacterCost;
+            add(std::move(single));
+            if (codes[i] == 0 && (i == 0 || codes[i - 1] != 0)) {
+                std::size_t end = i;
+                while (end < n && codes[end] == 0 && (end == i || !fixedBoundary[end])) ++end;
+                if (end - i > 1) {
+                    Node run;
+                    run.begin = static_cast<std::uint32_t>(i);
+                    run.end = static_cast<std::uint32_t>(end);
+                    run.left = run.right = unknown;
+                    run.cost = kUnknownRunCost;
+                    add(std::move(run));
+                }
             }
         }
     }
@@ -1950,48 +1964,72 @@ JapaneseConverter::LatticeExport JapaneseConverter::ExportLattice(std::wstring_v
 
 std::optional<PhraseCandidate> JapaneseConverter::Best(std::wstring_view reading, std::uint16_t context,
                                                       const JapaneseUserDictionary* user) const {
+    BestScratch scratch;
+    return Best(reading, context, user, scratch);
+}
+
+std::optional<PhraseCandidate> JapaneseConverter::Best(std::wstring_view reading, std::uint16_t context,
+                                                      const JapaneseUserDictionary* user, BestScratch& scratch,
+                                                      bool coreOnly) const {
     const std::size_t n = reading.size();
     if (n == 0) return std::nullopt;
-    const ReadingCodes codes = dictionary_.Encode(reading);
-    const std::vector<bool> noBoundary(n + 1, false);
-    // Quick on purpose: the language model is left out.
-    Lattice lattice = BuildLattice(dictionary_, codes, noBoundary, reading, nullptr, user,
-                                         number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, compounds_, compoundCost_,
-                                         notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
-                                         alternations_ && alternationsOn_ ? &*alternations_ : nullptr);
+    dictionary_.EncodeInto(reading, scratch.codes);
+    scratch.noBoundary.assign(n + 1, false);
+    // Quick on purpose: the language model, compound bonuses and unknown
+    // character nodes are left out (Best uses known/user words with connection
+    // + node costs only).
+    Lattice lattice = BuildLattice(dictionary_, scratch.codes, scratch.noBoundary, reading, nullptr, user,
+                                   number_ ? &*number_ : nullptr, &counters_, letters_ ? &*letters_ : nullptr, nullptr, 0,
+                                   notation_, notationLevel_, notationCost_, unusualReadings_, unusualCost_, archaicCost_,
+                                   alternations_ && alternationsOn_ ? &*alternations_ : nullptr, coreOnly,
+                                   /*includeUnknown=*/false);
     const auto& nodes = lattice.nodes;
-    std::vector<std::int64_t> best(nodes.size(), kInfinity);
-    std::vector<int> previous(nodes.size(), -1);
+    scratch.best.assign(nodes.size(), kInfinity);
+    scratch.previous.assign(nodes.size(), -1);
+    std::size_t maxReach = 0;
+    for (const int k : lattice.beginningAt[0]) {
+        const Node& node = nodes[k];
+        if (!node.known && !node.user) continue;
+        scratch.best[k] = node.cost + matrix_.Cost(context, node.left);
+        if (node.end > maxReach) maxReach = node.end;
+    }
+    if (maxReach == 0) return std::nullopt;
     // Because Best() has no language-model pair terms, transitions depend only
-    // on (nodes[p].right, nodes[k].left). Collapse endingAt[i] by rightId and
-    // memoize the best predecessor per leftId using generation stamps for exact
-    // Viterbi in O(uniqueRight * uniqueLeft).
-    struct BestRight {
-        std::uint16_t right;
-        std::int64_t cost;
-        int node;
-    };
-    const std::size_t matrixSize = std::max<std::size_t>(matrix_.Size(), static_cast<std::size_t>(dictionary_.UnknownId()) + 1);
-    std::vector<BestRight> bestRight;
-    std::vector<std::uint32_t> rightGen(matrixSize, 0), leftGen(matrixSize, 0), rightSlot(matrixSize, 0);
-    std::vector<std::int64_t> leftBestCost(matrixSize, kInfinity);
-    std::vector<int> leftBestPrev(matrixSize, -1);
-    std::uint32_t gen = 0;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (i == 0) {
-            for (const int k : lattice.beginningAt[0]) {
-                const Node& node = nodes[k];
-                if (!node.known && !node.user) continue;
-                best[k] = node.cost + matrix_.Cost(context, node.left);
-            }
-            continue;
-        }
+    // on (nodes[p].right, nodes[k].left). Collapse endingAt[i] by rightId,
+    // prune dominated predecessors, and scan connection.bin row-by-row.
+    const std::uint32_t matrixDim = matrix_.Size();
+    const std::size_t matrixSize = std::max<std::size_t>(matrixDim, static_cast<std::size_t>(dictionary_.UnknownId()) + 1);
+    const std::int64_t maxConnCost = matrix_.MaxInBoundsCost();
+    const int connScale = matrix_.Scale();
+    if (scratch.rightGen.size() < matrixSize || scratch.gen > 0xFFFF0000u) {
+        scratch.rightGen.assign(matrixSize, 0);
+        scratch.leftGen.assign(matrixSize, 0);
+        scratch.rightSlot.assign(matrixSize, 0);
+        scratch.leftBestCost.assign(matrixSize, kInfinity);
+        scratch.leftBestPrev.assign(matrixSize, -1);
+        scratch.gen = 0;
+    }
+    auto& best = scratch.best;
+    auto& previous = scratch.previous;
+    auto& bestRight = scratch.bestRight;
+    auto& rightGen = scratch.rightGen;
+    auto& leftGen = scratch.leftGen;
+    auto& rightSlot = scratch.rightSlot;
+    auto& leftBestCost = scratch.leftBestCost;
+    auto& leftBestPrev = scratch.leftBestPrev;
+    auto& uniqueLefts = scratch.uniqueLefts;
+    auto& gen = scratch.gen;
+    for (std::size_t i = 1; i < n; ++i) {
+        if (i > maxReach) return std::nullopt;
+        if (lattice.beginningAt[i].empty() || lattice.endingAt[i].empty()) continue;
         bestRight.clear();
         ++gen;
+        std::int64_t minInBounds = kInfinity;
         for (const int p : lattice.endingAt[i]) {
             const std::int64_t bp = best[p];
             if (bp >= kInfinity) continue;
             const std::uint16_t r = nodes[p].right;
+            if (r < matrixDim && bp < minInBounds) minInBounds = bp;
             if (r < matrixSize) {
                 if (rightGen[r] == gen) {
                     auto& e = bestRight[rightSlot[r]];
@@ -2020,33 +2058,75 @@ std::optional<PhraseCandidate> JapaneseConverter::Best(std::wstring_view reading
             }
         }
         if (bestRight.empty()) continue;
+        const bool hasOobRight =
+            std::any_of(bestRight.begin(), bestRight.end(), [&](const BestScratch::BestRight& e) { return e.right >= matrixDim; });
+        if (minInBounds < kInfinity && !hasOobRight) {
+            const std::int64_t cutoff = minInBounds + maxConnCost;
+            std::size_t write = 0;
+            for (std::size_t ri = 0; ri < bestRight.size(); ++ri) {
+                if (bestRight[ri].cost <= cutoff) bestRight[write++] = bestRight[ri];
+            }
+            bestRight.resize(write);
+        }
         ++gen;
+        uniqueLefts.clear();
+        bool anyOobLeft = false;
         for (const int k : lattice.beginningAt[i]) {
             const Node& node = nodes[k];
             if (!node.known && !node.user) continue;
-            const std::uint16_t left = node.left;
-            std::int64_t inBest = kInfinity;
-            int inPrev = -1;
-            if (left < matrixSize && leftGen[left] == gen) {
-                inBest = leftBestCost[left];
-                inPrev = leftBestPrev[left];
+            if (node.left < matrixDim) {
+                if (leftGen[node.left] != gen) {
+                    leftGen[node.left] = gen;
+                    leftBestCost[node.left] = kInfinity;
+                    leftBestPrev[node.left] = -1;
+                    uniqueLefts.push_back(node.left);
+                }
             } else {
-                for (const auto& e : bestRight) {
-                    const std::int64_t c = e.cost + matrix_.Cost(e.right, left);
-                    if (c < inBest) {
-                        inBest = c;
-                        inPrev = e.node;
+                anyOobLeft = true;
+            }
+        }
+        if (!uniqueLefts.empty()) {
+            for (const auto& e : bestRight) {
+                if (const std::uint8_t* row = matrix_.CostRow(e.right)) {
+                    const std::int64_t base = e.cost;
+                    for (const std::uint16_t left : uniqueLefts) {
+                        const std::int64_t c = base + static_cast<std::int64_t>(row[left]) * connScale;
+                        if (c < leftBestCost[left]) {
+                            leftBestCost[left] = c;
+                            leftBestPrev[left] = e.node;
+                        }
+                    }
+                } else {
+                    const std::int64_t c = e.cost + ConnectionMatrix::kUnknownCost;
+                    for (const std::uint16_t left : uniqueLefts) {
+                        if (c < leftBestCost[left]) {
+                            leftBestCost[left] = c;
+                            leftBestPrev[left] = e.node;
+                        }
                     }
                 }
-                if (left < matrixSize) {
-                    leftGen[left] = gen;
-                    leftBestCost[left] = inBest;
-                    leftBestPrev[left] = inPrev;
+            }
+        }
+        std::int64_t oobBest = kInfinity;
+        int oobPrev = -1;
+        if (anyOobLeft) {
+            for (const auto& e : bestRight) {
+                const std::int64_t c = e.cost + ConnectionMatrix::kUnknownCost;
+                if (c < oobBest) {
+                    oobBest = c;
+                    oobPrev = e.node;
                 }
             }
+        }
+        for (const int k : lattice.beginningAt[i]) {
+            const Node& node = nodes[k];
+            if (!node.known && !node.user) continue;
+            const std::int64_t inBest = node.left < matrixDim ? leftBestCost[node.left] : oobBest;
+            const int inPrev = node.left < matrixDim ? leftBestPrev[node.left] : oobPrev;
             if (inBest < kInfinity) {
                 best[k] = inBest + node.cost;
                 previous[k] = inPrev;
+                if (node.end > maxReach) maxReach = node.end;
             }
         }
     }

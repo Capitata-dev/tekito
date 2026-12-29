@@ -26,8 +26,8 @@ bool JapaneseDictionary::Open(const std::filesystem::path& file) noexcept {
     reverse_ = chars_ = index_ = records_ = surfaces_ = nullptr;
     charCount_ = 0;
     firstRanges_.clear();
-    secondRanges_.clear();
-    secondStart_.clear();
+    charStride_ = 0;
+    secondFlat_.clear();
     oneCodeEach_ = false;
     recordsSize_ = surfaceUnits_ = 0;
     added_.reset();
@@ -82,8 +82,8 @@ bool JapaneseDictionary::Open(const std::filesystem::path& file) noexcept {
         RebuildChain();
     } catch (...) {
         firstRanges_.clear();
-        secondRanges_.clear();
-        secondStart_.clear();
+        charStride_ = 0;
+        secondFlat_.clear();
         addedChain_.clear();
     }
     return true;
@@ -100,10 +100,11 @@ void JapaneseDictionary::RebuildChain() {
 
 void JapaneseDictionary::MakeStartRanges() {
     firstRanges_.clear();
-    secondRanges_.clear();
-    secondStart_.clear();
+    charStride_ = 0;
+    secondFlat_.clear();
     std::vector<std::pair<std::uint32_t, std::uint32_t>> first(256, {0, 0});
-    std::vector<std::vector<SecondRange>> second(256);
+    const std::uint32_t stride = charCount_ + 1;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> second(static_cast<std::size_t>(stride) * stride, {0, 0});
     ReadingCodesView before;
     for (std::uint32_t record = 0; record < keyCount_; ++record) {
         const ReadingCodesView key = Key(record);
@@ -116,18 +117,14 @@ void JapaneseDictionary::MakeStartRanges() {
         auto& range = first[key[0]];
         if (range.first == range.second) range.first = record;
         range.second = record + 1;
-        if (key.size() < 2) continue;
-        auto& seconds = second[key[0]];
-        if (seconds.empty() || seconds.back().code != key[1]) seconds.push_back({key[1], record, record});
-        seconds.back().end = record + 1;
+        if (key.size() < 2 || key[0] >= stride || key[1] >= stride) continue;
+        auto& r2 = second[static_cast<std::size_t>(key[0]) * stride + key[1]];
+        if (r2.first == r2.second) r2.first = record;
+        r2.second = record + 1;
     }
-    secondStart_.reserve(257);
-    for (std::size_t code = 0; code < 256; ++code) {
-        secondStart_.push_back(static_cast<std::uint32_t>(secondRanges_.size()));
-        secondRanges_.insert(secondRanges_.end(), second[code].begin(), second[code].end());
-    }
-    secondStart_.push_back(static_cast<std::uint32_t>(secondRanges_.size()));
     firstRanges_ = std::move(first);
+    charStride_ = stride;
+    secondFlat_ = std::move(second);
 }
 
 bool JapaneseDictionary::AddWords(const std::filesystem::path& file) {
@@ -149,13 +146,21 @@ bool JapaneseDictionary::AddWords(const std::filesystem::path& file) {
 }
 
 ReadingCodes JapaneseDictionary::Encode(std::wstring_view reading) const {
-    ReadingCodes codes(reading.size(), 0);
-    if (!reverse_) return codes;
+    ReadingCodes codes;
+    EncodeInto(reading, codes);
+    return codes;
+}
+
+void JapaneseDictionary::EncodeInto(std::wstring_view reading, ReadingCodes& out) const {
+    out.resize(reading.size());
+    if (!reverse_) {
+        std::fill(out.begin(), out.end(), std::uint8_t{0});
+        return;
+    }
     for (std::size_t i = 0; i < reading.size(); ++i) {
         const auto c = static_cast<std::uint32_t>(reading[i]);
-        codes[i] = c > 0xFFFF ? 0 : reverse_[c];
+        out[i] = c > 0xFFFF ? 0 : reverse_[c];
     }
-    return codes;
 }
 
 std::uint32_t JapaneseDictionary::RecordOffset(std::uint32_t record) const noexcept {
@@ -195,6 +200,46 @@ std::vector<std::pair<std::uint32_t, std::uint32_t>> JapaneseDictionary::PrefixR
     return ranges;
 }
 
+JapaneseDictionary::PrefixCursor JapaneseDictionary::NarrowPrefix(ReadingCodesView prefix) const {
+    PrefixCursor cursor;
+    const std::size_t totalDicts = 1 + addedChain_.size();
+    if (totalDicts > PrefixCursor::kMaxDicts || prefix.size() > 255) {
+        cursor.hasLonger = HasLongerPrefix(prefix);
+        return cursor;
+    }
+    cursor.dictCount = static_cast<std::uint8_t>(totalDicts);
+    cursor.prefixLen = static_cast<std::uint8_t>(prefix.size());
+    const auto fill = [&](std::size_t d, const JapaneseDictionary* dict) {
+        const auto [lo, hi] = dict->PrefixRange(prefix);
+        if (lo < hi && (hi - lo > 1 || dict->Key(lo).size() > prefix.size())) {
+            cursor.lo[d] = lo;
+            cursor.hi[d] = hi;
+            cursor.hasLonger = true;
+        }
+    };
+    fill(0, this);
+    for (std::size_t ai = 0; ai < addedChain_.size(); ++ai) fill(ai + 1, addedChain_[ai].dict);
+    return cursor;
+}
+
+JapaneseDictionary::PrefixCursor JapaneseDictionary::NarrowPrefixBase(ReadingCodesView prefix) const {
+    PrefixCursor cursor;
+    if (prefix.size() > 255) {
+        const auto [lo, hi] = PrefixRange(prefix);
+        cursor.hasLonger = lo < hi && (hi - lo > 1 || Key(lo).size() > prefix.size());
+        return cursor;
+    }
+    cursor.dictCount = 1;
+    cursor.prefixLen = static_cast<std::uint8_t>(prefix.size());
+    const auto [lo, hi] = PrefixRange(prefix);
+    if (lo < hi && (hi - lo > 1 || Key(lo).size() > prefix.size())) {
+        cursor.lo[0] = lo;
+        cursor.hi[0] = hi;
+        cursor.hasLonger = true;
+    }
+    return cursor;
+}
+
 bool JapaneseDictionary::HasLongerPrefix(ReadingCodesView codes) const {
     const auto has = [&](const JapaneseDictionary* dict) {
         const auto [lo, hi] = dict->PrefixRange(codes);
@@ -217,13 +262,9 @@ std::pair<std::uint32_t, std::uint32_t> JapaneseDictionary::PrefixRange(ReadingC
         depth = 1;
         if (lo < hi && codes.size() > 1) {
             if (codes[1] == 0) return {0, 0};
-            const auto begin = secondRanges_.begin() + secondStart_[codes[0]];
-            const auto end = secondRanges_.begin() + secondStart_[codes[0] + 1u];
-            const auto at = std::lower_bound(begin, end, codes[1],
-                                             [](const SecondRange& range, std::uint8_t code) { return range.code < code; });
-            if (at != end && at->code == codes[1]) {
-                lo = at->first;
-                hi = at->end;
+            if (codes[0] < charStride_ && codes[1] < charStride_) {
+                std::tie(lo, hi) = secondFlat_[static_cast<std::size_t>(codes[0]) * charStride_ + codes[1]];
+                if (lo == hi) return {0, 0};
             } else {
                 return {0, 0};
             }
@@ -231,6 +272,14 @@ std::pair<std::uint32_t, std::uint32_t> JapaneseDictionary::PrefixRange(ReadingC
         }
     }
     for (; depth < codes.size() && lo < hi; ++depth) {
+        if (hi - lo == 1) {
+            const auto key = Key(lo);
+            if (key.size() < codes.size()) return {0, 0};
+            for (std::size_t k = depth; k < codes.size(); ++k) {
+                if (codes[k] == 0 || key[k] != codes[k]) return {0, 0};
+            }
+            return {lo, hi};
+        }
         const std::uint8_t code = codes[depth];
         if (code == 0) return {0, 0};
         const auto codeAt = [&](std::uint32_t record) -> int {
@@ -242,10 +291,14 @@ std::pair<std::uint32_t, std::uint32_t> JapaneseDictionary::PrefixRange(ReadingC
             const std::uint32_t middle = first + (last - first) / 2;
             if (codeAt(middle) < code) first = middle + 1; else last = middle;
         }
-        std::uint32_t end = first, limit = hi;
-        while (end < limit) {
-            const std::uint32_t middle = end + (limit - end) / 2;
-            if (codeAt(middle) <= code) end = middle + 1; else limit = middle;
+        if (first == hi || codeAt(first) != code) return {0, 0};
+        std::uint32_t end = first + 1;
+        if (end < hi && codeAt(end) == code) {
+            std::uint32_t limit = hi;
+            while (end < limit) {
+                const std::uint32_t middle = end + (limit - end) / 2;
+                if (codeAt(middle) <= code) end = middle + 1; else limit = middle;
+            }
         }
         lo = first;
         hi = end;
@@ -351,11 +404,6 @@ bool ConnectionMatrix::Open(const std::filesystem::path& file) noexcept {
     rowBytes_ = rowBytes;
     size_ = matrixSize;
     return true;
-}
-
-int ConnectionMatrix::Cost(std::uint16_t previousRight, std::uint16_t nextLeft) const noexcept {
-    if (previousRight >= size_ || nextLeft >= size_) return kUnknownCost;
-    return costs_[1ull * previousRight * size_ + nextLeft] * static_cast<int>(scale_);
 }
 
 bool ConnectionMatrix::IsBoundary(std::uint16_t previousRight, std::uint16_t nextLeft) const noexcept {

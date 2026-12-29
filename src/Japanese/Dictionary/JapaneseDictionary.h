@@ -61,9 +61,21 @@ public:
 
     // A character the dictionary never uses becomes 0, which no key contains.
     [[nodiscard]] ReadingCodes Encode(std::wstring_view reading) const;
+    void EncodeInto(std::wstring_view reading, ReadingCodes& out) const;
     // Whether no two characters have the same code: a key's record then
     // names the one reading it is for.
     [[nodiscard]] bool OneCodeEachCharacter() const noexcept { return oneCodeEach_; }
+
+    // Pre-narrowed prefix state across this file and its added files, for
+    // repeated common-prefix searches that share a fixed leading prefix.
+    struct PrefixCursor {
+        static constexpr std::size_t kMaxDicts = 16;
+        std::uint32_t lo[kMaxDicts]{};
+        std::uint32_t hi[kMaxDicts]{};
+        std::uint8_t dictCount{0};
+        std::uint8_t prefixLen{0};
+        bool hasLonger{false};
+    };
 
     // For each key that is a prefix of `codes`, shortest first:
     // found(length, record).
@@ -73,7 +85,28 @@ public:
     // visits the key's words cheapest first across this file and every added
     // file without looking the key up again in the added files.
     template <typename Found>
-    void ForEachCommonPrefix(ReadingCodesView codes, Found&& found) const;
+    void ForEachCommonPrefix(ReadingCodesView codes, Found&& found) const {
+        ForEachCommonPrefix(codes, 1, std::forward<Found>(found));
+    }
+    template <typename Found>
+    void ForEachCommonPrefix(ReadingCodesView codes, std::size_t minLength, Found&& found) const;
+    // Narrows `prefix` across this file and every added file once, recording
+    // only ranges that contain keys strictly longer than `prefix`.
+    [[nodiscard]] PrefixCursor NarrowPrefix(ReadingCodesView prefix) const;
+    // Continues ForEachCommonPrefix from a pre-narrowed PrefixCursor on
+    // `fullCodes` (whose first `cursor.prefixLen` bytes equal `prefix`),
+    // visiting only matches with `length >= minLength` (and `> cursor.prefixLen`).
+    template <typename Found>
+    void ForEachCommonPrefixFrom(const PrefixCursor& cursor, ReadingCodesView fullCodes, std::size_t minLength,
+                                 Found&& found) const;
+    // Base-dictionary-only variants (skipping addedChain_): used for high-fanout
+    // typo-corrected probes while clean input still searches all loaded packs.
+    template <typename Found>
+    void ForEachCommonPrefixBase(ReadingCodesView codes, std::size_t minLength, Found&& found) const;
+    [[nodiscard]] PrefixCursor NarrowPrefixBase(ReadingCodesView prefix) const;
+    template <typename Found>
+    void ForEachCommonPrefixBaseFrom(const PrefixCursor& cursor, ReadingCodesView fullCodes, std::size_t minLength,
+                                     Found&& found) const;
     [[nodiscard]] std::optional<std::uint32_t> Find(ReadingCodesView codes) const;
     // Whether any key in this file or any added file starts with `codes` and is
     // strictly longer than `codes`.
@@ -100,7 +133,10 @@ public:
 private:
     [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> PrefixRange(ReadingCodesView codes) const;
     template <typename Found>
-    void SearchKeys(ReadingCodesView codes, Found&& found) const;
+    void SearchKeys(ReadingCodesView codes, Found&& found, std::size_t minLength = 1) const;
+    template <typename Found>
+    void SearchKeysFrom(std::uint32_t lo, std::uint32_t hi, std::size_t startDepth, ReadingCodesView codes,
+                        std::size_t minLength, Found&& found) const;
     [[nodiscard]] std::optional<std::uint32_t> FindKey(ReadingCodesView codes) const;
     // The words of one of this file's records; false if word() stopped.
     template <typename Visit>
@@ -143,16 +179,11 @@ private:
     // widest searches, a read of the file at each step). Made on opening
     // (MakeStartRanges); empty when the keys are not in order, and the
     // search then narrows them from all the keys.
-    struct SecondRange {
-        std::uint8_t code;
-        std::uint32_t first, end;
-    };
     void MakeStartRanges();
     std::vector<std::pair<std::uint32_t, std::uint32_t>> firstRanges_;
-    // secondRanges_[secondStart_[c] .. secondStart_[c + 1]): those after
-    // first code c, by second code.
-    std::vector<SecondRange> secondRanges_;
-    std::vector<std::uint32_t> secondStart_;
+    // Direct O(1) depth-2 lookup: secondFlat_[c0 * charStride_ + c1] = [first, end).
+    std::uint32_t charStride_{0};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> secondFlat_;
     bool oneCodeEach_{false};
 };
 
@@ -195,11 +226,11 @@ void JapaneseDictionary::CommonPrefixSearch(ReadingCodesView codes, Found&& foun
 }
 
 template <typename Found>
-void JapaneseDictionary::ForEachCommonPrefix(ReadingCodesView codes, Found&& found) const {
+void JapaneseDictionary::ForEachCommonPrefix(ReadingCodesView codes, std::size_t minLength, Found&& found) const {
     if (addedChain_.empty()) {
         SearchKeys(codes, [&](std::size_t length, std::uint32_t record) {
             found(length, record, [&](auto&& visit) { (void)VisitWords(record, visit); });
-        });
+        }, minLength);
         return;
     }
     struct Hit {
@@ -213,22 +244,25 @@ void JapaneseDictionary::ForEachCommonPrefix(ReadingCodesView codes, Found&& fou
         if (hitCount < hits.size() && length <= 255) {
             hits[hitCount++] = {static_cast<std::uint8_t>(length), 0, localRecord};
         }
-    });
+    }, minLength);
     for (std::size_t ai = 0; ai < addedChain_.size(); ++ai) {
         addedChain_[ai].dict->SearchKeys(codes, [&](std::size_t length, std::uint32_t localRecord) {
             if (hitCount < hits.size() && length <= 255) {
                 hits[hitCount++] = {static_cast<std::uint8_t>(length), static_cast<std::uint8_t>(ai + 1), localRecord};
             }
-        });
+        }, minLength);
     }
     if (hitCount == 0) return;
-    std::sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(hitCount), [](const Hit& a, const Hit& b) {
-        return a.length != b.length ? a.length < b.length : a.dictIndex < b.dictIndex;
-    });
+    if (hitCount > 1) {
+        std::sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(hitCount), [](const Hit& a, const Hit& b) {
+            return a.length != b.length ? a.length < b.length : a.dictIndex < b.dictIndex;
+        });
+    }
     const auto dictOf = [&](std::uint8_t idx) -> const JapaneseDictionary* {
         return idx == 0 ? this : addedChain_[idx - 1].dict;
     };
-    std::vector<DictionaryWord> merged;
+    std::array<DictionaryWord, 64> stackMerged;
+    std::vector<DictionaryWord> heapMerged;
     for (std::size_t g = 0; g < hitCount;) {
         std::size_t end = g + 1;
         while (end < hitCount && hits[end].length == hits[g].length) ++end;
@@ -241,18 +275,32 @@ void JapaneseDictionary::ForEachCommonPrefix(ReadingCodesView codes, Found&& fou
             found(length, record, [&](auto&& visit) { (void)dict->VisitWords(localRecord, visit); });
         } else {
             found(length, record, [&](auto&& visit) {
-                merged.clear();
+                std::size_t count = 0;
+                bool overflow = false;
                 for (std::size_t j = g; j < end; ++j) {
-                    dictOf(hits[j].dictIndex)
-                        ->VisitWords(hits[j].localRecord, [&](const DictionaryWord& w) { merged.push_back(w); });
+                    dictOf(hits[j].dictIndex)->VisitWords(hits[j].localRecord, [&](const DictionaryWord& w) {
+                        if (!overflow) {
+                            if (count < stackMerged.size()) {
+                                stackMerged[count++] = w;
+                            } else {
+                                heapMerged.assign(stackMerged.begin(), stackMerged.end());
+                                heapMerged.push_back(w);
+                                overflow = true;
+                            }
+                        } else {
+                            heapMerged.push_back(w);
+                        }
+                    });
                 }
-                std::stable_sort(merged.begin(), merged.end(),
+                DictionaryWord* data = overflow ? heapMerged.data() : stackMerged.data();
+                const std::size_t total = overflow ? heapMerged.size() : count;
+                std::stable_sort(data, data + total,
                                  [](const DictionaryWord& a, const DictionaryWord& b) { return a.cost < b.cost; });
-                for (const auto& entry : merged) {
-                    if constexpr (std::is_same_v<decltype(visit(entry)), bool>) {
-                        if (!visit(entry)) return;
+                for (std::size_t idx = 0; idx < total; ++idx) {
+                    if constexpr (std::is_same_v<decltype(visit(data[idx])), bool>) {
+                        if (!visit(data[idx])) return;
                     } else {
-                        visit(entry);
+                        visit(data[idx]);
                     }
                 }
             });
@@ -262,33 +310,172 @@ void JapaneseDictionary::ForEachCommonPrefix(ReadingCodesView codes, Found&& fou
 }
 
 template <typename Found>
-void JapaneseDictionary::SearchKeys(ReadingCodesView codes, Found&& found) const {
+void JapaneseDictionary::ForEachCommonPrefixFrom(const PrefixCursor& cursor, ReadingCodesView fullCodes,
+                                                 std::size_t minLength, Found&& found) const {
+    if (!cursor.hasLonger) return;
+    if (cursor.dictCount == 0) {
+        ForEachCommonPrefix(fullCodes, minLength, std::forward<Found>(found));
+        return;
+    }
+    const std::size_t effectiveMin = std::max<std::size_t>(minLength, static_cast<std::size_t>(cursor.prefixLen) + 1);
+    if (addedChain_.empty()) {
+        if (cursor.lo[0] < cursor.hi[0]) {
+            SearchKeysFrom(cursor.lo[0], cursor.hi[0], cursor.prefixLen, fullCodes, effectiveMin,
+                           [&](std::size_t length, std::uint32_t record) {
+                found(length, record, [&](auto&& visit) { (void)VisitWords(record, visit); });
+            });
+        }
+        return;
+    }
+    struct Hit {
+        std::uint8_t length;
+        std::uint8_t dictIndex;
+        std::uint32_t localRecord;
+    };
+    std::array<Hit, 512> hits;
+    std::size_t hitCount = 0;
+    if (cursor.lo[0] < cursor.hi[0]) {
+        SearchKeysFrom(cursor.lo[0], cursor.hi[0], cursor.prefixLen, fullCodes, effectiveMin,
+                       [&](std::size_t length, std::uint32_t localRecord) {
+            if (hitCount < hits.size() && length <= 255) {
+                hits[hitCount++] = {static_cast<std::uint8_t>(length), 0, localRecord};
+            }
+        });
+    }
+    for (std::size_t ai = 0; ai < addedChain_.size(); ++ai) {
+        const std::size_t d = ai + 1;
+        if (cursor.lo[d] >= cursor.hi[d]) continue;
+        addedChain_[ai].dict->SearchKeysFrom(cursor.lo[d], cursor.hi[d], cursor.prefixLen, fullCodes, effectiveMin,
+                                             [&](std::size_t length, std::uint32_t localRecord) {
+            if (hitCount < hits.size() && length <= 255) {
+                hits[hitCount++] = {static_cast<std::uint8_t>(length), static_cast<std::uint8_t>(d), localRecord};
+            }
+        });
+    }
+    if (hitCount == 0) return;
+    if (hitCount > 1) {
+        std::sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(hitCount), [](const Hit& a, const Hit& b) {
+            return a.length != b.length ? a.length < b.length : a.dictIndex < b.dictIndex;
+        });
+    }
+    const auto dictOf = [&](std::uint8_t idx) -> const JapaneseDictionary* {
+        return idx == 0 ? this : addedChain_[idx - 1].dict;
+    };
+    std::array<DictionaryWord, 64> stackMerged;
+    std::vector<DictionaryWord> heapMerged;
+    for (std::size_t g = 0; g < hitCount;) {
+        std::size_t end = g + 1;
+        while (end < hitCount && hits[end].length == hits[g].length) ++end;
+        const std::size_t length = hits[g].length;
+        const std::uint32_t base = hits[g].dictIndex == 0 ? 0 : addedChain_[hits[g].dictIndex - 1].recordBase;
+        const std::uint32_t record = base + hits[g].localRecord;
+        if (end - g == 1) {
+            const JapaneseDictionary* dict = dictOf(hits[g].dictIndex);
+            const std::uint32_t localRecord = hits[g].localRecord;
+            found(length, record, [&](auto&& visit) { (void)dict->VisitWords(localRecord, visit); });
+        } else {
+            found(length, record, [&](auto&& visit) {
+                std::size_t count = 0;
+                bool overflow = false;
+                for (std::size_t j = g; j < end; ++j) {
+                    dictOf(hits[j].dictIndex)->VisitWords(hits[j].localRecord, [&](const DictionaryWord& w) {
+                        if (!overflow) {
+                            if (count < stackMerged.size()) {
+                                stackMerged[count++] = w;
+                            } else {
+                                heapMerged.assign(stackMerged.begin(), stackMerged.end());
+                                heapMerged.push_back(w);
+                                overflow = true;
+                            }
+                        } else {
+                            heapMerged.push_back(w);
+                        }
+                    });
+                }
+                DictionaryWord* data = overflow ? heapMerged.data() : stackMerged.data();
+                const std::size_t total = overflow ? heapMerged.size() : count;
+                std::stable_sort(data, data + total,
+                                 [](const DictionaryWord& a, const DictionaryWord& b) { return a.cost < b.cost; });
+                for (std::size_t idx = 0; idx < total; ++idx) {
+                    if constexpr (std::is_same_v<decltype(visit(data[idx])), bool>) {
+                        if (!visit(data[idx])) return;
+                    } else {
+                        visit(data[idx]);
+                    }
+                }
+            });
+        }
+        g = end;
+    }
+}
+
+template <typename Found>
+void JapaneseDictionary::ForEachCommonPrefixBase(ReadingCodesView codes, std::size_t minLength, Found&& found) const {
+    SearchKeys(codes, [&](std::size_t length, std::uint32_t record) {
+        found(length, record, [&](auto&& visit) { (void)VisitWords(record, visit); });
+    }, minLength);
+}
+
+template <typename Found>
+void JapaneseDictionary::ForEachCommonPrefixBaseFrom(const PrefixCursor& cursor, ReadingCodesView fullCodes,
+                                                     std::size_t minLength, Found&& found) const {
+    if (!cursor.hasLonger) return;
+    if (cursor.dictCount == 0) {
+        ForEachCommonPrefixBase(fullCodes, minLength, std::forward<Found>(found));
+        return;
+    }
+    const std::size_t effectiveMin = std::max<std::size_t>(minLength, static_cast<std::size_t>(cursor.prefixLen) + 1);
+    if (cursor.lo[0] < cursor.hi[0]) {
+        SearchKeysFrom(cursor.lo[0], cursor.hi[0], cursor.prefixLen, fullCodes, effectiveMin,
+                       [&](std::size_t length, std::uint32_t record) {
+            found(length, record, [&](auto&& visit) { (void)VisitWords(record, visit); });
+        });
+    }
+}
+
+template <typename Found>
+void JapaneseDictionary::SearchKeys(ReadingCodesView codes, Found&& found, std::size_t minLength) const {
     std::uint32_t lo = 0;
     std::uint32_t hi = keyCount_;
     std::size_t depth = 0;
-    // The first two codes from the ranges made on opening.
+    // The first two codes from the O(1) direct tables made on opening.
     if (!firstRanges_.empty() && !codes.empty() && codes[0] != 0) {
         std::tie(lo, hi) = firstRanges_[codes[0]];
-        if (lo < hi && Key(lo).size() == 1) found(1, lo);
+        if (lo < hi && minLength <= 1 && Key(lo).size() == 1) found(1, lo);
         depth = 1;
         if (lo < hi && codes.size() > 1 && codes[1] != 0) {
-            const auto begin = secondRanges_.begin() + secondStart_[codes[0]];
-            const auto end = secondRanges_.begin() + secondStart_[codes[0] + 1u];
-            const auto at = std::lower_bound(begin, end, codes[1],
-                                             [](const SecondRange& range, std::uint8_t code) { return range.code < code; });
-            if (at != end && at->code == codes[1]) {
-                lo = at->first;
-                hi = at->end;
+            if (codes[0] < charStride_ && codes[1] < charStride_) {
+                std::tie(lo, hi) = secondFlat_[static_cast<std::size_t>(codes[0]) * charStride_ + codes[1]];
             } else {
                 hi = lo;
             }
-            if (lo < hi && Key(lo).size() == 2) found(2, lo);
+            if (lo < hi && minLength <= 2 && Key(lo).size() == 2) found(2, lo);
             depth = 2;
         }
     }
+    SearchKeysFrom(lo, hi, depth, codes, minLength, std::forward<Found>(found));
+}
+
+template <typename Found>
+void JapaneseDictionary::SearchKeysFrom(std::uint32_t lo, std::uint32_t hi, std::size_t depth, ReadingCodesView codes,
+                                        std::size_t minLength, Found&& found) const {
     // Keys in [lo, hi) share the first `depth` codes; narrow them to those
     // whose next code is codes[depth].
     for (; depth < codes.size() && lo < hi; ++depth) {
+        if (hi - lo == 1) {
+            const auto key = Key(lo);
+            if (key.size() <= codes.size() && key.size() >= minLength && key.size() > depth) {
+                bool match = true;
+                for (std::size_t k = depth; k < key.size(); ++k) {
+                    if (key[k] != codes[k] || codes[k] == 0) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) found(key.size(), lo);
+            }
+            return;
+        }
         const std::uint8_t code = codes[depth];
         if (code == 0) break;
         const auto codeAt = [&](std::uint32_t record) -> int {
@@ -300,14 +487,18 @@ void JapaneseDictionary::SearchKeys(ReadingCodesView codes, Found&& found) const
             const std::uint32_t middle = first + (last - first) / 2;
             if (codeAt(middle) < code) first = middle + 1; else last = middle;
         }
-        std::uint32_t end = first, limit = hi;
-        while (end < limit) {
-            const std::uint32_t middle = end + (limit - end) / 2;
-            if (codeAt(middle) <= code) end = middle + 1; else limit = middle;
+        if (first == hi || codeAt(first) != code) break;
+        std::uint32_t end = first + 1;
+        if (end < hi && codeAt(end) == code) {
+            std::uint32_t limit = hi;
+            while (end < limit) {
+                const std::uint32_t middle = end + (limit - end) / 2;
+                if (codeAt(middle) <= code) end = middle + 1; else limit = middle;
+            }
         }
         lo = first;
         hi = end;
-        if (lo < hi && Key(lo).size() == depth + 1) found(depth + 1, lo);
+        if (depth + 1 >= minLength && Key(lo).size() == depth + 1) found(depth + 1, lo);
     }
 }
 
@@ -429,7 +620,18 @@ public:
     [[nodiscard]] std::uint32_t Size() const noexcept { return size_; }
     // Right id of the previous word (0 = the start), left id of the next
     // (0 = the end).
-    [[nodiscard]] int Cost(std::uint16_t previousRight, std::uint16_t nextLeft) const noexcept;
+    [[nodiscard]] int Cost(std::uint16_t previousRight, std::uint16_t nextLeft) const noexcept {
+        if (previousRight >= size_ || nextLeft >= size_) return kUnknownCost;
+        return static_cast<int>(costs_[static_cast<std::size_t>(previousRight) * size_ + nextLeft]) *
+               static_cast<int>(scale_);
+    }
+    // Direct row pointer for row-major Viterbi scans (`previousRight < size_`).
+    [[nodiscard]] const std::uint8_t* CostRow(std::uint16_t previousRight) const noexcept {
+        return previousRight < size_ ? costs_ + static_cast<std::size_t>(previousRight) * size_ : nullptr;
+    }
+    [[nodiscard]] int Scale() const noexcept { return static_cast<int>(scale_); }
+    // Tight upper bound on Cost(r, l) for any in-bounds (r, l) pair.
+    [[nodiscard]] int MaxInBoundsCost() const noexcept { return 255 * static_cast<int>(scale_); }
     [[nodiscard]] bool IsBoundary(std::uint16_t previousRight, std::uint16_t nextLeft) const noexcept;
 
     // The cost of a pair the matrix does not know.

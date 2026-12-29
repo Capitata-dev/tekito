@@ -163,19 +163,22 @@ std::vector<std::pair<PhraseCandidate, std::wstring>> JapaneseComposer::SlipRead
     std::stable_sort(variants.begin(), variants.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
     std::vector<std::pair<PhraseCandidate, std::wstring>> found;  // with its kana
     std::vector<std::int64_t> slipCosts;
+    std::wstring kana;
+    JapaneseConverter::BestScratch scratch;
     for (const auto& [variant, cost] : variants) {
-        std::wstring kana;
-        bool readable = !variant.empty();
-        for (const auto& token : ReadRomaji(*table_, variant)) {
-            readable = readable && !token.leftover;
-            kana += token.kana;
-        }
-        if (!readable) continue;
+        if (variant.empty()) continue;
+        kana.clear();
+        std::size_t consumed = 0;
+        ReadRomajiReadable(*table_, variant, [&](std::size_t keyCount, std::wstring_view tokKana) {
+            consumed += keyCount;
+            kana.append(tokKana);
+        });
+        if (consumed != variant.size()) continue;
         kana = ApplyTypingStyle(std::move(kana));
         if (!skip.insert(kana).second) continue;
-        auto candidate = converter_->Best(kana, 0, userDictionary_);
+        auto candidate = converter_->Best(kana, 0, userDictionary_, scratch, /*coreOnly=*/true);
         if (candidate && !candidate->spellingCorrection && candidate->cost <= typedCost + kSlipMargin) {
-            found.emplace_back(std::move(*candidate), std::move(kana));
+            found.emplace_back(std::move(*candidate), kana);
             slipCosts.push_back(cost);
         }
     }
