@@ -243,10 +243,24 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
     // A slip in the keys was undone: English typed into it comes second.
     bool slipUndone = false;
     slipUndone_ = false;
-    // Keys that end in letters romaji left as they were (おk, っk) are meant
-    // so: no slip is undone to drop or change them.
-    const bool endsInLetters = !units_.empty() && !units_.back().ascii &&
-                               LeftoverLetters(ToFullWidthAscii(units_.back().kana)) > 0;
+    // Keep intentional trailing slang/single letters (おk, ありがとうk, っk, 草w,
+    // or short <=10-key inputs with no earlier leftover letters), while still
+    // allowing multi-phrase typo sentences ending in a stray consonant (e.g.
+    // okureur, arattat, okureter) to be corrected.
+    const bool lastHasLeftover = !units_.empty() && !units_.back().ascii &&
+                                 LeftoverLetters(ToFullWidthAscii(units_.back().kana)) > 0;
+    std::size_t earlierLeftoverUnits = 0;
+    for (std::size_t ui = 0; ui + 1 < units_.size(); ++ui) {
+        if (!units_[ui].ascii && LeftoverLetters(ToFullWidthAscii(units_[ui].kana)) > 0) {
+            ++earlierLeftoverUnits;
+        }
+    }
+    const std::wstring rawKeys = Keys(false);
+    const wchar_t lastKey = rawKeys.empty() ? L'\0' : rawKeys.back();
+    const bool endsInLetters =
+        lastHasLeftover &&
+        (MarksEnglish() || earlierLeftoverUnits >= 2 ||
+         (earlierLeftoverUnits == 0 && (lastKey == L'k' || lastKey == L'w' || rawKeys.size() <= 10)));
     cachedWholeReading_.clear();
     cachedWholeSentences_.clear();
     if (convert && converter_) {
@@ -254,19 +268,103 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
         // user allows auto-apply. Esc still goes back to what was typed.
         const bool wantWhole = reranker_ && (sentenceCheck_ || (AiReadsConversions() && aiJudge_)) && !reconverted_ &&
                                wholeSentences_ > 0;
+        double kcSlipCostNats = 0.0;
         if (auto conversion = slipAutoApply_ && keyConverter_ && !HasAscii() && !KanaTyped() && !endsInLetters
-                                  ? keyConverter_->Convert(Keys(false), context_, WordsWithEnglish(), userDictionary_)
+                                  ? keyConverter_->Convert(rawKeys, context_, WordsWithEnglish(), userDictionary_)
                                             : std::nullopt) {
             slipUndone = true;
+            kcSlipCostNats = conversion->slipCostNats;
             conversionReading_ = ApplyTypingStyle(std::move(conversion->reading));
             readingKeys_ = std::move(conversion->keyAt);
             for (auto& phrase : conversion->phrases) StyleKanaNumbers(phrase.candidates);
-            AddPhrases(std::move(conversion->phrases), conversionReading_);
+            // Rerank KeyConverter's top-K distinct slip readings with Tier-0
+            // (+ Tier-1 on close ties) when KeyConverter already fired.
+            if (reranker_ && reranker_->IsOpen() && !conversion->alternatives.empty()) {
+                struct KcCand {
+                    std::wstring reading;
+                    std::vector<std::size_t> keyAt;
+                    std::vector<Phrase> phrases;
+                    double slipCostNats{0.0};
+                    std::wstring sentence;
+                };
+                const auto sentenceTextOf = [](const std::vector<Phrase>& phr) {
+                    std::wstring text;
+                    for (const auto& p : phr) {
+                        if (!p.candidates.empty()) text += p.candidates.front().text;
+                    }
+                    return text;
+                };
+                std::vector<KcCand> cands;
+                std::vector<std::wstring> modelTexts;
+                std::vector<std::wstring> rawTexts;
+                cands.reserve(1 + conversion->alternatives.size());
+                std::wstring baseSent = sentenceTextOf(conversion->phrases);
+                if (!baseSent.empty()) {
+                    rawTexts.push_back(baseSent);
+                    modelTexts.push_back(ForSentenceModel(baseSent));
+                    cands.push_back({conversionReading_, readingKeys_, std::move(conversion->phrases),
+                                     kcSlipCostNats, std::move(baseSent)});
+                    for (auto& alt : conversion->alternatives) {
+                        std::wstring altReading = ApplyTypingStyle(std::move(alt.reading));
+                        auto altPhrases = ConvertReading(altReading, 0, context_, WordsWithEnglish(), false);
+                        std::wstring altSent = sentenceTextOf(altPhrases);
+                        if (altSent.empty() ||
+                            std::find(rawTexts.begin(), rawTexts.end(), altSent) != rawTexts.end()) {
+                            continue;
+                        }
+                        rawTexts.push_back(altSent);
+                        modelTexts.push_back(ForSentenceModel(altSent));
+                        cands.push_back({std::move(altReading), std::move(alt.keyAt), std::move(altPhrases),
+                                         alt.slipCostNats, std::move(altSent)});
+                    }
+                }
+                if (cands.size() >= 2) {
+                    const std::wstring ctx = RerankerContext();
+                    const auto lps = reranker_->LogProbabilities(modelTexts, ctx, &rerankerMemory_);
+                    if (lps.size() == cands.size()) {
+                        std::vector<double> scores(cands.size(), 0.0);
+                        std::vector<std::size_t> order(cands.size());
+                        for (std::size_t i = 0; i < cands.size(); ++i) {
+                            scores[i] = lps[i] - 1.0 * cands[i].slipCostNats + (i == 0 ? 0.5 : 0.0);
+                            order[i] = i;
+                        }
+                        std::stable_sort(order.begin(), order.end(),
+                                         [&](std::size_t a, std::size_t b) { return scores[a] > scores[b]; });
+                        if (spanReranker_ && spanReranker_->IsOpen() &&
+                            scores[order[0]] - scores[order[1]] < 2.0) {
+                            const std::size_t spanN = std::min<std::size_t>(2, order.size());
+                            std::vector<std::wstring> spanTexts;
+                            spanTexts.reserve(spanN);
+                            for (std::size_t j = 0; j < spanN; ++j) spanTexts.push_back(cands[order[j]].sentence);
+                            const auto span = spanReranker_->ScoreCandidates(spanTexts, ctx);
+                            if (span.ran && span.scores.size() == spanN) {
+                                for (std::size_t j = 0; j < spanN; ++j) {
+                                    scores[order[j]] += 0.8 * span.scores[j];
+                                }
+                            }
+                        }
+                        std::size_t bestIdx = 0;
+                        for (std::size_t i = 1; i < cands.size(); ++i) {
+                            if (scores[i] > scores[bestIdx]) bestIdx = i;
+                        }
+                        conversionReading_ = std::move(cands[bestIdx].reading);
+                        readingKeys_ = std::move(cands[bestIdx].keyAt);
+                        kcSlipCostNats = cands[bestIdx].slipCostNats;
+                        AddPhrases(std::move(cands[bestIdx].phrases), conversionReading_);
+                    } else {
+                        AddPhrases(std::move(cands[0].phrases), conversionReading_);
+                    }
+                } else if (!cands.empty()) {
+                    AddPhrases(std::move(cands[0].phrases), conversionReading_);
+                }
+            } else {
+                AddPhrases(std::move(conversion->phrases), conversionReading_);
+            }
         } else {
             AddPhrases(ConvertReading(reading, 0, context_, WordsWithEnglish(), wantWhole), reading);
         }
         if (slipAutoApply_ && slips_ && table_ && UndoesKanaSlips() && !HasAscii() && !KanaTyped() && !reconverted_ &&
-            !endsInLetters && !phrases_.empty() && FixSlips()) {
+            !endsInLetters && !phrases_.empty() && FixSlips(kcSlipCostNats)) {
             slipUndone = true;
             // Put right in the kana, not in its reading: Enter keeps it.
             slipUndone_ = true;
@@ -318,7 +416,15 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
     // Mix's Japanese chunks too, by the sentence model alone (its AI reads
     // the whole sentence on Enter), so that what Space shows is checked as
     // Japanese mode's is (何時ですか, not 何児ですか).
-    if (convert && reranker_ && (sentenceCheck_ || (AiReadsConversions() && aiJudge_)) && !reconverted_) CheckSentence();
+    if (convert && reranker_ && (sentenceCheck_ || (AiReadsConversions() && aiJudge_)) && !reconverted_) {
+        CheckSentence();
+        if (slipAutoApply_ && UndoesKanaSlips() && !HasAscii() && !KanaTyped() && !endsInLetters &&
+            spanReranker_ && spanReranker_->IsOpen() && table_ && phrases_.size() >= 2 &&
+            conversionReading_.size() <= 80 && TryNeuralSlipFix()) {
+            slipUndone_ = true;
+            CheckSentence();
+        }
+    }
     if (convert) ApplyNumberStyle();
     // What the sentence check, a whole text or the AI chose shows first in
     // its list, the others as they came: Space goes on from it.

@@ -1565,6 +1565,85 @@ std::vector<double> SentenceReranker::LogProbabilities(std::span<const std::wstr
     return Evaluate(sentences, context, memory, false);
 }
 
+std::vector<std::pair<std::size_t, double>> SentenceReranker::PieceSurprisals(std::wstring_view sentence,
+                                                                              std::wstring_view context,
+                                                                              Memory* memory) const {
+    std::vector<std::pair<std::size_t, double>> out;
+    if (!IsOpen() || !memory || memory->nodes_.empty() || memory->context_ != context) return out;
+    const std::wstring normalized = Normalized(sentence);
+    if (normalized.size() <= 1) return out;
+    std::vector<std::size_t> starts;
+    for (std::size_t i = 0; i < normalized.size(); ++i) {
+        starts.push_back(i);
+        if (normalized[i] >= 0xD800 && normalized[i] <= 0xDBFF && i + 1 < normalized.size() &&
+            normalized[i + 1] >= 0xDC00 && normalized[i + 1] <= 0xDFFF) {
+            ++i;
+        }
+    }
+    starts.push_back(normalized.size());
+    const std::size_t n = starts.size() - 1;
+    std::vector<Best> best(n + 1);
+    best[0].score = 0;
+    const std::wstring_view normalizedView(normalized);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (best[i].score == kNone) continue;
+        bool single = false;
+        for (std::size_t j = i + 1; j <= n && starts[j] - starts[i] <= longestPiece_; ++j) {
+            const auto found = pieces_.find(normalizedView.substr(starts[i], starts[j] - starts[i]));
+            if (found == pieces_.end()) continue;
+            single = single || j == i + 1;
+            const double score = best[i].score + found->second.score;
+            if (score > best[j].score) best[j] = {score, i, found->second.id, false};
+        }
+        if (!single) {
+            const double score = best[i].score + unknownScore_;
+            if (score > best[i + 1].score) best[i + 1] = {score, i, 0, true};
+        }
+    }
+    std::vector<std::size_t> path;
+    for (std::size_t at = n; at > 0; at = best[at].from) path.push_back(at);
+    std::reverse(path.begin(), path.end());
+    std::vector<std::pair<std::uint32_t, std::size_t>> pieces;
+    for (const std::size_t end : path) {
+        const Best& step = best[end];
+        // Subtract 1 for the leading ▁ injected by Normalized(), clamping at 0.
+        const std::size_t charEnd = starts[end] > 0 ? starts[end] - 1 : 0;
+        if (!step.unknown) {
+            pieces.emplace_back(step.id, charEnd);
+            continue;
+        }
+        const std::size_t begin = starts[step.from];
+        char32_t c = normalized[begin];
+        if (starts[end] - begin == 2) c = 0x10000 + ((c - 0xD800) << 10) + (normalized[begin + 1] - 0xDC00);
+        std::vector<std::uint8_t> utf8;
+        AppendUtf8(c, utf8);
+        for (const std::uint8_t b : utf8) pieces.emplace_back(bytePiece_[b], charEnd);
+    }
+    const auto& nodes = memory->nodes_;
+    std::size_t at = 0;
+    out.reserve(pieces.size());
+    for (const auto& [piece, charEnd] : pieces) {
+        std::size_t next = 0;
+        for (const std::size_t child : nodes[at].children) {
+            if (nodes[child].piece == piece) {
+                next = child;
+                break;
+            }
+        }
+        if (next == 0) {
+            out.clear();
+            return out;
+        }
+        if (nodes[next].scored) {
+            out.emplace_back(charEnd, nodes[next].edgeLogProb);
+        } else if (selfNormalized_ && nodes[at].state) {
+            out.emplace_back(charEnd, ScoreSelfNormalized(*nodes[at].state, piece));
+        }
+        at = next;
+    }
+    return out;
+}
+
 std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, std::size_t ranked,
                                      double penalty, std::wstring_view context,
                                      std::vector<std::pair<double, double>>* scored, Memory* memory) const {

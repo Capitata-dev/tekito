@@ -5636,6 +5636,38 @@ void TestMixPunctuationAndRegressionFixes(const RomajiTable& table, const MiniPa
     }
 }
 
+void TestSlipHandoffAndSurprisals(const RomajiTable& table, const MiniPack& pack) {
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    const tekito::japanese::KeyConverter keyConverter(pack.dictionary, pack.matrix, converter, table);
+    const auto conv = keyConverter.Convert(L"arigayougozaimasu");
+    Require(conv.has_value() && conv->slipCostNats > 0.0,
+            "KeyConverter reports positive slipCostNats when it repairs a slip");
+    for (const auto& alt : conv->alternatives) {
+        Require(!alt.reading.empty() && alt.reading != conv->reading,
+                "KeyConverter alternatives have distinct non-empty readings");
+        Require(alt.slipCostNats > 0.0, "KeyConverter alternatives carry positive slipCostNats");
+        Require(alt.latticeCost >= conv->latticeCost,
+                "KeyConverter backward A* alternatives are ordered >= winning pathCost[1]");
+    }
+    Require(conv->alternatives.size() <= 3, "KeyConverter caps alternatives at 3");
+
+    // Verify a multi-phrase typo ending in a stray non-k/w consonant is not blocked by endsInLetters.
+    tekito::japanese::JapaneseComposer composer(&table);
+    composer.SetConverter(&converter);
+    composer.SetKeyConverter(&keyConverter);
+    composer.SetSlipAutoApply(true);
+    Type(composer, L"arigatougozaimasut");
+    composer.Convert();
+    Require(composer.Preedit().find(L"ありがとう") != std::wstring::npos,
+            "longer typo sentence ending in a stray consonant can still be corrected");
+    composer.Clear();
+
+    tekito::japanese::SentenceReranker reranker;
+    tekito::japanese::SentenceReranker::Memory memory;
+    Require(reranker.PieceSurprisals(L"テスト", L"", &memory).empty(),
+            "PieceSurprisals returns empty safely when reranker is closed or uncached");
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -5694,6 +5726,7 @@ int main(int argc, char** argv) {
     TestAllFullWidth(*table, *pack);
     TestDisplayCurationAndJourneys(*table, *pack);
     TestMixPunctuationAndRegressionFixes(*table, *pack);
+    TestSlipHandoffAndSurprisals(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

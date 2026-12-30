@@ -592,25 +592,38 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
             }
             return false;
         };
+        const auto extractKanji = [](std::wstring_view s) {
+            std::wstring out;
+            for (const wchar_t c : s) {
+                if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005) out.push_back(c);
+            }
+            return out;
+        };
         struct SingleEdit {
             std::int64_t delta;
             std::size_t phrase;
             std::size_t pick;
+            bool distinctKanji;
         };
         std::vector<SingleEdit> singles;
         for (std::size_t i = 0; i < parts.size(); ++i) {
             const bool baseKanji = hasKanji(parts[i][0]);
+            const std::wstring baseKanjiStr = baseKanji ? extractKanji(parts[i][0]) : std::wstring{};
             const std::size_t maxPick = std::min<std::size_t>(parts[i].size(), kKanjiMaxPick);
             for (std::size_t p = 1; p < maxPick; ++p) {
                 // Beyond rank 2, reserve extra single-phrase slots for genuine
                 // kanji-bearing homophones rather than pure-kana fallbacks.
-                if (p >= kKanaMaxPick && baseKanji && !hasKanji(parts[i][p])) continue;
+                const bool candKanji = hasKanji(parts[i][p]);
+                if (p >= kKanaMaxPick && baseKanji && !candKanji) continue;
                 const std::int64_t d = deltas ? (*deltas)[i][p] : static_cast<std::int64_t>(1000 * p);
-                if (d <= kMaxExtraDelta) singles.push_back({d, i, p});
+                const bool distinct = baseKanji && candKanji && extractKanji(parts[i][p]) != baseKanjiStr;
+                if (d <= kMaxExtraDelta) singles.push_back({d, i, p, distinct});
             }
         }
-        std::stable_sort(singles.begin(), singles.end(),
-                         [](const SingleEdit& a, const SingleEdit& b) { return a.delta < b.delta; });
+        std::stable_sort(singles.begin(), singles.end(), [](const SingleEdit& a, const SingleEdit& b) {
+            if (a.distinctKanji != b.distinctKanji) return a.distinctKanji;
+            return a.delta < b.delta;
+        });
         std::vector<std::size_t> perPhraseAdded(parts.size(), 0);
         std::size_t extraAdded = 0;
         for (const auto& se : singles) {
@@ -625,6 +638,39 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                 picked.push_back(std::move(picks));
                 ++perPhraseAdded[se.phrase];
                 ++extraAdded;
+            }
+        }
+        // Same-stem repeated-homophone pairing: when the exact same 2+-kanji
+        // word appears in two phrases (e.g. 音量...音量 or 講師...講師) and
+        // both phrases offer the same alternative 2+-kanji homophone (e.g.
+        // 怨霊...怨霊), add a joint candidate swapping both together.
+        std::vector<std::wstring> baseK(parts.size());
+        for (std::size_t i = 0; i < parts.size(); ++i) baseK[i] = extractKanji(parts[i][0]);
+        std::size_t pairedAdded = 0;
+        for (std::size_t i = 0; i < parts.size() && pairedAdded < 2; ++i) {
+            if (baseK[i].size() < 2) continue;
+            for (std::size_t j = i + 1; j < parts.size() && pairedAdded < 2; ++j) {
+                if (baseK[j] != baseK[i]) continue;
+                const std::size_t maxPi = std::min<std::size_t>(parts[i].size(), 5);
+                const std::size_t maxPj = std::min<std::size_t>(parts[j].size(), 5);
+                for (std::size_t pi = 1; pi < maxPi && pairedAdded < 2; ++pi) {
+                    const std::wstring ki = extractKanji(parts[i][pi]);
+                    if (ki.size() < 2 || ki == baseK[i]) continue;
+                    for (std::size_t pj = 1; pj < maxPj && pairedAdded < 2; ++pj) {
+                        if (extractKanji(parts[j][pj]) != ki) continue;
+                        std::vector<std::size_t> picks(parts.size(), 0);
+                        picks[i] = pi;
+                        picks[j] = pj;
+                        std::wstring text;
+                        for (std::size_t k = 0; k < parts.size(); ++k) text += parts[k][picks[k]];
+                        if (std::find(sentences.begin(), sentences.end(), text) == sentences.end()) {
+                            sentences.push_back(std::move(text));
+                            picked.push_back(std::move(picks));
+                            ++pairedAdded;
+                        }
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1103,12 +1149,25 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                                  [&](std::size_t a, std::size_t b) { return tier0Scores[a] > tier0Scores[b]; });
                 const double bestTier0 = tier0Scores[order[0]];
                 bool escalate = (top1 - top2) < static_cast<double>(spanReranker_->EscalateMargin());
-                if (!escalate && !RerankerContext().empty()) {
+                if (!escalate) {
+                    const bool noCtx = RerankerContext().empty();
                     const float topLm = features[order[0]][kFeatureModel];
+                    const float lmFloor = noCtx ? (topLm + 1.2f) : (topLm - 0.4f);
+                    const auto extractKanji = [](std::wstring_view s) {
+                        std::wstring out;
+                        for (const wchar_t c : s) {
+                            if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005) {
+                                out.push_back(c);
+                            }
+                        }
+                        return out;
+                    };
+                    const std::wstring topKanji = noCtx ? extractKanji(lastCheckedSentences_.shown[order[0]]) : std::wstring{};
                     for (std::size_t i = 1; i < order.size() && i < maxSpanCands + 2; ++i) {
                         const std::size_t candIdx = order[i];
                         if (bestTier0 - tier0Scores[candIdx] > spanScoreCap) break;
-                        if (features[candIdx][kFeatureModel] >= topLm - 0.4f) {
+                        if (features[candIdx][kFeatureModel] >= lmFloor) {
+                            if (noCtx && extractKanji(lastCheckedSentences_.shown[candIdx]) == topKanji) continue;
                             escalate = true;
                             break;
                         }

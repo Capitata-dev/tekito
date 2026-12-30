@@ -762,7 +762,11 @@ protected:
                            bool overSlip = false) const;
     // The keys with their likeliest slips undone (SetKanaSlips), converted
     // in place of the phrases when that reads better; whether it did.
-    bool FixSlips();
+    // `currentSlipCostNats` > 0 when KeyConverter already undid a slip.
+    bool FixSlips(double currentSlipCostNats = 0.0);
+    // Surprisal-guided neural + bidirectional 70M slip recovery after
+    // CheckSentence() for clean-looking 1-slip typos missed by n-grams.
+    bool TryNeuralSlipFix();
     // `keys`, converted now to `current`, with their likeliest slips undone
     // when that reads better (FixSlips), converted with `context` and
     // `words`, after `preceding` text (`memory`: the sentence check's for
@@ -774,7 +778,8 @@ protected:
     };
     [[nodiscard]] std::optional<SlipFix> BestSlipFix(const std::wstring& keys, const std::vector<PhraseState>& current,
                                                      std::uint16_t context, const std::vector<std::wstring>& words,
-                                                     const std::wstring& preceding, SentenceReranker::Memory* memory);
+                                                     const std::wstring& preceding, SentenceReranker::Memory* memory,
+                                                     double currentSlipCostNats = 0.0);
     // `written`, with a capital when it starts a sentence (hello: Hello;
     // GitHub stays).
     [[nodiscard]] std::wstring EnglishAsWritten(std::wstring written) const;

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <queue>
 #include <set>
 #include <tuple>
 #include <unordered_set>
@@ -363,7 +364,6 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     paths[0].clear();
     paths[1].clear();
     auto& bestRight = sc.bestRight;
-    const std::size_t maxSlips = std::max<std::size_t>(1, n / kKeysPerSlip);
     const std::uint32_t matrixDim = matrix_.Size();
     const std::size_t matrixSize = std::max<std::size_t>(matrixDim, static_cast<std::size_t>(unknown) + 1);
     const std::int64_t maxConnCost = matrix_.MaxInBoundsCost();
@@ -648,6 +648,37 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     };
     std::vector<int> path = bestPath(false);
 
+    std::size_t maxSlips = std::max<std::size_t>(1, n / kKeysPerSlip);
+    if (!path.empty()) {
+        const std::size_t unknownKeys0 = static_cast<std::size_t>(
+            std::count_if(paths[0].begin(), paths[0].end(), [&](int k) { return nodes[k].kind == NodeKind::UnknownKey; }));
+        const bool hasUnkKana0 =
+            std::any_of(paths[0].begin(), paths[0].end(), [&](int k) { return nodes[k].kind == NodeKind::UnknownKana; });
+        bool hasMultiRepeat = false;
+        if (n >= 11 && n < 24) {
+            std::size_t repeatPairs = 0;
+            for (std::size_t i = 0; i + 1 < n; ++i) {
+                if (keys[i] >= L'a' && keys[i] <= L'z' && keys[i] == keys[i + 1]) {
+                    if (i + 2 < n && keys[i + 2] == keys[i]) {
+                        hasMultiRepeat = true;
+                        break;
+                    }
+                    if (std::wstring_view(L"bdfghjmrvwyz").find(keys[i]) != std::wstring_view::npos) {
+                        hasMultiRepeat = true;
+                        break;
+                    }
+                    if (std::wstring_view(L"aiueo").find(keys[i]) != std::wstring_view::npos) ++repeatPairs;
+                }
+            }
+            if (repeatPairs >= 2) hasMultiRepeat = true;
+        }
+        if (unknownKeys0 >= 1 && unknownKeys0 <= 2 && n >= 10 && n < 24) {
+            maxSlips = 2;
+        } else if (unknownKeys0 == 0 && n >= 11 && n < 24 && (hasUnkKana0 || hasMultiRepeat)) {
+            maxSlips = 2;
+        }
+    }
+
     // Words one slip away from the keys, the slip within the word. A slip
     // only changes the romaji from the unit before it (that unit may be an
     // n the next key decides), so the units before that are read once, from
@@ -847,13 +878,126 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
 
     // The corrected reading is converted as usual.
     KeyConversion result;
-    for (const int k : path) result.reading += nodeText(nodes[k]);
+    std::int64_t totalSlipCost = 0;
+    for (const int k : path) {
+        result.reading += nodeText(nodes[k]);
+        totalSlipCost += nodes[k].slip;
+    }
+    result.slipCostNats = static_cast<double>(totalSlipCost) / static_cast<double>(costs_.perNat);
+    result.latticeCost = pathCost[1];
     result.keyAt.assign(result.reading.size() + 1, std::wstring::npos);
     for (std::size_t offset = 0; const int k : path) {
         result.keyAt[offset] = nodes[k].begin;
         offset += nodes[k].textLen;
         result.keyAt[offset] = nodes[k].end;
     }
+
+    // Extract up to 3 runner-up distinct corrected readings via exact backward
+    // A* K-best over the already-computed forward DP tables `best[0]`/`best[1]`.
+    if (pathCost[1] < kInfinity) {
+        struct BackState {
+            std::int64_t f{0};
+            std::int64_t g{0};
+            int node{-1};
+            std::uint8_t layer{1};
+            std::uint8_t slips{0};
+            int parent{-1};
+        };
+        struct BackCmp {
+            bool operator()(const BackState& a, const BackState& b) const noexcept { return a.f > b.f; }
+        };
+        constexpr std::size_t kMaxAlts = 3;
+        constexpr std::size_t kMaxPops = 200;
+        constexpr std::size_t kMaxPushes = 1024;
+        const std::int64_t altLimit = pathCost[1] + 5000;
+        std::priority_queue<BackState, std::vector<BackState>, BackCmp> pq;
+        std::vector<BackState> expanded;
+        expanded.reserve(kMaxPops + 16);
+        std::unordered_set<std::wstring> seenReadings;
+        seenReadings.insert(result.reading);
+        std::size_t pushes = 0;
+        for (const int p : endingAt[n]) {
+            if (p >= static_cast<int>(best[1].size()) || best[1][p] >= kInfinity) continue;
+            if (nodes[p].kind == NodeKind::UnknownKey) continue;
+            const std::uint8_t pSlips = nodes[p].corrected ? 1 : 0;
+            if (pSlips > maxSlips) continue;
+            const std::int64_t g = matrix_.Cost(nodes[p].right, 0);
+            const std::int64_t f = best[1][p] + g;
+            if (f > altLimit) continue;
+            if (pushes++ >= kMaxPushes) break;
+            pq.push({f, g, p, 1, pSlips, -1});
+        }
+        std::size_t pops = 0;
+        std::vector<int> revNodes;
+        while (!pq.empty() && result.alternatives.size() < kMaxAlts && pops < kMaxPops) {
+            const BackState st = pq.top();
+            pq.pop();
+            if (st.f > altLimit) break;
+            ++pops;
+            const Node& cur = nodes[st.node];
+            if (cur.begin == 0) {
+                const bool layerOk = (st.layer == 1) ? cur.corrected : !cur.corrected;
+                if (!layerOk || st.slips == 0 || st.slips > maxSlips) continue;
+                revNodes.clear();
+                revNodes.push_back(st.node);
+                int pid = st.parent;
+                while (pid >= 0) {
+                    revNodes.push_back(expanded[pid].node);
+                    pid = expanded[pid].parent;
+                }
+                std::wstring altReading;
+                std::int64_t altSlipCost = 0;
+                bool ok = true;
+                for (const int k : revNodes) {
+                    if (nodes[k].kind == NodeKind::UnknownKey) {
+                        ok = false;
+                        break;
+                    }
+                    altReading += nodeText(nodes[k]);
+                    altSlipCost += nodes[k].slip;
+                }
+                if (!ok || altReading.empty() || !seenReadings.insert(altReading).second) continue;
+                std::vector<std::size_t> altKeyAt(altReading.size() + 1, std::wstring::npos);
+                for (std::size_t offset = 0; const int k : revNodes) {
+                    altKeyAt[offset] = nodes[k].begin;
+                    offset += nodes[k].textLen;
+                    altKeyAt[offset] = nodes[k].end;
+                }
+                result.alternatives.push_back({std::move(altReading), std::move(altKeyAt),
+                                               static_cast<double>(altSlipCost) / static_cast<double>(costs_.perNat),
+                                               st.f});
+                continue;
+            }
+            const int curIdx = static_cast<int>(expanded.size());
+            expanded.push_back(st);
+            const auto& ends = endingAt[cur.begin];
+            const auto tryPrevLayer = [&](std::uint8_t prevLayer, std::size_t endLimit) {
+                for (std::size_t ei = 0; ei < endLimit; ++ei) {
+                    const int prev = ends[ei];
+                    if (prev >= static_cast<int>(best[prevLayer].size()) || best[prevLayer][prev] >= kInfinity) continue;
+                    const Node& pn = nodes[prev];
+                    if (pn.kind == NodeKind::UnknownKey) continue;
+                    const std::uint8_t nextSlips = static_cast<std::uint8_t>(st.slips + (pn.corrected ? 1 : 0));
+                    if (nextSlips > maxSlips) continue;
+                    const std::int64_t nextG = st.g + cur.cost + matrix_.Cost(pn.right, cur.left);
+                    const std::int64_t nextF = best[prevLayer][prev] + nextG;
+                    if (nextF > altLimit) continue;
+                    if (pushes >= kMaxPushes) return;
+                    ++pushes;
+                    pq.push({nextF, nextG, prev, prevLayer, nextSlips, curIdx});
+                }
+            };
+            if (st.layer == 0) {
+                tryPrevLayer(0, cleanEndCount[cur.begin]);
+            } else if (cur.corrected) {
+                tryPrevLayer(0, cleanEndCount[cur.begin]);
+                if (st.slips < maxSlips) tryPrevLayer(1, ends.size());
+            } else {
+                tryPrevLayer(1, ends.size());
+            }
+        }
+    }
+
     if (phrases) result.phrases = converter_.Convert(result.reading, {}, context, contextWords, user);
     return result;
 }

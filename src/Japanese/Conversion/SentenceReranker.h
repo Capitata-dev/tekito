@@ -86,6 +86,13 @@ public:
     // added to; the same numbers as without it.
     [[nodiscard]] std::vector<double> LogProbabilities(std::span<const std::wstring> sentences,
                                                        std::wstring_view context = {}, Memory* memory = nullptr) const;
+    // Returns (utf16CharEndInNormalized, edgeLogProb) for pieces of `sentence`
+    // already evaluated in `memory` (zero transformer calls; returns empty on
+    // cache miss or context mismatch). Uses cached edgeLogProb when scored, or
+    // a single self-normalized dot product when the parent state is cached.
+    [[nodiscard]] std::vector<std::pair<std::size_t, double>> PieceSurprisals(std::wstring_view sentence,
+                                                                              std::wstring_view context = {},
+                                                                              Memory* memory = nullptr) const;
     // Which of `sentences` (likeliest first, as the converter ranks them)
     // to take: 0 keeps the first. Only the first Top() of the first
     // `ranked` are looked at; those after `ranked` (whole texts read with
