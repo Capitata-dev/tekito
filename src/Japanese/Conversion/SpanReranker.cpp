@@ -485,9 +485,9 @@ bool SpanReranker::OpenModel(const std::filesystem::path& modelPath) {
         scoringMode_ = SpanScoringMode::Symmetric;
         maxCandidates_ = 6;
         candidateScoreCap_ = 6.0f;
-        maxQueries_ = 0;
-        cadBeta_ = 0.8f;
-        cadCap_ = 3.5f;
+        maxQueries_ = 16;
+        cadBeta_ = 1.3f;
+        cadCap_ = 4.5f;
     }
 
     tokEmb_ = tokEmb;

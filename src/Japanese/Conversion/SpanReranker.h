@@ -188,8 +188,8 @@ private:
     float candidateScoreCap_{6.0f};
     std::size_t maxQueries_{16};  // caps worst-case multi-hunk/CAD tail latency (0 = unlimited)
     float lengthBonus_{0.0f};    // optional per-token ΔL adjustment (default 0.0)
-    float cadBeta_{0.8f};        // Context-Aware Decoding weight when context is present
-    float cadCap_{3.5f};         // per-candidate CAD clamp (nats)
+    float cadBeta_{1.3f};        // Context-Aware Decoding weight when context is present
+    float cadCap_{4.5f};         // per-candidate CAD clamp (nats)
     SpanScoringMode scoringMode_{SpanScoringMode::Symmetric};
 
     // Mapped weight pointers

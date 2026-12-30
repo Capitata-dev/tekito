@@ -495,8 +495,9 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     if (version_ >= kVersion2) {
         // Default Context-Aware Decoding contrast for TKRR v2 packs, capped to
         // prevent rare/OOV candidates with extreme no-context scores from
-        // receiving unbounded PMI bonuses.
-        cadBeta_ = 1.8f;
+        // receiving unbounded PMI bonuses. Balanced at 1.0 so Tier-0 provides
+        // moderate context lift without overriding Tier-1 bidirectional CAD.
+        cadBeta_ = 1.0f;
         cadCap_ = 4.5f;
         const auto backwardPath = packDirectory / L"backward.bin";
         std::error_code ec;
