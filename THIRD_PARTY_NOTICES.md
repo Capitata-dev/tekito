@@ -122,6 +122,13 @@ distillation from `llm-jp/llm-jp-3-440m` (Apache-2.0) and
 `sbintuitions/sarashina2.2-0.5b` (SB Intuitions Corp., MIT License). It holds
 no text from them.
 
+The bidirectional span reranker (the japanese-span pack, `ja-span-v1`) was
+fine-tuned from `sbintuitions/modernbert-ja-70m` (SB Intuitions Corp., MIT
+License) with offline logit distillation from `sbintuitions/modernbert-ja-310m`
+(SB Intuitions Corp., MIT License) on the same commercial-safe Japanese corpora
+listed above. It holds quantized weights and word pieces only, no text from
+them.
+
 ## The optional AI models
 
 Downloaded only when the user chooses AI:
