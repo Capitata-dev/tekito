@@ -85,12 +85,15 @@ void JapaneseLearningStore::Reorder(std::wstring_view reading, std::vector<Phras
 }
 
 std::vector<JapaneseLearningEntry> JapaneseLearningStore::StartingWith(std::wstring_view prefix,
-                                                                       std::size_t limit) const {
+                                                                       std::size_t limit,
+                                                                       bool includeExact) const {
     std::vector<JapaneseLearningEntry> found;
     if (prefix.empty()) return found;
     for (auto it = entries_.lower_bound(prefix); it != entries_.end() && it->first.starts_with(prefix); ++it) {
         const auto& entry = it->second;
-        if (entry.reading.size() > prefix.size() && entry.selections - 0.5 * entry.rejections > 0) {
+        const bool lenOk = includeExact ? (entry.reading.size() >= prefix.size())
+                                        : (entry.reading.size() > prefix.size());
+        if (entry.reading.starts_with(prefix) && lenOk && entry.selections - 0.5 * entry.rejections > 0) {
             found.push_back(entry);
         }
     }

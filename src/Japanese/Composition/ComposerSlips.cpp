@@ -49,7 +49,7 @@ std::optional<JapaneseComposer::SlipFix> JapaneseComposer::BestSlipFix(const std
     constexpr double kSlipCostWeight = 1.5;
     const auto found = slips_->Find(keys, *table_, slipTries, keyConverter_ ? keyConverter_->SlipCosts() : KeySlipCosts{});
     const auto passes = [&](const KanaSlips::Reading& reading) {
-        const double gate = kcFixed ? 2.5 : SlipGate(reading.edits.size());
+        const double gate = kcFixed ? 3.5 : SlipGate(reading.edits.size());
         return reading.score - found[0].score > gate;
     };
     if (found.size() < 2) return std::nullopt;
@@ -145,11 +145,14 @@ std::optional<JapaneseComposer::SlipFix> JapaneseComposer::BestSlipFix(const std
             const auto curLstm = slips_->NeuralLogProbabilities(std::span<const std::wstring>(&curKana, 1));
             if (!curLstm.empty()) currentKanaScore = curLstm[0];
         }
+        const bool cleanTyped = !kcFixed && LeftoverLetters(ToFullWidthAscii(conversionReading_)) == 0;
         double best = kcFixed
-                          ? (currentKanaScore + logProbabilities[0] - kSlipCostWeight * currentSlipCostNats + 1.5)
+                          ? (currentKanaScore + logProbabilities[0] - kSlipCostWeight * currentSlipCostNats + 3.0)
                           : (found[0].score + logProbabilities[0] + kSlipChannelMargin);
         chosen = tried.size();
         for (std::size_t i = 0; i < tried.size(); ++i) {
+            if (kcFixed && logProbabilities[i + 1] <= logProbabilities[0] + 2.0) continue;
+            if (cleanTyped && logProbabilities[i + 1] <= logProbabilities[0] + 2.5) continue;
             const double score = tried[i].kana + logProbabilities[i + 1] - kSlipCostWeight * tried[i].cost;
             if (score > best) {
                 best = score;
@@ -157,6 +160,12 @@ std::optional<JapaneseComposer::SlipFix> JapaneseComposer::BestSlipFix(const std
             }
         }
         if (chosen == tried.size()) return std::nullopt;
+        if (cleanTyped && spanReranker_ && spanReranker_->IsOpen() &&
+            logProbabilities[chosen + 1] - logProbabilities[0] < 5.5) {
+            const std::wstring pair[2] = {sentences[0], sentences[chosen + 1]};
+            const auto span = spanReranker_->ScoreCandidates(pair, preceding);
+            if (!span.ran || span.scores.size() != 2 || span.scores[1] < 0.5) return std::nullopt;
+        }
     }
     return SlipFix{std::move(tried[chosen].phrases), std::move(tried[chosen].reading), std::move(tried[chosen].keyAt)};
 }
@@ -461,7 +470,7 @@ bool JapaneseComposer::TryNeuralSlipFix() {
             if (consumed != editedWin.size()) continue;
             kanaBuf = ApplyTypingStyle(std::move(kanaBuf));
             if (kanaBuf.empty() || kanaBuf == baseWinKana) continue;
-            const double cNats = costs.Cost(edit.kind);
+            const double cNats = std::max(costs.Cost(edit.kind), 6.5);
             auto it = localBest.find(kanaBuf);
             if (it == localBest.end()) {
                 localBest.emplace(kanaBuf, LocalEdit{kanaBuf, cNats, 0.0});
@@ -597,7 +606,7 @@ bool JapaneseComposer::TryNeuralSlipFix() {
         const double d70 = span.scores[fi + 1];
         const double cost = cr.slipCostNats;
         const double net = 0.5 * dT0 + 0.5 * d70 - 1.0 * cost;
-        if (dT0 >= 4.0 && d70 >= 4.0 && net >= 2.2 && net > bestNet) {
+        if (dT0 >= 4.0 && d70 >= 4.0 && net >= 2.8 && net > bestNet) {
             bestNet = net;
             bestFinal = fi;
         }

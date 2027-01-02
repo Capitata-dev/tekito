@@ -269,6 +269,8 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
         const bool wantWhole = reranker_ && (sentenceCheck_ || (AiReadsConversions() && aiJudge_)) && !reconverted_ &&
                                wholeSentences_ > 0;
         double kcSlipCostNats = 0.0;
+        const bool typedClean = LeftoverLetters(ToFullWidthAscii(reading)) == 0;
+        auto typedReadingKeys = readingKeys_;
         if (auto conversion = slipAutoApply_ && keyConverter_ && !HasAscii() && !KanaTyped() && !endsInLetters
                                   ? keyConverter_->Convert(rawKeys, context_, WordsWithEnglish(), userDictionary_)
                                             : std::nullopt) {
@@ -279,13 +281,17 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
             for (auto& phrase : conversion->phrases) StyleKanaNumbers(phrase.candidates);
             // Rerank KeyConverter's top-K distinct slip readings with Tier-0
             // (+ Tier-1 on close ties) when KeyConverter already fired.
-            if (reranker_ && reranker_->IsOpen() && !conversion->alternatives.empty()) {
+            // When the typed input already reads 100% cleanly as kana, include
+            // the original typed reading as Candidate 0 so KeyConverter cannot
+            // silently overwrite a clean sentence without sentence-LM evidence.
+            if (reranker_ && reranker_->IsOpen() && (typedClean || !conversion->alternatives.empty())) {
                 struct KcCand {
                     std::wstring reading;
                     std::vector<std::size_t> keyAt;
                     std::vector<Phrase> phrases;
                     double slipCostNats{0.0};
                     std::wstring sentence;
+                    bool isTyped{false};
                 };
                 const auto sentenceTextOf = [](const std::vector<Phrase>& phr) {
                     std::wstring text;
@@ -297,64 +303,107 @@ void JapaneseComposer::BuildPhrasesFor(bool convert) {
                 std::vector<KcCand> cands;
                 std::vector<std::wstring> modelTexts;
                 std::vector<std::wstring> rawTexts;
-                cands.reserve(1 + conversion->alternatives.size());
+                cands.reserve((typedClean ? 2 : 1) + conversion->alternatives.size());
+                if (typedClean) {
+                    auto typedPhrases = ConvertReading(reading, 0, context_, WordsWithEnglish(), wantWhole);
+                    std::wstring typedSent = sentenceTextOf(typedPhrases);
+                    if (!typedSent.empty()) {
+                        rawTexts.push_back(typedSent);
+                        modelTexts.push_back(ForSentenceModel(typedSent));
+                        cands.push_back({reading, std::move(typedReadingKeys), std::move(typedPhrases), 0.0,
+                                         std::move(typedSent), true});
+                    }
+                }
                 std::wstring baseSent = sentenceTextOf(conversion->phrases);
-                if (!baseSent.empty()) {
+                if (!baseSent.empty() &&
+                    std::find(rawTexts.begin(), rawTexts.end(), baseSent) == rawTexts.end()) {
                     rawTexts.push_back(baseSent);
                     modelTexts.push_back(ForSentenceModel(baseSent));
                     cands.push_back({conversionReading_, readingKeys_, std::move(conversion->phrases),
-                                     kcSlipCostNats, std::move(baseSent)});
-                    for (auto& alt : conversion->alternatives) {
-                        std::wstring altReading = ApplyTypingStyle(std::move(alt.reading));
-                        auto altPhrases = ConvertReading(altReading, 0, context_, WordsWithEnglish(), false);
-                        std::wstring altSent = sentenceTextOf(altPhrases);
-                        if (altSent.empty() ||
-                            std::find(rawTexts.begin(), rawTexts.end(), altSent) != rawTexts.end()) {
-                            continue;
-                        }
-                        rawTexts.push_back(altSent);
-                        modelTexts.push_back(ForSentenceModel(altSent));
-                        cands.push_back({std::move(altReading), std::move(alt.keyAt), std::move(altPhrases),
-                                         alt.slipCostNats, std::move(altSent)});
+                                     kcSlipCostNats, std::move(baseSent), false});
+                }
+                for (auto& alt : conversion->alternatives) {
+                    std::wstring altReading = ApplyTypingStyle(std::move(alt.reading));
+                    auto altPhrases = ConvertReading(altReading, 0, context_, WordsWithEnglish(), false);
+                    std::wstring altSent = sentenceTextOf(altPhrases);
+                    if (altSent.empty() ||
+                        std::find(rawTexts.begin(), rawTexts.end(), altSent) != rawTexts.end()) {
+                        continue;
                     }
+                    rawTexts.push_back(altSent);
+                    modelTexts.push_back(ForSentenceModel(altSent));
+                    cands.push_back({std::move(altReading), std::move(alt.keyAt), std::move(altPhrases),
+                                     alt.slipCostNats, std::move(altSent), false});
                 }
                 if (cands.size() >= 2) {
+                    const bool hasTypedBase = typedClean && cands[0].isTyped;
                     const std::wstring ctx = RerankerContext();
                     const auto lps = reranker_->LogProbabilities(modelTexts, ctx, &rerankerMemory_);
                     if (lps.size() == cands.size()) {
+                        const std::size_t firstSlip = hasTypedBase ? 1 : 0;
                         std::vector<double> scores(cands.size(), 0.0);
-                        std::vector<std::size_t> order(cands.size());
-                        for (std::size_t i = 0; i < cands.size(); ++i) {
-                            scores[i] = lps[i] - 1.0 * cands[i].slipCostNats + (i == 0 ? 0.5 : 0.0);
-                            order[i] = i;
+                        std::vector<std::size_t> slipOrder;
+                        slipOrder.reserve(cands.size() - firstSlip);
+                        for (std::size_t i = firstSlip; i < cands.size(); ++i) {
+                            scores[i] = lps[i] - 1.0 * cands[i].slipCostNats + (i == firstSlip ? 0.5 : 0.0);
+                            slipOrder.push_back(i);
                         }
-                        std::stable_sort(order.begin(), order.end(),
+                        std::stable_sort(slipOrder.begin(), slipOrder.end(),
                                          [&](std::size_t a, std::size_t b) { return scores[a] > scores[b]; });
-                        if (spanReranker_ && spanReranker_->IsOpen() &&
-                            scores[order[0]] - scores[order[1]] < 2.0) {
-                            const std::size_t spanN = std::min<std::size_t>(2, order.size());
-                            std::vector<std::wstring> spanTexts;
-                            spanTexts.reserve(spanN);
-                            for (std::size_t j = 0; j < spanN; ++j) spanTexts.push_back(cands[order[j]].sentence);
+                        if (slipOrder.size() >= 2 && spanReranker_ && spanReranker_->IsOpen() &&
+                            scores[slipOrder[0]] - scores[slipOrder[1]] < 2.0) {
+                            const std::wstring spanTexts[2] = {cands[slipOrder[0]].sentence,
+                                                               cands[slipOrder[1]].sentence};
                             const auto span = spanReranker_->ScoreCandidates(spanTexts, ctx);
-                            if (span.ran && span.scores.size() == spanN) {
-                                for (std::size_t j = 0; j < spanN; ++j) {
-                                    scores[order[j]] += 0.8 * span.scores[j];
-                                }
+                            if (span.ran && span.scores.size() == 2) {
+                                scores[slipOrder[0]] += 0.8 * span.scores[0];
+                                scores[slipOrder[1]] += 0.8 * span.scores[1];
                             }
                         }
-                        std::size_t bestIdx = 0;
-                        for (std::size_t i = 1; i < cands.size(); ++i) {
-                            if (scores[i] > scores[bestIdx]) bestIdx = i;
+                        std::size_t bestSlip = slipOrder[0];
+                        for (std::size_t i = firstSlip; i < cands.size(); ++i) {
+                            if (scores[i] > scores[bestSlip]) bestSlip = i;
+                        }
+                        std::size_t bestIdx = bestSlip;
+                        if (hasTypedBase) {
+                            // KeyConverter already paid slipCostNats + keepTypedBy;
+                            // compare against clean Candidate 0 without double-charging.
+                            const double dT0 = lps[bestSlip] - lps[0];
+                            if (dT0 < 2.2) {
+                                bestIdx = 0;
+                            } else if (dT0 < 4.5 && spanReranker_ && spanReranker_->IsOpen()) {
+                                const std::wstring confirmTexts[2] = {cands[0].sentence, cands[bestSlip].sentence};
+                                const auto confirm = spanReranker_->ScoreCandidates(confirmTexts, ctx);
+                                bestIdx = (confirm.ran && confirm.scores.size() == 2 && confirm.scores[1] >= 0.5)
+                                              ? bestSlip
+                                              : 0;
+                            }
+                        }
+                        if (hasTypedBase && bestIdx == 0) {
+                            slipUndone = false;
+                            kcSlipCostNats = 0.0;
+                        } else {
+                            kcSlipCostNats = cands[bestIdx].slipCostNats;
                         }
                         conversionReading_ = std::move(cands[bestIdx].reading);
                         readingKeys_ = std::move(cands[bestIdx].keyAt);
-                        kcSlipCostNats = cands[bestIdx].slipCostNats;
                         AddPhrases(std::move(cands[bestIdx].phrases), conversionReading_);
+                    } else if (hasTypedBase) {
+                        slipUndone = false;
+                        kcSlipCostNats = 0.0;
+                        conversionReading_ = std::move(cands[0].reading);
+                        readingKeys_ = std::move(cands[0].keyAt);
+                        AddPhrases(std::move(cands[0].phrases), conversionReading_);
                     } else {
                         AddPhrases(std::move(cands[0].phrases), conversionReading_);
                     }
                 } else if (!cands.empty()) {
+                    if (cands[0].isTyped) {
+                        slipUndone = false;
+                        kcSlipCostNats = 0.0;
+                        conversionReading_ = std::move(cands[0].reading);
+                        readingKeys_ = std::move(cands[0].keyAt);
+                    }
                     AddPhrases(std::move(cands[0].phrases), conversionReading_);
                 }
             } else {

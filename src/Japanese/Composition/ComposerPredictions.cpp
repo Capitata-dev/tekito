@@ -35,16 +35,26 @@ void JapaneseComposer::UpdatePredictions() {
         if (reading.empty() || !table_) return;
         const auto nextKanas = table_->OutputsStartingWith(pending_);
         if (nextKanas.empty()) return;
-        std::vector<Prediction> learned;
+        std::vector<JapaneseLearningEntry> learnedEntries;
         std::vector<Prediction> dict;
         for (const auto& kana : nextKanas) {
             const std::wstring prefix = reading + kana;
             if (prefix.size() < 2) continue;
             if (learning_) {
-                for (auto& entry : learning_->StartingWith(prefix, kPredictions)) {
-                    const bool seen = std::any_of(learned.begin(), learned.end(),
-                                                  [&](const Prediction& p) { return p.text == entry.surface; });
-                    if (!seen) learned.push_back({std::move(entry.reading), std::move(entry.surface), 0});
+                for (auto& entry : learning_->StartingWith(prefix, kPredictions, /*includeExact=*/true)) {
+                    const auto existing = std::find_if(learnedEntries.begin(), learnedEntries.end(),
+                                                       [&](const JapaneseLearningEntry& e) {
+                                                           return e.surface == entry.surface;
+                                                       });
+                    if (existing == learnedEntries.end()) {
+                        learnedEntries.push_back(std::move(entry));
+                    } else {
+                        const double pa = entry.selections - 0.5 * entry.rejections;
+                        const double pb = existing->selections - 0.5 * existing->rejections;
+                        if (pa > pb || (pa == pb && entry.lastUsed > existing->lastUsed)) {
+                            *existing = std::move(entry);
+                        }
+                    }
                 }
             }
             if (converter_) {
@@ -53,12 +63,19 @@ void JapaneseComposer::UpdatePredictions() {
                 }
             }
         }
+        std::stable_sort(learnedEntries.begin(), learnedEntries.end(),
+                         [](const JapaneseLearningEntry& a, const JapaneseLearningEntry& b) {
+                             const double pa = a.selections - 0.5 * a.rejections;
+                             const double pb = b.selections - 0.5 * b.rejections;
+                             if (pa != pb) return pa > pb;
+                             return a.lastUsed > b.lastUsed;
+                         });
         std::stable_sort(dict.begin(), dict.end(), [](const Prediction& a, const Prediction& b) {
             return a.cost < b.cost;
         });
-        for (auto& p : learned) {
+        for (auto& entry : learnedEntries) {
             if (predictions_.size() >= kPredictions) break;
-            predictions_.push_back(std::move(p));
+            predictions_.push_back({std::move(entry.reading), std::move(entry.surface), 0});
         }
         for (auto& p : dict) {
             if (predictions_.size() >= kPredictions) break;

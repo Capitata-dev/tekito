@@ -171,6 +171,8 @@ struct KeyConvScratch {
     std::vector<std::uint16_t> uniqueLefts;
     std::vector<std::int64_t> cleanFwd;
     std::vector<std::int64_t> cleanBack;
+    std::vector<std::uint16_t> prefixUnkKey;
+    std::vector<std::uint16_t> prefixUnkKana;
     std::wstring readKana;
     ReadingCodes readCodes;
     std::vector<std::size_t> readKeyAfter;
@@ -255,13 +257,39 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
     std::int64_t singleSlipLimit = kInfinity;
     auto& cleanFwd = sc.cleanFwd;
     auto& cleanBack = sc.cleanBack;
+    auto& prefixUnkKey = sc.prefixUnkKey;
+    auto& prefixUnkKana = sc.prefixUnkKana;
     const auto emitMatch = [&](std::size_t i, std::wstring_view kana, const std::size_t* keyAfter, bool corrected,
                                std::size_t shortest, std::int64_t slipCost, std::size_t length, std::uint32_t record,
-                               auto&& visitWords) {
+                               KeySlipKind slipKind, bool firstTwice, auto&& visitWords) {
         const std::size_t end = keyAfter[length];
         if (end == kNoKey || length < shortest) return;
+        std::int64_t effSlipCost = slipCost;
+        if (corrected && !firstTwice && !prefixUnkKey.empty()) {
+            const bool coversUnkKey = prefixUnkKey[end] > prefixUnkKey[i];
+            const bool coversUnkKana = prefixUnkKana[end] > prefixUnkKana[i];
+            if (!coversUnkKey) {
+                if (prefixUnkKey[n] > 0) {
+                    double nats = costs_.slips.Cost(slipKind);
+                    if (slipKind == KeySlipKind::Swapped && nats < 6.0) nats = 6.0;
+                    effSlipCost = static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * nats) *
+                                  costs_.earlyPercent / 100;
+                    if (!coversUnkKana) {
+                        // The sentence has an unreadable typo elsewhere; do not
+                        // piggyback a second edit onto an unrelated clean word span.
+                        effSlipCost += static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * 2.0);
+                    }
+                } else if (slipKind == KeySlipKind::Swapped && costs_.slips.Cost(slipKind) < 5.5) {
+                    const std::int64_t percent =
+                        costs_.earlyPercent +
+                        (costs_.latePercent - costs_.earlyPercent) * static_cast<std::int64_t>(i) /
+                            static_cast<std::int64_t>(n);
+                    effSlipCost = static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * 5.5) * percent / 100;
+                }
+            }
+        }
         const std::int64_t spanFloor = useSingleSlipBound && corrected ? (cleanFwd[i] + cleanBack[end]) : 0;
-        if (useSingleSlipBound && corrected && spanFloor + slipCost > singleSlipLimit) return;
+        if (useSingleSlipBound && corrected && spanFloor + effSlipCost > singleSlipLimit) return;
         if (corrected) {
             if (useFlatRecord) {
                 const std::uint64_t key = (static_cast<std::uint64_t>(record) << 24) |
@@ -275,38 +303,41 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
         const std::wstring_view piece = kana.substr(0, length);
         visitWords([&](const DictionaryWord& word) {
             const std::int64_t wCost =
-                word.cost + (word.spellingCorrection ? kSpellingCorrectionPenalty : 0) + slipCost;
+                word.cost + (word.spellingCorrection ? kSpellingCorrectionPenalty : 0) + effSlipCost;
             if (!useSingleSlipBound || !corrected || spanFloor + wCost <= singleSlipLimit) {
                 add(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(end), word.left, word.right,
-                    wCost, NodeKind::Japanese, piece, corrected, slipCost);
+                    wCost, NodeKind::Japanese, piece, corrected, effSlipCost);
             }
             return !corrected || ++forms < kCorrectedForms;
         });
     };
     const auto addWords = [&](std::size_t i, std::wstring_view kana, ReadingCodesView codes,
                               const std::size_t* keyAfter, bool corrected, std::size_t shortest,
-                              std::int64_t slipCost = 0) {
+                              std::int64_t slipCost = 0, KeySlipKind slipKind = KeySlipKind::NearKey,
+                              bool firstTwice = false) {
         if (corrected) {
             // Search the core dictionary for typo-corrected words so high-fanout
             // slip probes skip massive added proper-noun/title packs while Pass 1
             // clean lookup still recognizes every added pack word.
             dictionary_.ForEachCommonPrefixBase(codes, shortest,
                                                 [&](std::size_t length, std::uint32_t record, auto&& visitWords) {
-                emitMatch(i, kana, keyAfter, true, shortest, slipCost, length, record, visitWords);
+                emitMatch(i, kana, keyAfter, true, shortest, slipCost, length, record, slipKind, firstTwice,
+                          visitWords);
             });
         } else {
             dictionary_.ForEachCommonPrefix(codes, shortest,
                                             [&](std::size_t length, std::uint32_t record, auto&& visitWords) {
-                emitMatch(i, kana, keyAfter, false, shortest, slipCost, length, record, visitWords);
+                emitMatch(i, kana, keyAfter, false, shortest, slipCost, length, record, slipKind, firstTwice,
+                          visitWords);
             });
         }
     };
     const auto addWordsFrom = [&](std::size_t i, const JapaneseDictionary::PrefixCursor& cursor, std::wstring_view kana,
                                   ReadingCodesView codes, const std::size_t* keyAfter, std::size_t shortest,
-                                  std::int64_t slipCost) {
+                                  std::int64_t slipCost, KeySlipKind slipKind) {
         dictionary_.ForEachCommonPrefixBaseFrom(cursor, codes, shortest,
                                                 [&](std::size_t length, std::uint32_t record, auto&& visitWords) {
-            emitMatch(i, kana, keyAfter, true, shortest, slipCost, length, record, visitWords);
+            emitMatch(i, kana, keyAfter, true, shortest, slipCost, length, record, slipKind, false, visitWords);
         });
     };
     // The keys from `i` read as romaji, up to the first unit the table
@@ -647,6 +678,19 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
         return pathCost[1] < pathCost[0] ? paths[1] : paths[0];
     };
     std::vector<int> path = bestPath(false);
+    prefixUnkKey.assign(n + 1, 0);
+    prefixUnkKana.assign(n + 1, 0);
+    for (const int k : paths[0]) {
+        if (nodes[k].kind == NodeKind::UnknownKey) {
+            for (std::size_t p = nodes[k].begin; p < nodes[k].end && p < n; ++p) prefixUnkKey[p + 1] = 1;
+        } else if (nodes[k].kind == NodeKind::UnknownKana) {
+            for (std::size_t p = nodes[k].begin; p < nodes[k].end && p < n; ++p) prefixUnkKana[p + 1] = 1;
+        }
+    }
+    for (std::size_t p = 1; p <= n; ++p) {
+        prefixUnkKey[p] += prefixUnkKey[p - 1];
+        prefixUnkKana[p] += prefixUnkKana[p - 1];
+    }
 
     std::size_t maxSlips = std::max<std::size_t>(1, n / kKeysPerSlip);
     if (!path.empty()) {
@@ -811,7 +855,8 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
                     const std::int64_t slipCost =
                         firstTwice ? static_cast<std::int64_t>(static_cast<double>(costs_.perNat) * costs_.doubledFirstNats)
                                    : SlipCost(bounds[start], slip.kind);
-                    addWords(bounds[start], tailKana, tailCodes, tailKeyAfter.data(), true, shortest, slipCost);
+                    addWords(bounds[start], tailKana, tailCodes, tailKeyAfter.data(), true, shortest, slipCost,
+                             slip.kind, firstTwice);
                     if (start != from || !anyEarlier) continue;
                     // Earlier starts: append slip tail to prebuilt prefix once,
                     // resuming each earlier unit from its pre-narrowed PrefixCursor.
@@ -829,7 +874,7 @@ std::optional<KeyConversion> KeyConverter::Convert(std::wstring_view keys, std::
                         const std::size_t extra = fromOff - off;
                         addWordsFrom(bounds[earlier], cursor, std::wstring_view(fullKana).substr(off),
                                      ReadingCodesView(fullCodes).substr(off), fullKeyAfter.data() + off,
-                                     shortest + extra, SlipCost(bounds[earlier], slip.kind));
+                                     shortest + extra, SlipCost(bounds[earlier], slip.kind), slip.kind);
                     }
                 }
             }

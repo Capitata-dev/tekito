@@ -152,7 +152,10 @@ void JapaneseComposer::UpdateLive() {
     // committed kana reading (roughly half of all romaji keystrokes), skip
     // rebuilding the lattice unless the pending key turns the input into an
     // address/URL bypass or we are already showing an address.
-    if (preview_ && !phrases_.empty() && !phrases_.back().address && reading == conversionReading_ &&
+    if (preview_ && !phrases_.empty() && !phrases_.back().address &&
+        !(!phrases_.back().candidates.empty() &&
+          phrases_.back().candidates.front().kind == PhraseCandidate::Kind::English) &&
+        reading == conversionReading_ &&
         units_.size() == liveShownUnits_ && liveShownReading_ == reading && settledLength_ < reading.size()) {
         bool entersAddress = false;
         const std::size_t from = liveBreaks_.empty() ? 0 : liveBreaks_.back();
@@ -220,6 +223,34 @@ void JapaneseComposer::UpdateLive() {
         }
     }
     const std::wstring rest = reading.substr(settledLength_);
+    if (!HasAscii() && !KanaTyped() && !rest.empty() && settledLength_ < readingKeys_.size() &&
+        readingKeys_[settledLength_] != std::wstring::npos) {
+        const std::wstring restKeys = Keys(false).substr(readingKeys_[settledLength_]);
+        const std::wstring fullTail = restKeys + pending_;
+        const bool lowerLetters =
+            restKeys.size() >= 2 &&
+            std::all_of(fullTail.begin(), fullTail.end(), [](wchar_t c) { return c >= L'a' && c <= L'z'; });
+        if (lowerLetters) {
+            const bool hasRestLeftover = LeftoverLetters(ToFullWidthAscii(rest)) > 0;
+            const bool fullTailLoanword =
+                !pending_.empty() && fullTail.size() >= 3 && loanwords_ && !loanwords_->ForEnglish(fullTail, 1).empty();
+            const bool looksEnglish =
+                fullTailLoanword ||
+                (hasRestLeftover &&
+                 ((splitter_ && (splitter_->MayStartEnglishWord(fullTail) ||
+                                 splitter_->Judge(restKeys, 0, true, nullptr, {}, spacelessEnglish_).english)) ||
+                  (loanwords_ && !loanwords_->ForEnglish(restKeys, 1).empty())));
+            if (looksEnglish) {
+                PhraseState eng{settledLength_, rest.size(), {{restKeys, 0, PhraseCandidate::Kind::English, false}}};
+                phrases_.push_back(std::move(eng));
+                preview_ = true;
+                focus_ = phrases_.size() - 1;
+                listOpen_ = false;
+                RememberLiveShown();
+                return;
+            }
+        }
+    }
     std::vector<Phrase> converted;
     if (settledLength_ == 0) {
         if (auto sum = SumCandidates(reading); !sum.empty()) {

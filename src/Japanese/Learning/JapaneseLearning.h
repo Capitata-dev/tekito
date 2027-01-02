@@ -54,10 +54,11 @@ public:
         return Find(reading, surface) != nullptr;
     }
     bool Forget(std::wstring_view reading, std::wstring_view surface);
-    // What the user chose for readings that start with `prefix` and are
-    // longer, most preferred first.
+    // What the user chose for readings that start with `prefix` (and are
+    // longer, unless `includeExact` is true), most preferred first.
     [[nodiscard]] std::vector<JapaneseLearningEntry> StartingWith(std::wstring_view prefix,
-                                                                  std::size_t limit) const;
+                                                                  std::size_t limit,
+                                                                  bool includeExact = false) const;
 
     // Mix: the user took the chunk typed as `keys` as the other language
     // than the one offered first; how often, since the last time the other

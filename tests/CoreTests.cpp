@@ -669,6 +669,34 @@ void TestEnglishKeys() {
             "and a key taken out ends the word as a caret key does");
 }
 
+void TestFunctionKeyF9PassThrough() {
+    using namespace tekito::keys;
+    constexpr std::uint8_t kMods[] = {0, kShift, kCtrl, kAlt};
+    constexpr KeyState kPassThroughStates[] = {KeyState::Any, KeyState::Idle, KeyState::EnglishIdle,
+                                               KeyState::EnglishWord};
+    for (std::size_t preset = 0; preset < PresetCount(); ++preset) {
+        for (const Layout layout : {Layout::Japanese, Layout::Us}) {
+            const auto& keymap = PresetKeymap(preset, layout);
+            for (const std::uint8_t mod : kMods) {
+                const KeyChord f9{Key::F9, mod};
+                for (const KeyState st : kPassThroughStates) {
+                    Require(!keymap.Find(st, f9),
+                            "F9 must never be bound in Any/Idle/EnglishIdle/EnglishWord");
+                }
+                tekito::InputStateMachine idle;
+                Require(tekito::EnglishKeyActionFor(idle, f9, keymap) == tekito::EnglishKeyAction::Application,
+                        "F9 passes through to application when English Auto is idle");
+                tekito::InputStateMachine active;
+                active.BeginOrUpdate(L"raw", MakeCandidates(2));
+                const auto expectedActive =
+                    f9.IsShortcut() ? tekito::EnglishKeyAction::EndWord : tekito::EnglishKeyAction::Application;
+                Require(tekito::EnglishKeyActionFor(active, f9, keymap) == expectedActive,
+                        "F9 passes through to application when English Auto has a word");
+            }
+        }
+    }
+}
+
 // English typing on a document that is a string, the composition after it.
 class StringDocument final : public tekito::EnglishDocument {
 public:
@@ -4590,6 +4618,7 @@ int main() {
     TestFixedPageSize();
     TestShiftSpaceAndRestore();
     TestEnglishKeys();
+    TestFunctionKeyF9PassThrough();
     TestEnglishTyping();
     TestFullWidthTyping();
     TestUserDataRoot();

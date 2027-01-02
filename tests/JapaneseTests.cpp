@@ -5668,6 +5668,56 @@ void TestSlipHandoffAndSurprisals(const RomajiTable& table, const MiniPack& pack
             "PieceSurprisals returns empty safely when reranker is closed or uncached");
 }
 
+void TestCleanInputAndCompetitorFixes(const RomajiTable& table, const MiniPack& pack) {
+    // 1. Clean-input protection: KeyConverter leaves a clean readable Japanese
+    //    phrase untouched.
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    const tekito::japanese::KeyConverter keyConverter(pack.dictionary, pack.matrix, converter, table);
+    Require(!keyConverter.Convert(L"arigatougozaimasu").has_value(),
+            "KeyConverter does not rewrite clean readable Japanese input");
+
+    // 2. Learning-over-prediction priority including exact matches when a
+    //    romaji consonant is still pending (e.g. learned かんじ -> 幹事, typing kanj).
+    tekito::japanese::JapaneseLearningStore learning;
+    learning.RecordChoice(L"かんじ", L"幹事", L"漢字");
+    Require(learning.StartingWith(L"かんじ", 5, false).empty(),
+            "StartingWith without includeExact excludes exact match");
+    const auto withExact = learning.StartingWith(L"かんじ", 5, true);
+    Require(withExact.size() == 1 && withExact[0].surface == L"幹事",
+            "StartingWith with includeExact returns exact learned match");
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetLearning(&learning);
+        composer.SetPredictionEnabled(true);
+        Type(composer, L"kanj");
+        const auto preds = composer.Predictions();
+        Require(!preds.empty() && preds[0].text == L"幹事",
+                "exact learned entry beats dictionary predictions even on pending consonant");
+    }
+
+    // 3. Live conversion in Japanese mode keeps typed English words with
+    //    leftover letters unsplit instead of flickering into kanji phrases.
+    tekito::japanese::Loanwords loanwords;
+    if (loanwords.Open(tekito::PackDirectory(L"japanese-loanwords")) &&
+        loanwords.OpenEnglish(tekito::PackDirectory(L"japanese-english"))) {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetLoanwords(&loanwords);
+        composer.SetLiveConversion(true);
+        Type(composer, L"meeting");
+        RequireText(composer.Preedit(), L"meeting",
+                    "Japanese live conversion keeps English word unsplit");
+        Require(composer.CommitsOnCandidateClick(),
+                "Japanese live conversion does not split English word into multiple phrases");
+        // Pure Japanese romaji with no leftover letters still converts live.
+        composer.Clear();
+        Type(composer, L"kyouha");
+        Require(composer.Preedit() != L"kyouha",
+                "Japanese live conversion still converts clean Japanese romaji");
+    }
+}
+
 int main(int argc, char** argv) {
     const auto table = LoadTable();
     TestKanaText();
@@ -5727,6 +5777,7 @@ int main(int argc, char** argv) {
     TestDisplayCurationAndJourneys(*table, *pack);
     TestMixPunctuationAndRegressionFixes(*table, *pack);
     TestSlipHandoffAndSurprisals(*table, *pack);
+    TestCleanInputAndCompetitorFixes(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;
