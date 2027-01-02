@@ -22,6 +22,7 @@ namespace tekito::userdata {
     choices.altRightMode = settings.altRightMode;
     choices.switchModes = settings.switchModes;
     choices.switchOrder = settings.switchOrder;
+    choices.englishDownSelectsCandidate = settings.english.downSelectsCandidate;
     return choices;
 }
 

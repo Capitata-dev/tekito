@@ -293,16 +293,26 @@ std::optional<KeyCommand> TranslateKey(const JapaneseComposer& composer, const K
         if (!composing) return std::nullopt;
         return PassingOn();
     }
-    // With the list open, 1-9 choose from the first page, the one numbered.
-    if (key.digit >= 1 && key.digit <= 9 && composer.IsCandidateListOpen() && !key.Shift()) {
-        // In the columns, unnumbered, a digit stays with the list.
-        if (composer.FocusedSelection() >= std::max<std::size_t>(options.pageSize, 1)) return Make(Action::Nothing);
-        const auto* candidates = composer.FocusedCandidates();
-        const std::size_t index = static_cast<std::size_t>(key.digit - 1);
-        if (candidates && index < candidates->size()) {
-            auto command = Make(Action::SelectCandidate);
-            command.index = index;
-            return command;
+    // With the list active, 1-9 choose the numbered item (first page of
+    // conversion candidates, or predictions once stepped into them).
+    if (options.numberKeys && key.digit >= 1 && key.digit <= 9 && !key.Shift()) {
+        if (composer.IsCandidateListOpen()) {
+            // In the columns, unnumbered, a digit stays with the list.
+            if (composer.FocusedSelection() >= std::max<std::size_t>(options.pageSize, 1)) return Make(Action::Nothing);
+            const auto* candidates = composer.FocusedCandidates();
+            const std::size_t index = static_cast<std::size_t>(key.digit - 1);
+            if (candidates && index < candidates->size() && index < std::max<std::size_t>(options.pageSize, 1)) {
+                auto command = Make(Action::SelectCandidate);
+                command.index = index;
+                return command;
+            }
+        } else if (composer.IsTyping() && composer.ChosenPrediction().has_value()) {
+            const std::size_t index = static_cast<std::size_t>(key.digit - 1);
+            if (index < composer.Predictions().size()) {
+                auto command = Make(Action::ChooseRow);
+                command.index = index;
+                return command;
+            }
         }
     }
     if (IsCaretKey(chord.key)) {
@@ -468,15 +478,17 @@ ListPage ListPageOf(std::size_t index, std::size_t size, std::size_t pageSize) n
     return {start, std::min(grid, size - start), true, page + 1, pages};
 }
 
-CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pageSize) {
+CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pageSize, bool numberKeys) {
     pageSize = std::max<std::size_t>(pageSize, 1);
     CandidateList list;
     const auto& predictions = composer.Predictions();
     if (composer.IsTyping() && !predictions.empty()) {
         list.kind = CandidateList::Kind::Predictions;
+        const bool showNumbers = numberKeys && composer.ChosenPrediction().has_value();
         for (std::size_t i = 0; i < predictions.size(); ++i) {
             const std::wstring text = composer.AllFullWidth() ? ToFullWidth(predictions[i].text) : predictions[i].text;
-            list.rows.push_back({text, predictions[i].reading, static_cast<std::uint32_t>(i + 1)});
+            const std::uint32_t num = showNumbers && i < 9 ? static_cast<std::uint32_t>(i + 1) : 0;
+            list.rows.push_back({text, predictions[i].reading, num});
         }
         list.selected = composer.ChosenPrediction();
         list.count = list.rows.size();
@@ -486,15 +498,15 @@ CandidateList CandidateListFor(const JapaneseComposer& composer, std::size_t pag
     if (!composer.IsCandidateListOpen() || !candidates || candidates->empty()) return list;
     list.kind = CandidateList::Kind::Candidates;
     const std::wstring reading = composer.FocusedReading();
+    const std::size_t numberedLimit = numberKeys ? std::min<std::size_t>(pageSize, 9) : 0;
     for (std::size_t i = 0; i < candidates->size(); ++i) {
         const auto& candidate = (*candidates)[i];
-        // The first page numbered; the columns after it not, as digits
-        // choose from the first page only.
+        // The first nine on the first page numbered; the rest and columns not.
         const bool typedStart = i > 0 && (*candidates)[i - 1].group != PhraseCandidate::Group::Typed &&
                                 candidate.group == PhraseCandidate::Group::Typed;
         const bool chunkBoundary = i > 0 && (*candidates)[i - 1].chunk != candidate.chunk;
         const std::wstring text = composer.AllFullWidth() ? ToFullWidth(candidate.text) : candidate.text;
-        list.rows.push_back({text, reading, static_cast<std::uint32_t>(i < pageSize ? i + 1 : 0),
+        list.rows.push_back({text, reading, static_cast<std::uint32_t>(i < numberedLimit ? i + 1 : 0),
                              candidate.slip || candidate.spellingCorrection || candidate.englishCorrection,
                              typedStart || chunkBoundary, candidate.asTyped,
                              candidate.slang, candidate.repeat});

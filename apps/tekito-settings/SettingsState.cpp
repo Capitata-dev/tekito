@@ -273,9 +273,11 @@ std::wstring SettingsApp::SettingsStateJson() {
             (tekito::userdata::UsesJapaneseKeyboard(settings_.keyboardType) ? L"true" : L"false");
     // Windows' own input settings Settings can change.
     json += std::wstring(L",\"ctrlShiftSwitches\":") + (CtrlShiftSwitches() ? L"true" : L"false") +
-            L",\"tekitoDefault\":" + (IsTekito(DefaultKeyboard()) ? L"true" : L"false") +
+            L",\"tekitoDefault\":" + ((IsTekito(DefaultKeyboard()) || HasTekitoInputMethodOverride()) ? L"true" : L"false") +
             L",\"defaultSaved\":" +
-            (ReadUserString(kTekitoWindowsKey, L"PreviousDefault") ? L"true" : L"false");
+            (ReadUserString(kTekitoWindowsKey, L"PreviousDefault") ? L"true" : L"false") +
+            L",\"canTurnOffDefault\":" + ((HasOtherKeyboard() || HasTekitoInputMethodOverride()) ? L"true" : L"false") +
+            L",\"englishProfileEnabled\":" + (HasKeyboardTip(kEnglishTip) ? L"true" : L"false");
     if (!japaneseAvailable_) {
         // What adding Japanese downloads, when Settings can.
         const auto info = ReadJapaneseDataInfo();

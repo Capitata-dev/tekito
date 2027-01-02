@@ -33,6 +33,7 @@ export const settingTags = {
   altSwitches: [...ALL, "switching", "keys"],
   ctrlShift: [...ALL, "switching", "keys"],
   defaultIme: [...ALL, "switching", "apps"],
+  englishProfile: [...ALL, "switching", "apps"],
   startMode: [...ALL, "switching"],
   modePerApp: [...ALL, "switching", "apps"],
   // 一般: display
@@ -90,6 +91,7 @@ export const settingTags = {
   // 候補一覧
   windowSize: [...ALL, "list", "look"],
   rows: [...ALL, "list", "look"],
+  numberKeys: [...ALL, "list", "keys"],
   meanings: [...ALL, "list", "dictionary"],
   candidateWindow: [...ALL, "list", "look"],
   showTypedKeys: [...JM, "list", "look"],
@@ -113,6 +115,7 @@ export const settingTags = {
   casedWords: [J, "keys"],
   romaji: [...JM, "keys"],
   brackets: [...ALL, "keys"],
+  downSelects: [E, "keys", "list"],
   escStepsBack: [...JM, "keys", "convert"],
   shiftEnter: [...JM, "keys", "convert"],
   keyList: [...ALL, "keys"],

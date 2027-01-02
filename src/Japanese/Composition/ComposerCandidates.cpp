@@ -240,10 +240,10 @@ void JapaneseComposer::ApplyNumberStyle(std::size_t from) {
         auto found = candidates.end();
         if (style == NumberStyle::Kanji) {
             // The first written with kanji numerals as read (十五, not 一五 or 壱拾伍).
-            constexpr std::wstring_view kNumerals = L"〇一二三四五六七八九十百千万億兆";
+            constexpr std::wstring_view kKanjiNumerals = L"〇一二三四五六七八九十百千万億兆";
             found = std::find_if(candidates.begin(), candidates.end(), [&](const PhraseCandidate& c) {
                 return !c.text.empty() && std::all_of(c.text.begin(), c.text.end(), [&](wchar_t ch) {
-                    return kNumerals.find(ch) != std::wstring_view::npos;
+                    return kKanjiNumerals.find(ch) != std::wstring_view::npos;
                 });
             });
         } else {
@@ -505,17 +505,24 @@ void JapaneseComposer::PutShownFirst() {
 
 void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
     // The first page goes to words: one date or time, one symbol or emoji,
-    // and words with only their first kana apart (は死, よろ敷く: what the
-    // reading starts with, then another word) after the others; those move
-    // to the start of the second page, in their order. What shows stays
-    // first. Nothing leaves the list.
+    // at most two numeric-style variants of the same number+counter stem, and
+    // noisy partial splits (pieceOfWords, trailing-particle kanji/digit noise
+    // like 来週2 / 日程画 / サイト屁) move to Page 2. Selected candidate stays
+    // in place (or first when selected == 0). Nothing leaves the list.
     auto& list = phrase.candidates;
-    if (phrase.form || phrase.selected != 0 || list.size() <= pageSize_ || pageSize_ < 3) return;
+    if (phrase.form || list.size() <= pageSize_ || pageSize_ < 3) return;
+    const std::wstring selectedText = phrase.selected < list.size() ? list[phrase.selected].text : std::wstring{};
+    const auto selectedGroup =
+        phrase.selected < list.size() ? list[phrase.selected].group : PhraseCandidate::Group::Word;
+    const std::wstring_view phraseReading =
+        phrase.begin + phrase.length <= conversionReading_.size()
+            ? std::wstring_view(conversionReading_).substr(phrase.begin, phrase.length)
+            : std::wstring_view{};
     // Words the dictionary has for the reading as they are (この間, その後)
     // are words, not pieces.
     std::vector<std::wstring> words;
-    if (converter_ && phrase.begin + phrase.length <= conversionReading_.size()) {
-        for (const auto& word : converter_->Words(std::wstring_view(conversionReading_).substr(phrase.begin, phrase.length))) {
+    if (converter_ && !phraseReading.empty()) {
+        for (const auto& word : converter_->Words(phraseReading)) {
             words.push_back(word.text);
         }
     }
@@ -532,6 +539,39 @@ void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
         while (kana < c.text.size() && hiragana(c.text[kana])) ++kana;
         return kana < c.text.size() && kanji(c.text[kana]);
     };
+    // Trailing-particle kanji/digit/katakana corruption: when #1 ends with a
+    // trailing 1-kana particle (来週に, 日程が, サイトへ, 始まった), demote
+    // candidates with the exact same stem whose trailing particle turned into
+    // a digit, katakana, or random kanji (来週2, 日程画, サイト屁, 始まっ田).
+    // Copy topText by value because list[0] is moved into `first` below.
+    const std::wstring topText = list[0].text;
+    const bool topHasTrailingParticle =
+        phraseReading.size() >= 2 && topText.size() >= 2 &&
+        hiragana(phraseReading.back()) && topText.back() == phraseReading.back() &&
+        (IsParticle(phraseReading.back(), ParticleRole::EndsPhrase) || phraseReading.back() == L'た' ||
+         phraseReading.back() == L'て');
+    const std::wstring_view topStem =
+        topHasTrailingParticle ? std::wstring_view(topText).substr(0, topText.size() - 1) : std::wstring_view{};
+    const auto trailingParticleNoise = [&](const PhraseCandidate& c) {
+        if (!topHasTrailingParticle || c.chunk || c.sentence || c.length != 0 || c.slip ||
+            c.text.size() != topText.size() || !c.text.starts_with(topStem)) {
+            return false;
+        }
+        const wchar_t tail = c.text.back();
+        return tail != topText.back() && !hiragana(tail);
+    };
+    // Decorative numeral variants (３, 参, 弐, 壱, Ⅲ, ③, ❸, ⑶): cap variants
+    // sharing the same numeric+counter stem on Page 1 so distinct homophones
+    // (e.g. 2時が after 2次が, 3相 after 3層) are not pushed off Page 1.
+    const auto isDecorativeNumChar = [](wchar_t ch) {
+        return (ch >= 0xFF10 && ch <= 0xFF19) || (ch >= 0x2160 && ch <= 0x217F) ||
+               (ch >= 0x2460 && ch <= 0x24FF) || (ch >= 0x2776 && ch <= 0x2793) ||
+               std::wstring_view(L"壱弐参肆伍陸漆捌玖拾").find(ch) != std::wstring_view::npos;
+    };
+    const auto isDecorativeNum = [&](const PhraseCandidate& c) {
+        if (c.text.empty()) return false;
+        return std::any_of(c.text.begin(), c.text.end(), isDecorativeNumChar);
+    };
     // A symbol or emoji, from the symbols or from the dictionary (⛲️, ∠):
     // nothing in it that writes words.
     const auto symbolic = [](const PhraseCandidate& c) {
@@ -546,6 +586,7 @@ void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
     constexpr std::size_t kSecondPageSymbols = 3;
     bool date = false;
     std::size_t symbols = 0;
+    std::size_t decorativeNums = isDecorativeNum(list[0]) ? 1 : 0;
     std::vector<PhraseCandidate> first{std::move(list[0])}, laterSymbols, later, rest, typed;
     for (std::size_t i = 1; i < list.size(); ++i) {
         auto& c = list[i];
@@ -565,6 +606,12 @@ void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
                 secondPageSymbol = true;
             }
             ++symbols;
+        } else if (trailingParticleNoise(c)) {
+            down = true;
+        } else if (isDecorativeNum(c)) {
+            // Allow at most 1 decorative numeric variant on Page 1 (2 total with #1).
+            down = decorativeNums >= 1;
+            ++decorativeNums;
         } else {
             down = pieceOfWords(c);
         }
@@ -591,6 +638,15 @@ void JapaneseComposer::TidyFirstPage(PhraseState& phrase) const {
     for (std::size_t i = movedLater; i < later.size(); ++i) list.push_back(std::move(later[i]));
     for (auto& c : rest) list.push_back(std::move(c));
     for (auto& c : typed) list.push_back(std::move(c));
+    if (!selectedText.empty()) {
+        auto kept = std::find_if(list.begin(), list.end(), [&](const PhraseCandidate& c) {
+            return c.text == selectedText && c.group == selectedGroup;
+        });
+        if (kept == list.end()) {
+            kept = std::find_if(list.begin(), list.end(), [&](const PhraseCandidate& c) { return c.text == selectedText; });
+        }
+        if (kept != list.end()) phrase.selected = static_cast<std::size_t>(kept - list.begin());
+    }
 }
 
 void JapaneseComposer::SelectStyledNumbers() {
@@ -716,7 +772,18 @@ void JapaneseComposer::AddChunkCandidates(std::size_t i) {
                     [](wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= 0xFF21 && c <= 0xFF5A); })) {
         return;
     }
-    const std::size_t last = phrases_.size() - i <= kWholeRest ? phrases_.size() - 1 : i + 1;
+    std::size_t last = phrases_.size() - i <= kWholeRest ? phrases_.size() - 1 : i + 1;
+    // Never span across a following phrase the user already explicitly edited:
+    // the cached sentence-check results came from before that edit and would
+    // revert it if offered as a [C] chunk candidate.
+    for (std::size_t k = i + 1; k <= last; ++k) {
+        if (phrases_[k].userEdited) {
+            last = k - 1;
+            break;
+        }
+    }
+    if (last <= i) return;
+    const std::wstring focusedText = PhraseText(phrases_[i]);
     std::wstring before, chunk, after;
     for (std::size_t k = 0; k < phrases_.size(); ++k) {
         (k < i ? before : k <= last ? chunk : after) += PhraseText(phrases_[k]);
@@ -798,8 +865,14 @@ void JapaneseComposer::AddChunkCandidates(std::size_t i) {
         const std::wstring theirs = kanji(text);
         const bool written = within(theirs, ownKanji) || within(ownKanji, theirs);
         // Written another way: not in katakana the phrase is not in, nor all
-        // in kana when it has kanji (はひめまして for は秘めまして).
-        if (written && (!within(katakana(text), ownKatakana) || (theirs.empty() && !ownKanji.empty()))) continue;
+        // in kana when it has kanji (はひめまして for は秘めまして), nor a
+        // mere okurigana tweak in a following phrase that leaves the focused
+        // phrase unchanged (目覚ましに + 腰かけておくと on 目覚ましに).
+        if (written &&
+            (!within(katakana(text), ownKatakana) || (theirs.empty() && !ownKanji.empty()) ||
+             text.starts_with(focusedText))) {
+            continue;
+        }
         found.push_back({std::move(text), checked.scores[k], written});
     }
     std::stable_sort(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.score > b.score; });
@@ -944,7 +1017,15 @@ void JapaneseComposer::AddLoanwords(std::vector<PhraseCandidate>& candidates, st
             const auto same = [&](const PhraseCandidate& c) { return c.text == english.text; };
             if (std::none_of(candidates.begin(), candidates.end(), same)) words.push_back(std::move(english));
         }
-        candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(i + 1), words.begin(), words.end());
+        // For short 2-char katakana (e.g. コマ, プロ, メモ) that also have
+        // everyday Japanese homophones right behind them (駒, こま), place
+        // English loanwords after the first few Japanese candidates instead of
+        // crowding slot #2/#3 ahead of common kanji.
+        std::size_t insertAt = i + 1;
+        if (length <= 2 && rest.empty() && candidates.size() > i + 2) {
+            insertAt = std::min(candidates.size(), i + 3);
+        }
+        candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(insertAt), words.begin(), words.end());
         return;
     }
 }
@@ -1042,6 +1123,32 @@ void JapaneseComposer::AddSpecial(std::wstring_view reading, std::vector<PhraseC
                     insert(static_cast<std::size_t>(number - candidates.begin()) + 1,
                            special_->Numbers(text.substr(0, length)), std::wstring_view(text).substr(length));
                 }
+            } else {
+                // Kanji-numeral + counter dictionary entries (e.g. 十時 -> 10時,
+                // 十日 -> 10日) where the dictionary stored a lexical word without
+                // setting kanaNumber: scan the top candidates (since CheckSentence
+                // may promote 十時 from #2/#3 to #1 later) and offer the styled
+                // arabic-digit form right after it when the suffix is a counter.
+                const auto isCounterSuffix = [&](std::wstring_view suffix) {
+                    if (suffix.empty()) return false;
+                    for (std::size_t pos = 1; pos < reading.size(); ++pos) {
+                        if (StartsWithCounter(reading.substr(pos), suffix)) return true;
+                    }
+                    return false;
+                };
+                const std::size_t scan = std::min<std::size_t>(candidates.size(), 6);
+                for (std::size_t k = 0; k < scan; ++k) {
+                    if (candidates[k].kind != PhraseCandidate::Kind::Dictionary) continue;
+                    const std::wstring& ctext = candidates[k].text;
+                    if (std::any_of(ctext.begin(), ctext.end(), IsDigit)) continue;
+                    const auto lead = LeadingNumber(ctext);
+                    if (!lead || lead->second.empty() || !isCounterSuffix(lead->second)) continue;
+                    const std::wstring styled = KanaNumberText(lead->first + lead->second, numberStyle_);
+                    if (!styled.empty() && styled != ctext) {
+                        insert(k + 1, {styled}, {});
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1133,31 +1240,51 @@ void JapaneseComposer::AddSpecial(std::wstring_view reading, std::vector<PhraseC
         const std::size_t symbolsFrom = candidates.size();
         group = PhraseCandidate::Group::Symbol;
         insert(candidates.size(), special_->Symbols(SpecialConversions::Language::Japanese, reading), {});
+        const std::size_t emoticonsFrom = candidates.size();
         insert(candidates.size(), special_->Emoticons(reading), {});
         group = PhraseCandidate::Group::Word;
-        // The reading's first symbol on the first page, after the words read
-        // the same: its symbol when it names one (まる: ○, やじるし: →,
-        // おんぷ: ♪), otherwise its most used emoji (わらい: 😂). The pack
-        // lists a reading's symbols before its emoji. The rest stay last.
+        // The reading's first symbol/emoji on the first page, after the words
+        // read the same: its symbol when it names one (まる: ○, やじるし: →,
+        // おんぷ: ♪), otherwise its most used emoji (わらい: 😂). Kaomoji
+        // emoticons (from emoticonsFrom onward, e.g. ( ﾟдﾟ )彡そう！) stay in
+        // the symbol tail instead of crowding Page-1 kanji homophones.
         constexpr std::size_t kSymbolAt = 3;
         // Not for a number (3: ⚂) nor when a symbol already comes first
-        // (ぱーせんと: %).
+        // (ぱーせんと: %). Skip combining-dakuten/handakuten kana (め゙, あ゙)
+        // when picking the first-page symbol so they stay in the symbol tail.
         const bool number = std::all_of(reading.begin(), reading.end(), IsDigit);
         const bool symbolFirst = std::none_of(candidates.front().text.begin(), candidates.front().text.end(),
                                               [](wchar_t c) { return c >= L'\x3041'; });
-        if (emojiOnFirstPage_ && symbolsFrom < candidates.size() && !number && !symbolFirst) {
-            const auto symbol = candidates.begin() + static_cast<std::ptrdiff_t>(symbolsFrom);
-            const auto at = candidates.begin() + static_cast<std::ptrdiff_t>(std::min(kSymbolAt, symbolsFrom));
-            std::rotate(at, symbol, symbol + 1);
-            // Its next most used ones start the second page, when the words
-            // fill the first (ほし: ★ ※ ✩ after ☆).
-            constexpr std::size_t kSecondPage = 3;
-            const std::size_t from = symbolsFrom + 1;
-            const std::size_t count = std::min(kSecondPage, candidates.size() - from);
-            if (count > 0 && pageSize_ > kSymbolAt + 1 && from > pageSize_) {
-                const auto first = candidates.begin() + static_cast<std::ptrdiff_t>(from);
-                std::rotate(candidates.begin() + static_cast<std::ptrdiff_t>(pageSize_), first,
-                            first + static_cast<std::ptrdiff_t>(count));
+        const auto skipPage1Symbol = [](std::wstring_view text) {
+            return std::any_of(text.begin(), text.end(), [](wchar_t c) {
+                // Combining dakuten/handakuten (め゙, あ゙)
+                if (c == L'\u3099' || c == L'\u309A') return true;
+                // Cyrillic letters (Д, д on でー)
+                if (c >= 0x0400 && c <= 0x04FF) return true;
+                // Rare currency signs (₥ mill sign on みる), keeping Euro (€).
+                if (c >= 0x20A0 && c <= 0x20CF && c != 0x20AC) return true;
+                // Obscure technical/arc symbols (⌒ on こ), keeping watch/hourglass emojis.
+                if (c >= 0x2300 && c <= 0x2328 && c != 0x231A && c != 0x231B) return true;
+                return false;
+            });
+        };
+        if (emojiOnFirstPage_ && symbolsFrom < emoticonsFrom && !number && !symbolFirst) {
+            auto symbol = candidates.begin() + static_cast<std::ptrdiff_t>(symbolsFrom);
+            const auto symbolEnd = candidates.begin() + static_cast<std::ptrdiff_t>(emoticonsFrom);
+            while (symbol != symbolEnd && skipPage1Symbol(symbol->text)) ++symbol;
+            if (symbol != symbolEnd) {
+                const auto at = candidates.begin() + static_cast<std::ptrdiff_t>(std::min(kSymbolAt, symbolsFrom));
+                std::rotate(at, symbol, symbol + 1);
+                // Its next most used ones start the second page, when the words
+                // fill the first (ほし: ★ ※ ✩ after ☆).
+                constexpr std::size_t kSecondPage = 3;
+                const std::size_t from = symbolsFrom + 1;
+                const std::size_t count = std::min(kSecondPage, candidates.size() - from);
+                if (count > 0 && pageSize_ > kSymbolAt + 1 && from > pageSize_) {
+                    const auto first = candidates.begin() + static_cast<std::ptrdiff_t>(from);
+                    std::rotate(candidates.begin() + static_cast<std::ptrdiff_t>(pageSize_), first,
+                                first + static_cast<std::ptrdiff_t>(count));
+                }
             }
         }
     }

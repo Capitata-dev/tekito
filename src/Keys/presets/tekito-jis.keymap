@@ -121,6 +121,8 @@ EnglishWord	Space	Convert
 EnglishWord	Shift+Space	PreviousCandidate
 EnglishWord	Tab	NextCandidate
 EnglishWord	Shift+Tab	PreviousCandidate
+EnglishWord	Down	NextCandidate
+EnglishWord	Shift+Down	NextCandidate
 EnglishWord	Backspace	Backspace
 EnglishWord	Shift+Backspace	Backspace
 EnglishWord	Esc	Cancel

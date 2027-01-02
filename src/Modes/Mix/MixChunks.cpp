@@ -32,11 +32,21 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
         }
         if (word > 0) {
             chunk = JudgeChunk(std::wstring_view(keys).substr(0, word));
-            JudgeWholeSentence(chunk, std::wstring_view(keys).substr(0, word));
+            if (!navigatingChunks_) {
+                JudgeWholeSentence(chunk, std::wstring_view(keys).substr(0, word));
+            } else if (navigatingEnglish_) {
+                chunk->english = *navigatingEnglish_;
+            }
             // A capital typed in it: English, as typed (I, Have), or as the
             // name is written when only its first letter was (Github: GitHub).
+            // Skip when the chunk is a run-together mixed clause with sentence
+            // punctuation (e.g. "noshiyoushowo,shiyounoPCdeshiyoushita.") that
+            // splits cleanly into Japanese + English.
             bool userFormApplied = false;
-            if (const auto typed = TypedWithCapitals(std::wstring_view(keys).substr(0, word))) {
+            const auto wordKeys = std::wstring_view(keys).substr(0, word);
+            const bool mixedClauseWithPunct =
+                chunk->english && !chunk->word && wordKeys.find_first_of(L".,!?") != std::wstring_view::npos;
+            if (const auto typed = !mixedClauseWithPunct ? TypedWithCapitals(wordKeys) : std::nullopt) {
                 const bool firstOnly = std::none_of(typed->begin() + 1, typed->end(),
                                                     [](wchar_t c) { return c >= L'A' && c <= L'Z'; });
                 const bool named = chunk->english && std::any_of(chunk->written.begin() + 1, chunk->written.end(),
@@ -47,7 +57,7 @@ bool MixComposer::TakeChunk(const std::wstring& reading, bool convert) {
                 chunk->meant.clear();
             } else if (englishSpelling_) {
                 // User dictionary casing overrides built-in written-forms (e.g. api -> Api or protected api).
-                if (const auto userForm = englishSpelling_->UserForm(std::wstring_view(keys).substr(0, word))) {
+                if (const auto userForm = englishSpelling_->UserForm(wordKeys)) {
                     chunk->written = *userForm;
                     chunk->english = true;
                     chunk->word = true;
@@ -107,6 +117,20 @@ bool MixComposer::UndoesKanaSlips() const {
     // are left to the English.
     return !chunkJudge_ || (judged_ && !judged_->english && judged_->verdict != ChunkJudge::Verdict::Undecided &&
                             !judged_->word && mixSlips_);
+}
+
+double MixComposer::SlipGate(std::size_t edits) const noexcept {
+    if (!chunkJudge_) return JapaneseComposer::SlipGate(edits);
+    // Broken romaji with leftover letters (shysuei, kaiktestu) or multi-edit
+    // gibberish that is not a single dictionary word (sakuise) can safely use
+    // the standard 2-edit gate; intact single words keep the stricter 8.0.
+    if (edits >= 2) {
+        const std::wstring reading = Reading();
+        if (LeftoverLetters(ToFullWidthAscii(reading)) > 0 || (converter_ && !converter_->IsWord(reading))) {
+            return 3.0;
+        }
+    }
+    return 8.0;
 }
 
 void MixComposer::AddEnglishTypedIn(bool slipUndone) {
@@ -214,18 +238,44 @@ std::vector<PhraseCandidate> MixComposer::EnglishCandidates(const std::wstring& 
         removal.repeat = true;
         candidates.push_back(std::move(removal));
     }
-    // Its emoji next, as English Auto offers it (heart: ❤️).
-    if (spelled && emojiOnFirstPage_) {
-        for (const auto& other : spelled->others) {
-            const bool emoji = !other.empty() &&
-                               std::none_of(other.begin(), other.end(), [](wchar_t c) { return std::iswalnum(c) != 0; }) &&
-                               std::any_of(other.begin(), other.end(), [](wchar_t c) { return c >= 0x2190; });
-            if (emoji) {
-                add(other, PhraseCandidate::Kind::Special);
-                break;
-            }
+    // A chunk that also reads cleanly as Japanese (e.g. me -> め, hi -> ひ,
+    // take -> たけ): put Japanese conversions right after the English word
+    // forms, ahead of English emoji and katakana loanwords (so "me" offers
+    // me, 目, め, 芽 instead of me, 🙋, メー, ミー).
+    const std::wstring typedLower = [&] {
+        std::wstring s = Keys(false);
+        for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+        return s;
+    }();
+    // LeftoverLetters checks full-width Latin; widen ASCII first so half-width
+    // leftovers (heart -> へあrt, meeting -> めえちんg) are never mistaken for
+    // valid Japanese readings.
+    const bool readableJapanese =
+        converter_ && !reading.empty() && LeftoverLetters(ToFullWidthAscii(reading)) == 0;
+    const auto isEmojiText = [](std::wstring_view text) {
+        return !text.empty() &&
+               std::none_of(text.begin(), text.end(), [](wchar_t c) { return std::iswalnum(c) != 0; }) &&
+               std::any_of(text.begin(), text.end(), [](wchar_t c) { return c >= 0x2190; });
+    };
+    const auto hasSkinToneModifier = [](std::wstring_view text) {
+        for (std::size_t i = 0; i + 1 < text.size(); ++i) {
+            if (text[i] == 0xD83C && text[i + 1] >= 0xDFFB && text[i + 1] <= 0xDFFF) return true;
         }
-    }
+        return false;
+    };
+    const auto addEmoji = [&] {
+        if (!spelled || !emojiOnFirstPage_) return;
+        // Skip promoting English emoji for short 1-2 letter dual-language keys (me -> 🙋).
+        if (readableJapanese && typedLower.size() < 3) return;
+        for (const auto& other : spelled->others) {
+            if (!isEmojiText(other) || hasSkinToneModifier(other)) continue;
+            add(other, PhraseCandidate::Kind::Special);
+            return;
+        }
+    };
+    // Pure English (not readable as romaji): keep emoji right after the word
+    // as English Auto offers it (heart -> ❤️).
+    if (!readableJapanese) addEmoji();
     add(Keys(false), PhraseCandidate::Kind::English);
     // How a little-known name is written, after the keys as typed (meetin,
     // then MEETin).
@@ -236,6 +286,49 @@ std::vector<PhraseCandidate> MixComposer::EnglishCandidates(const std::wstring& 
     if (chunkJudge_) {
         if (const auto hyphened = chunkJudge_->Hyphenated(Keys(false))) add(*hyphened, PhraseCandidate::Kind::English);
     }
+    // Surface English Auto's top spelling alternatives (e.g. fiel -> file,
+    // calender -> calendar). When Auto corrected the word, place alternatives
+    // right after the typed form; otherwise offer them after katakana loanwords
+    // so clean English words (heart -> ❤️, ハート; meeting -> ミーティング)
+    // are not crowded by unrelated neighbors like her/year or seeing.
+    const auto addSpellingAlts = [&] {
+        if (!spelled || readableJapanese) return;
+        std::size_t altCount = 0;
+        for (const auto& other : spelled->others) {
+            if (altCount >= 2) break;
+            if (other.empty() || isEmojiText(other)) continue;
+            const bool isWord = std::all_of(other.begin(), other.end(), [](wchar_t c) {
+                return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || c == L'\'' || c == L'-';
+            });
+            if (!isWord) continue;
+            const std::size_t diff = other.size() > typedLower.size() ? other.size() - typedLower.size()
+                                                                      : typedLower.size() - other.size();
+            if (diff > 2) continue;
+            const std::size_t before = candidates.size();
+            add(other, PhraseCandidate::Kind::English);
+            if (candidates.size() > before) ++altCount;
+        }
+    };
+    if (spelled && spelled->corrected) addSpellingAlts();
+    // When the keys also read cleanly as Japanese, offer the Japanese words
+    // next before slang, katakana loanwords, and English symbols/emoji.
+    if (readableJapanese) {
+        auto phrases = ConvertReading(reading, 0, context_, WordsWithEnglish());
+        std::wstring japanese;
+        for (const auto& phrase : phrases) {
+            if (phrase.candidates.empty()) {
+                japanese.clear();
+                break;
+            }
+            japanese += phrase.candidates.front().text;
+        }
+        add(std::move(japanese), PhraseCandidate::Kind::Dictionary);
+        // A reading of one phrase: its dictionary words in natural order (目, め, 芽).
+        if (phrases.size() == 1) {
+            for (auto& candidate : phrases.front().candidates) add(std::move(candidate.text), candidate.kind);
+        }
+        for (auto& kana : KanaCandidates(reading)) add(std::move(kana.text), kana.kind);
+    }
     // Slang offered for it and slang written out, as English Auto offers
     // them (sus: suspicious); never first.
     if (spelled) {
@@ -245,9 +338,10 @@ std::vector<PhraseCandidate> MixComposer::EnglishCandidates(const std::wstring& 
             if (candidates.size() > before) candidates.back().slang = offer.slang;
         }
     }
-    // How it is written in katakana (ギットハブ), then as Japanese.
-    // As written when a slip was put right (review: レビュー).
-    if (loanwords_) {
+    // How it is written in katakana (ギットハブ), after Japanese words when the
+    // keys read as Japanese. Skip noisy 1-2 letter English katakana entries
+    // (me -> メー, ミー) when the keys already read as Japanese.
+    if (loanwords_ && (!readableJapanese || typedLower.size() >= 3)) {
         std::wstring lower = written;
         for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
         for (const auto& word : {lower, Keys(false)}) {
@@ -259,27 +353,10 @@ std::vector<PhraseCandidate> MixComposer::EnglishCandidates(const std::wstring& 
     // Symbols by its name, after its katakana (heart: the outlined and
     // filled hearts).
     if (special_ && specialOptions_.symbols) {
-        std::wstring lower = Keys(false);
-        for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
-        for (auto& symbol : special_->SymbolsNamed(lower)) add(std::move(symbol), PhraseCandidate::Kind::Special);
+        for (auto& symbol : special_->SymbolsNamed(typedLower)) add(std::move(symbol), PhraseCandidate::Kind::Special);
     }
-    if (converter_ && LeftoverLetters(reading) == 0) {
-        std::wstring japanese;
-        for (const auto& phrase : ConvertReading(reading, 0, context_, WordsWithEnglish())) {
-            if (phrase.candidates.empty()) {
-                japanese.clear();
-                break;
-            }
-            japanese += phrase.candidates.front().text;
-        }
-        add(std::move(japanese), PhraseCandidate::Kind::Dictionary);
-        for (auto& kana : KanaCandidates(reading)) add(std::move(kana.text), kana.kind);
-        // A reading of one phrase: its other words too (i: 位, 胃, 意).
-        auto phrases = ConvertReading(reading, 0, context_, WordsWithEnglish());
-        if (phrases.size() == 1) {
-            for (auto& candidate : phrases.front().candidates) add(std::move(candidate.text), candidate.kind);
-        }
-    }
+    if (spelled && !spelled->corrected) addSpellingAlts();
+    if (readableJapanese) addEmoji();
     // The word spelled otherwise than typed, its letters not only their case
     // or a hyphen (recieve: receive; not iphone: iPhone, usbc: USB-C): a
     // "maybe", and the keys as typed beside it.

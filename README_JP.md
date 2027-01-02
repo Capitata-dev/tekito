@@ -171,9 +171,9 @@ TEKITO の処理はすべてお使いの PC の中で行われます。入力内
 
 ## インストール
 
-[Releases](https://github.com/Capitata-dev/tekito/releases/latest) から `TEKITO-1.3.3-full-installer.exe` をダウンロードして実行します。
+[Releases](https://github.com/Capitata-dev/tekito/releases/latest) から `TEKITO-1.3.4-full-installer.exe` をダウンロードして実行します。
 
-- **日本語入力を追加する**（Windows の表示言語が日本語の場合は既定でオン）を選択すると、日本語の辞書と言語データ（約 183 MB）が同じリリースからダウンロードされ、チェックサムを確認したうえでインストールされます。TEKITO は日本語のキーボード一覧に追加されます。
+- **日本語入力を追加する**（Windows の表示言語が日本語の場合は既定でオン）を選択すると、日本語の辞書と言語データ（約 233 MB）が同じリリースからダウンロードされ、チェックサムを確認したうえでインストールされます。TEKITO は日本語のキーボード一覧に追加されます。
 - 日本語を追加しない場合は、英語のキーボード一覧に英語とダイレクトの TEKITO が追加されます。日本語はあとから設定画面で追加できます。
 - Microsoft Edge WebView2 Runtime が必要です（Windows 11 には標準で含まれています）。
 

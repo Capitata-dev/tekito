@@ -39,6 +39,9 @@ public:
     [[nodiscard]] bool HasLongerInput(std::wstring_view keys) const;
     // The shortest keys that write exactly `kana`, or empty if none do.
     [[nodiscard]] std::wstring KeysFor(std::wstring_view kana) const;
+    // Minimal non-redundant kana outputs producible by completing `prefix`
+    // (e.g. "g" -> {"が","ぎ","ぐ","げ","ご"}, "n" -> {"ん","な","に","ぬ","ね","の"}).
+    [[nodiscard]] std::vector<std::wstring> OutputsStartingWith(std::wstring_view prefix) const;
     [[nodiscard]] bool Empty() const noexcept { return rules_.empty(); }
     [[nodiscard]] std::size_t Size() const noexcept { return rules_.size(); }
 

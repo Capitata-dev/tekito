@@ -79,6 +79,9 @@ private:
     const std::int8_t* inputWeights_{nullptr};
     const float* inputScale_{nullptr};
     std::vector<std::int32_t> inputBias_;
+    // Precomputed `bias_ + inputWeights_ * q(embedding_[c])` for all chars_
+    // (<= 128 * 4 * hidden_ floats), eliminating input GEMMs at runtime.
+    std::vector<float> precomputedInput_;
     const std::int8_t* hiddenWeights_{nullptr};
     const float* hiddenScale_{nullptr};
     std::vector<std::int32_t> hiddenBias_;

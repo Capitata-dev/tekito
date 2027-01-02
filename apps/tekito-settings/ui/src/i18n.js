@@ -93,7 +93,12 @@ const en = {
     ctrlShift: { title: "Ctrl + Shift switches input methods", description: "Off: Ctrl + Shift no longer switches to another input method by accident (a Windows setting)." },
     defaultIme: {
       title: "Windows' default input method", description: "TEKITO is used first after you sign in and in apps you open.",
-      make: "Use TEKITO", isDefault: "TEKITO is the default", putBack: "Put back", made: "TEKITO is the default input method now.", putBackDone: "Put back as it was.",
+      make: "Use TEKITO", isDefault: "TEKITO is the default", putBack: "Put back", made: "TEKITO is the default input method now.", putBackDone: "Turned off.",
+    },
+    englishProfile: {
+      title: "Remove redundant TEKITO English keyboard",
+      description: "TEKITO for Japanese already includes English modes (Auto and Direct). Remove the separate English keyboard entry from Windows.",
+      remove: "Remove", removed: "TEKITO English was removed.",
     },
     order: { title: "Switch order", moveUp: (name) => `Move ${name} up`, moveDown: (name) => `Move ${name} down` },
     indicator: { title: "Show the mode", description: "Briefly shows the mode where you type after switching.", onFocus: "Also when moving to another field or app" },
@@ -102,6 +107,10 @@ const en = {
     rows: {
       title: "Candidates per page", description: "Automatic shows 5 in English and 12 in Japanese.", automatic: "Automatic", other: "Other",
       unit: "rows", range: (min, max) => `${min} to ${max}. Number keys choose the first nine.`,
+    },
+    numberKeys: {
+      title: "Select candidates with number keys",
+      description: "Shows 1–9 while choosing from the candidate list so you can press a number to pick one.",
     },
     meanings: { title: "Meanings", description: "Shows what the selected candidate means, beside the list." },
     meaningsLanguage: { title: "Japanese meanings in English", description: "e.g. 会議 → meeting" },
@@ -285,6 +294,10 @@ const en = {
     punctuation: "Punctuation",
     doubleSpace: { title: "Period with two spaces", description: "Pressing Space twice types a period and a space." },
     smart: { title: "Curly quotes and dashes", description: "e.g. \"\" → “”, -- → —" },
+    downSelects: {
+      title: "Down arrow enters candidates",
+      description: "Pressing ↓ while typing steps into the candidate list, as in Japanese and Mix. Off: ↓ moves the cursor and Tab enters the list.",
+    },
   },
 
   keymap: {
@@ -631,7 +644,12 @@ const ja = {
     ctrlShift: { title: "Ctrl + Shift で入力方式を切り替え", description: "オフにすると、Ctrl + Shift で別の入力方式へ誤って切り替わらなくなります（Windows の設定）" },
     defaultIme: {
       title: "Windows の既定の入力方式", description: "サインイン時や新しく開いたアプリで、最初から TEKITO を使います",
-      make: "TEKITO にする", isDefault: "TEKITO になっています", putBack: "元に戻す", made: "既定の入力方式を TEKITO にしました。", putBackDone: "元の設定に戻しました。",
+      make: "TEKITO にする", isDefault: "TEKITO になっています", putBack: "元に戻す", made: "既定の入力方式を TEKITO にしました。", putBackDone: "オフにしました。",
+    },
+    englishProfile: {
+      title: "不要な TEKITO English キーボードを削除",
+      description: "日本語版 TEKITO に英語モード（英語 / ダイレクト）が含まれているため、別枠の TEKITO English を Windows から削除できます",
+      remove: "削除", removed: "TEKITO English を削除しました。",
     },
     order: { title: "切り替え順", moveUp: (name) => `${name} を上へ`, moveDown: (name) => `${name} を下へ` },
     indicator: { title: "モードの表示", description: "切り替え時に、入力位置の近くへ現在のモードを一瞬表示します", onFocus: "入力欄やアプリを移ったときも表示" },
@@ -640,6 +658,10 @@ const ja = {
     rows: {
       title: "1ページの候補数", description: "「自動」では英語は5件、日本語は12件です", automatic: "自動", other: "その他",
       unit: "件", range: (min, max) => `${min}〜${max}件。数字キーで選べるのは9件目までです`,
+    },
+    numberKeys: {
+      title: "数字キー（1〜9）で候補を選択",
+      description: "候補の選択中に 1〜9 の番号を表示し、数字キーで選べます",
     },
     meanings: { title: "語の意味", description: "選択中の候補の意味を一覧の横に表示します" },
     meaningsLanguage: { title: "英単語の意味を日本語で表示", description: "例：meeting → 会議、ミーティング" },
@@ -823,6 +845,10 @@ const ja = {
     punctuation: "句読点",
     doubleSpace: { title: "Space 2回でピリオド", description: "Space を続けて2回押すとピリオドとスペースを入れます" },
     smart: { title: "引用符とダッシュを変換", description: "例：\"\" → “”、-- → —" },
+    downSelects: {
+      title: "↓ キーで候補一覧に入る",
+      description: "入力中に ↓ を押すと日本語・まぜ打ちと同様に候補を選びます。オフにするとカーソル移動になり、Tab で候補に入ります",
+    },
   },
 
   keymap: {

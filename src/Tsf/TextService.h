@@ -284,8 +284,9 @@ private:
     // Mix: removes the space right before the composition (or the caret),
     // the one English was committed with, when it is there.
     void TakeBackSpaceBefore(ITfContext* context, TfEditCookie editCookie);
-    // Puts `typed` in place of `shown` right before the caret, when it is there.
-    void ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCookie, const std::wstring& shown,
+    // Puts `typed` in place of `shown` right before the caret, when it is there,
+    // collapsing the selection to the end of `typed`. Returns true on replacement.
+    bool ReplaceBeforeCaret(ITfContext* context, TfEditCookie editCookie, const std::wstring& shown,
                             const std::wstring& typed);
     // Puts `text` in place of `shown` right before the composition, when it
     // is there; whether it was.

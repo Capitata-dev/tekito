@@ -70,8 +70,10 @@ std::optional<int> RescueFromCommandLine() {
     for (int i = 1; arguments && i + 4 < count; ++i) {
         if (std::wstring_view(arguments[i]) != L"--rescue") continue;
         const std::wstring code = arguments[i + 3];
-        result = tekito::userdata::RescueDatabase(arguments[i + 1], arguments[i + 2], std::string(code.begin(), code.end()),
-                                                  arguments[i + 4])
+        std::string asciiCode;
+        asciiCode.reserve(code.size());
+        for (const wchar_t ch : code) asciiCode.push_back(static_cast<char>(ch & 0x7F));
+        result = tekito::userdata::RescueDatabase(arguments[i + 1], arguments[i + 2], asciiCode, arguments[i + 4])
                      ? 0
                      : 2;
         break;

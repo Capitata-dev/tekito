@@ -1019,8 +1019,9 @@ std::size_t ParallelWorkerCap(std::size_t workMacs) noexcept {
     static const unsigned hw = std::thread::hardware_concurrency();
     if (hw <= 2) return 1;
     // Small GEMMs (Tier-0 8L): keep <= 4 workers to avoid dispatch overhead.
-    // Heavy GEMMs (Tier-1 70m/310m): scale up to 12 workers on high-core CPUs.
-    const std::size_t ceiling = (workMacs >= 16'000'000) ? 12 : 4;
+    // Heavy GEMMs (Tier-1 70M): cap at 8 workers (matches or beats 12 with
+    // lower threadpool synchronization overhead).
+    const std::size_t ceiling = (workMacs >= 16'000'000) ? 8 : 4;
     return std::min<std::size_t>(ceiling, std::max<std::size_t>(2, hw / 2));
 }
 #endif

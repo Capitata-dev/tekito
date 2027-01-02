@@ -58,6 +58,8 @@ struct EnglishInput {
     wchar_t character{0};
     PunctuationRole punctuationRole{PunctuationRole::ClauseSeparator};
     std::size_t candidateIndex{0};
+    // True for number-key quick selection (immediately commits the picked item).
+    bool commitCandidate{false};
 };
 
 // What became of an input.
@@ -97,9 +99,10 @@ public:
     virtual bool InsertPair(const std::wstring& open, const std::wstring& close) = 0;
     // The `count` characters before the caret become `text`.
     virtual bool ReplaceBeforeCaret(std::size_t count, const std::wstring& text) = 0;
-    // `shown` right before the caret goes back to `typed`; nothing happens
-    // when it is not there.
-    virtual void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) = 0;
+    // `shown` right before the caret goes back to `typed`; returns true when
+    // `shown` was matched and replaced (leaving the caret collapsed at the end
+    // of `typed`), false when nothing was changed.
+    virtual bool RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) = 0;
     // `shown` right before the composition becomes `text`; whether it was
     // there to change.
     virtual bool ReplaceBeforeComposition(const std::wstring& /*shown*/, const std::wstring& /*text*/) {
@@ -123,6 +126,8 @@ struct EnglishTypingOptions {
     bool wordBefore{true};
     // Letters, digits, symbols and spaces are all output in full-width.
     bool allFullWidth{false};
+    // Number keys 1-9 quickly select a candidate while actively navigating the list.
+    bool numberKeys{true};
     // How words are put right and offered; `conversion.special` also says
     // which symbols' spellings and sums are offered.
     ConversionOptions conversion;

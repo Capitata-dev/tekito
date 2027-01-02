@@ -35,6 +35,7 @@ constexpr std::uint8_t kPieceByte = 1;
 
 constexpr std::size_t kMaxCandidates = 20;
 constexpr std::size_t kMaxDiffTokens = 12;
+constexpr std::size_t kMaxDiffHunks = 4;
 
 // Exact PyTorch GELU (used only on the tiny MLM head / LogZ MLP).
 inline float Gelu(float x) noexcept {
@@ -42,48 +43,68 @@ inline float Gelu(float x) noexcept {
     return 0.5f * x * (1.0f + std::erff(x * kInvSqrt2));
 }
 
-// DllMain-safe parallel-for over [0, count) in chunks using Windows OS
-// Threadpool (calling thread participates; zero persistent threads).
-template <typename Fn>
-void ParallelChunks(std::size_t count, std::size_t chunk, std::size_t maxWorkers, Fn&& fn) noexcept {
-    if (count == 0) return;
+// DllMain-safe stack-scoped parallel-for over [0, count) using a single
+// reusable Windows OS Threadpool work object across all encoder layers
+// (calling thread participates; zero persistent threads; ~1 Create/Close per
+// RunEncoderBatch instead of ~80).
+struct ScopedChunkPool {
 #if defined(_WIN32)
-    static const std::size_t hwCap = []() -> std::size_t {
-        const unsigned hw = std::thread::hardware_concurrency();
-        if (hw <= 2) return 1;
-        return std::min<std::size_t>(12, std::max<std::size_t>(2, hw / 2));
-    }();
-    const std::size_t cap = std::min(maxWorkers, hwCap);
-    const std::size_t numChunks = (count + chunk - 1) / chunk;
-    if (cap > 1 && numChunks >= 2) {
-        struct Job {
-            std::size_t count;
-            std::size_t chunk;
-            std::atomic<std::size_t> next{0};
-            Fn* fn;
-        };
-        Job job{count, chunk, 0, &fn};
-        auto worker = [](PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
-            auto& j = *static_cast<Job*>(ctx);
-            for (;;) {
-                const std::size_t start = j.next.fetch_add(j.chunk, std::memory_order_relaxed);
-                if (start >= j.count) break;
-                const std::size_t end = std::min(start + j.chunk, j.count);
-                (*j.fn)(start, end);
-            }
-        };
-        if (PTP_WORK work = CreateThreadpoolWork(worker, &job, nullptr)) {
-            const std::size_t workers = std::min(cap, numChunks);
-            for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
-            worker(nullptr, &job, nullptr);
-            WaitForThreadpoolWorkCallbacks(work, FALSE);
-            CloseThreadpoolWork(work);
-            return;
+    struct Dispatch {
+        void (*fn)(void*, std::size_t, std::size_t) noexcept {nullptr};
+        void* ctx{nullptr};
+        std::size_t count{0};
+        std::size_t chunk{1};
+        std::atomic<std::size_t> next{0};
+    };
+    Dispatch job;
+    PTP_WORK work{nullptr};
+    static VOID CALLBACK Worker(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
+        auto& j = *static_cast<Dispatch*>(ctx);
+        for (;;) {
+            const std::size_t start = j.next.fetch_add(j.chunk, std::memory_order_relaxed);
+            if (start >= j.count) break;
+            const std::size_t end = std::min(start + j.chunk, j.count);
+            j.fn(j.ctx, start, end);
         }
     }
+    explicit ScopedChunkPool(bool enable) noexcept {
+        if (enable) work = CreateThreadpoolWork(Worker, &job, nullptr);
+    }
+    ~ScopedChunkPool() noexcept {
+        if (work) CloseThreadpoolWork(work);
+    }
+    ScopedChunkPool(const ScopedChunkPool&) = delete;
+    ScopedChunkPool& operator=(const ScopedChunkPool&) = delete;
+#else
+    explicit ScopedChunkPool(bool) noexcept {}
 #endif
-    fn(0, count);
-}
+    template <typename Fn>
+    void Run(std::size_t count, std::size_t chunk, std::size_t maxWorkers, Fn&& fn) noexcept {
+        if (count == 0) return;
+#if defined(_WIN32)
+        static const std::size_t hwCap = []() -> std::size_t {
+            const unsigned hw = std::thread::hardware_concurrency();
+            if (hw <= 2) return 1;
+            return std::min<std::size_t>(8, std::max<std::size_t>(2, hw / 2));
+        }();
+        const std::size_t cap = std::min(maxWorkers, hwCap);
+        const std::size_t numChunks = (count + chunk - 1) / chunk;
+        if (work && cap > 1 && numChunks >= 2) {
+            job.fn = [](void* c, std::size_t a, std::size_t b) noexcept { (*static_cast<Fn*>(c))(a, b); };
+            job.ctx = &fn;
+            job.count = count;
+            job.chunk = chunk;
+            job.next.store(0, std::memory_order_relaxed);
+            const std::size_t workers = std::min(cap, numChunks);
+            for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
+            Worker(nullptr, &job, nullptr);
+            WaitForThreadpoolWorkCallbacks(work, FALSE);
+            return;
+        }
+#endif
+        fn(0, count);
+    }
+};
 
 // Split-half RoPE (ModernBERT rotate_half): pairs (j, j + headDim / 2).
 inline void ApplySplitHalfRope(float* vec, std::uint32_t heads, std::uint32_t headDim, const float* cosRow,
@@ -157,26 +178,105 @@ int ParseHexBytePiece(std::string_view piece) noexcept {
     return (hi >= 0 && lo >= 0) ? (hi * 16 + lo) : -1;
 }
 
-struct PairDiff {
-    std::vector<std::uint32_t> prefix;
-    std::vector<std::uint32_t> suffix;
-    std::vector<std::uint32_t> diffA;
-    std::vector<std::uint32_t> diffB;
+struct DiffHunk {
+    std::size_t aStart{0};
+    std::size_t aEnd{0};
+    std::size_t bStart{0};
+    std::size_t bEnd{0};
 };
 
-// Minimal common-prefix / common-suffix diff between token sequences `a` and `b`.
-PairDiff ExtractPairDiff(const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b) {
-    PairDiff out;
+// Multi-hunk LCS diff alignment between token sequences `a` and `b`.
+// Splits separated edits across unchanged anchors (`>= 2` tokens normally,
+// falling back to `>= 1` only when a single hunk would otherwise exceed
+// `kMaxDiffTokens`), guaranteeing every emitted hunk is non-empty on both sides.
+// Single-hunk diffs are identical to minimal common-prefix/common-suffix diffing.
+std::vector<DiffHunk> ExtractDiffHunks(const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b) {
     const std::size_t minLen = std::min(a.size(), b.size());
     std::size_t p = 0;
     while (p < minLen && a[p] == b[p]) ++p;
     std::size_t s = 0;
     while (s < minLen - p && a[a.size() - 1 - s] == b[b.size() - 1 - s]) ++s;
-    out.prefix.assign(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(p));
-    out.suffix.assign(a.end() - static_cast<std::ptrdiff_t>(s), a.end());
-    out.diffA.assign(a.begin() + static_cast<std::ptrdiff_t>(p), a.end() - static_cast<std::ptrdiff_t>(s));
-    out.diffB.assign(b.begin() + static_cast<std::ptrdiff_t>(p), b.end() - static_cast<std::ptrdiff_t>(s));
-    return out;
+    const std::size_t aEnd = a.size() - s;
+    const std::size_t bEnd = b.size() - s;
+    const std::size_t m = aEnd - p;
+    const std::size_t n = bEnd - p;
+    if (m == 0 || n == 0) return {};
+
+    // Fast path: too short for 2 non-empty hunks separated by >= 1 anchor token,
+    // or too large for LCS DP.
+    if (m < 3 || n < 3 || m * n > 16384) {
+        return {{p, aEnd, p, bEnd}};
+    }
+
+    // Bottom-up LCS length table on a[p..aEnd) x b[p..bEnd).
+    const std::size_t stride = n + 1;
+    std::vector<std::uint16_t> dp((m + 1) * stride, 0);
+    for (std::size_t i = m; i-- > 0;) {
+        const std::uint32_t tokA = a[p + i];
+        std::uint16_t* row = dp.data() + i * stride;
+        const std::uint16_t* nextRow = dp.data() + (i + 1) * stride;
+        for (std::size_t j = n; j-- > 0;) {
+            if (tokA == b[p + j]) {
+                row[j] = static_cast<std::uint16_t>(1 + nextRow[j + 1]);
+            } else {
+                row[j] = std::max(nextRow[j], row[j + 1]);
+            }
+        }
+    }
+    if (dp[0] == 0) return {{p, aEnd, p, bEnd}};
+
+    struct Anchor {
+        std::size_t aStart;
+        std::size_t bStart;
+        std::size_t len;
+    };
+    std::vector<Anchor> anchors;
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (i < m && j < n) {
+        if (a[p + i] == b[p + j] && dp[i * stride + j] == 1 + dp[(i + 1) * stride + (j + 1)]) {
+            const std::size_t a0 = p + i;
+            const std::size_t b0 = p + j;
+            std::size_t len = 0;
+            while (i < m && j < n && a[p + i] == b[p + j] &&
+                   dp[i * stride + j] == 1 + dp[(i + 1) * stride + (j + 1)]) {
+                ++i;
+                ++j;
+                ++len;
+            }
+            anchors.push_back({a0, b0, len});
+        } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
+            ++i;
+        } else {
+            ++j;
+        }
+    }
+
+    auto buildHunks = [&](std::size_t minAnchor) {
+        std::vector<DiffHunk> out;
+        std::size_t curA = p;
+        std::size_t curB = p;
+        for (const auto& anc : anchors) {
+            if (anc.len < minAnchor) continue;
+            if (anc.aStart > curA && anc.bStart > curB && anc.aStart + anc.len < aEnd &&
+                anc.bStart + anc.len < bEnd) {
+                out.push_back({curA, anc.aStart, curB, anc.bStart});
+                curA = anc.aStart + anc.len;
+                curB = anc.bStart + anc.len;
+            }
+        }
+        out.push_back({curA, aEnd, curB, bEnd});
+        return out;
+    };
+
+    auto hunks = buildHunks(2);
+    const bool anyTooLong = std::any_of(hunks.begin(), hunks.end(), [](const DiffHunk& h) {
+        return (h.aEnd - h.aStart) > kMaxDiffTokens || (h.bEnd - h.bStart) > kMaxDiffTokens;
+    });
+    if (anyTooLong) {
+        hunks = buildHunks(1);
+    }
+    return hunks;
 }
 
 }  // namespace
@@ -369,18 +469,25 @@ bool SpanReranker::OpenModel(const std::filesystem::path& modelPath) {
     localRopeTheta_ = fhdr[2] > 0.0f ? fhdr[2] : 10000.0f;
     blendWeight_ = fhdr[3];
     escalateMargin_ = fhdr[4];
-    // Large models (e.g. 310m, hidden >= 768) default to single-direction R2L
-    // chain-rule + Top-4/4.5-nat pruning + 128-char context for ~2x faster CPU
-    // inference while matching or beating symmetric M=6 on contextual suites.
+    // Large models (e.g. 310m, hidden >= 768) keep symmetric chain-rule scoring
+    // (avoiding the ~3pt R2L drop on mid-sentence context) while using Top-4 /
+    // 4.5-nat pruning, 128-char context, a 10-query cap, and gentler CAD so
+    // latency stays bounded and context never over-shoots.
     if (hidden_ >= 768) {
-        scoringMode_ = SpanScoringMode::R2L;
+        scoringMode_ = SpanScoringMode::Symmetric;
         maxCandidates_ = 4;
         candidateScoreCap_ = 4.5f;
         maxCtxChars_ = std::min<std::uint32_t>(maxCtxChars_, 128u);
+        maxQueries_ = 10;
+        cadBeta_ = 0.45f;
+        cadCap_ = 3.0f;
     } else {
         scoringMode_ = SpanScoringMode::Symmetric;
         maxCandidates_ = 6;
         candidateScoreCap_ = 6.0f;
+        maxQueries_ = 16;
+        cadBeta_ = 1.3f;
+        cadCap_ = 4.5f;
     }
 
     tokEmb_ = tokEmb;
@@ -452,6 +559,10 @@ bool SpanReranker::OpenPieces(const std::filesystem::path& piecesPath) {
     pieces_.clear();
     pieces_.reserve(vocab);
     byteIds_.fill(unkId_);
+    byteIdMin_ = 0xFFFFFFFFu;
+    byteIdMask_.clear();
+    std::uint32_t byteIdMax = 0;
+    bool hasByteIds = false;
     maxPieceBytes_ = 0;
 
     for (std::uint32_t id = 0; id < vocab; ++id) {
@@ -467,10 +578,23 @@ bool SpanReranker::OpenPieces(const std::filesystem::path& piecesPath) {
         const std::string_view piece(strings + offset, len);
         if (kind == kPieceByte) {
             const int b = ParseHexBytePiece(piece);
-            if (b >= 0 && b < 256) byteIds_[static_cast<std::size_t>(b)] = id;
+            if (b >= 0 && b < 256) {
+                byteIds_[static_cast<std::size_t>(b)] = id;
+                if (id < byteIdMin_) byteIdMin_ = id;
+                if (id > byteIdMax) byteIdMax = id;
+                hasByteIds = true;
+            }
         } else if (kind == kPieceNormal && !piece.empty()) {
             pieces_.emplace(piece, PieceInfo{id, score});
             if (piece.size() > maxPieceBytes_) maxPieceBytes_ = piece.size();
+        }
+    }
+    if (hasByteIds && byteIdMax >= byteIdMin_) {
+        byteIdMask_.assign(static_cast<std::size_t>(byteIdMax - byteIdMin_) + 1u, 0);
+        for (const std::uint32_t bid : byteIds_) {
+            if (bid >= byteIdMin_ && bid <= byteIdMax) {
+                byteIdMask_[static_cast<std::size_t>(bid - byteIdMin_)] = 1;
+            }
         }
     }
     return true;
@@ -613,13 +737,17 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
     }
 
     const std::size_t tokChunk = (d >= 768) ? 8 : 16;
-    const std::size_t parTokWorkers = (totalT >= 32) ? 8 : 1;
+    const std::size_t parTokWorkers = (totalT * d >= 49152) ? 8 : 1;
+    const std::size_t totalHeads = B * heads_;
+    const std::size_t attnChunk = (totalHeads >= 24) ? 2 : 1;
+    const std::size_t attnWorkers = (totalT >= 48 && totalHeads >= 8) ? 8 : 1;
+    ScopedChunkPool pool(parTokWorkers > 1 || attnWorkers > 1);
 
     // 2. Encoder layers: each layer's weights are streamed from memory ONCE for all B queries!
     for (std::uint32_t l = 0; l < layers_; ++l) {
         const auto& layer = encoderLayers_[l];
         if (l == 0 && layer.attnNorm) {
-            ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+            pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
                 for (std::size_t t = t0; t < t1; ++t) {
                     float* norm = s.normed.data() + t * d;
                     tekito::LayerNormNoBias(s.hidden.data() + t * d, layer.attnNorm, d, normEps_, norm);
@@ -635,7 +763,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         // Fused Dequant + Split-Half RoPE across tokens
         const float* cosTable = layer.isGlobal ? globalCos_.data() : localCos_.data();
         const float* sinTable = layer.isGlobal ? globalSin_.data() : localSin_.data();
-        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             for (std::size_t gt = t0; gt < t1; ++gt) {
                 const std::size_t pos = s.tokPos[gt];
                 const std::int32_t* tdots = s.dots.data() + gt * qkvRows;
@@ -652,10 +780,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         });
 
         // Parallel per-(query, head) bidirectional multi-head attention (global or sliding window)
-        const std::size_t totalHeads = B * heads_;
-        const std::size_t attnChunk = (totalHeads >= 24) ? 2 : 1;
-        const std::size_t attnWorkers = (totalT >= 24 && totalHeads >= 4) ? 12 : 1;
-        ParallelChunks(totalHeads, attnChunk, attnWorkers, [&](std::size_t item0, std::size_t item1) noexcept {
+        pool.Run(totalHeads, attnChunk, attnWorkers, [&](std::size_t item0, std::size_t item1) noexcept {
             thread_local std::vector<float> tlsScores;
             if (tlsScores.size() < maxT) tlsScores.resize(maxT);
             for (std::size_t item = item0; item < item1; ++item) {
@@ -687,7 +812,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
 
         // Quantize attention output + batched output projection
         const std::size_t qAttnWorkers = (totalT * d >= 65536) ? parTokWorkers : 1;
-        ParallelChunks(totalT, tokChunk, qAttnWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, qAttnWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             for (std::size_t t = t0; t < t1; ++t) {
                 s.actScale[t] = Quantize(s.attnOut.data() + t * d, d, s.qAct.data() + t * d);
             }
@@ -696,7 +821,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
                      layer.woBias.empty() ? nullptr : layer.woBias.data());
 
         // Fused Wo residual add + MLP LayerNorm + Wi input quantization
-        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             for (std::size_t t = t0; t < t1; ++t) {
                 float* hid = s.hidden.data() + t * d;
                 float* norm = s.normed.data() + t * d;
@@ -709,7 +834,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         // Batched MLP Wi -> L1-fused AVX2 GeGLU + Quantize -> Batched Wdown
         DotRowsBatch(layer.wi, wiRows, d, s.qAct.data(), totalT, s.dots.data(),
                      layer.wiBias.empty() ? nullptr : layer.wiBias.data());
-        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             thread_local std::vector<float> tlsFfn;
             if (tlsFfn.size() < ffn) tlsFfn.resize(ffn);
             for (std::size_t t = t0; t < t1; ++t) {
@@ -723,7 +848,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
         // Fused Wdown residual add + next layer's AttnNorm + QKV input quantization
         const float* nextAttnNorm = (l + 1 < layers_) ? encoderLayers_[l + 1].attnNorm : nullptr;
         const bool prepNext = (l + 1 < layers_);
-        ParallelChunks(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
+        pool.Run(totalT, tokChunk, parTokWorkers, [&](std::size_t t0, std::size_t t1) noexcept {
             for (std::size_t t = t0; t < t1; ++t) {
                 float* hid = s.hidden.data() + t * d;
                 DequantAdd(s.dots.data() + t * d, layer.wdownScale, s.actScale[t], d, hid);
@@ -798,7 +923,7 @@ void SpanReranker::RunEncoderBatch(std::span<const QuerySpec> batch, Scratch& s,
 std::vector<SpanReranker::MaskEval> SpanReranker::EvaluateMasked(std::span<const std::uint32_t> inputIds,
                                                                  std::span<const std::uint32_t> maskPositions) const {
     if (!open_ || inputIds.empty() || maskPositions.empty()) return {};
-    Scratch scratch;
+    thread_local Scratch scratch;
     const QuerySpec spec{inputIds, maskPositions};
     std::vector<std::vector<MaskEval>> batchOut;
     RunEncoderBatch(std::span<const QuerySpec>(&spec, 1), scratch, batchOut);
@@ -828,8 +953,26 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
 
     // Deduplicate encoder queries by exact input token sequence (so L2R and R2L
     // first steps on multi-token spans share a single transformer forward pass!).
+    // Skip CAD on very long target sentences (> 36 chars), which already carry
+    // strong internal context and would otherwise inflate p95 batch latency.
+    const bool useCad = cadBeta_ > 0.0f && ctxTail.size() >= 4 && candidates[0].size() <= 36;
+    const auto endsSentence = [](std::wstring_view s) noexcept {
+        std::size_t end = s.size();
+        while (end > 0 && (s[end - 1] == L' ' || s[end - 1] == L'\x3000' || s[end - 1] == L'\t')) --end;
+        return end > 0 && std::wstring_view(L"。．.！!？?\r\n").find(s[end - 1]) != std::wstring_view::npos;
+    };
+    const bool crossSentenceCtx = useCad && endsSentence(ctxTail);
+    std::vector<std::vector<std::uint32_t>> noCtxFulls;
+    if (useCad) {
+        noCtxFulls.resize(K);
+        for (std::size_t k = 0; k < K; ++k) {
+            noCtxFulls[k] = Tokenize(candidates[k]);
+        }
+    }
+
     struct EvalOp {
         std::uint8_t dir;  // 0 = L2R, 1 = R2L, 2 = both (L == 1)
+        std::uint8_t isNoCtx;
         std::size_t candIdx;
         double sign;
         std::uint32_t tpos;
@@ -843,8 +986,19 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
     std::vector<QueryGroup> queries;
     std::map<std::vector<std::uint32_t>, std::size_t> seqToQuery;
 
-    auto addOp = [&](std::uint8_t dir, std::size_t candIdx, double sign, const std::vector<std::uint32_t>& pref,
-                     std::size_t nmask, const std::vector<std::uint32_t>& suff, std::size_t midx, std::uint32_t tid) {
+    struct PendingOp {
+        std::uint8_t dir;
+        std::uint8_t isNoCtx;
+        double sign;
+        std::vector<std::uint32_t> seq;
+        std::uint32_t tpos;
+        std::uint32_t tid;
+    };
+    std::vector<PendingOp> candOps;
+
+    auto collectOp = [&](std::uint8_t dir, std::uint8_t isNoCtx, double sign, const std::vector<std::uint32_t>& pref,
+                         std::size_t nmask, const std::vector<std::uint32_t>& suff, std::size_t midx,
+                         std::uint32_t tid) {
         const std::size_t budget = maxSeqLen_ > nmask + 2 ? (maxSeqLen_ - nmask - 2) : 0;
         std::size_t suffLen = suff.size();
         std::size_t maxP = budget > suffLen ? (budget - suffLen) : 0;
@@ -865,24 +1019,14 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
         seq.push_back(sepId_);
 
         const std::uint32_t tpos = static_cast<std::uint32_t>(1 + prefLen + midx);
-        auto [it, inserted] = seqToQuery.emplace(std::move(seq), queries.size());
-        if (inserted) {
-            QueryGroup grp;
-            grp.inputIds = it->first;
-            queries.push_back(std::move(grp));
-        }
-        auto& grp = queries[it->second];
-        if (std::find(grp.maskPositions.begin(), grp.maskPositions.end(), tpos) == grp.maskPositions.end()) {
-            grp.maskPositions.push_back(tpos);
-        }
-        grp.ops.push_back({dir, candIdx, sign, tpos, tid});
+        candOps.push_back({dir, isNoCtx, sign, std::move(seq), tpos, tid});
     };
 
-    auto addChains = [&](std::size_t candIdx, double sign, const std::vector<std::uint32_t>& pIds,
-                         const std::vector<std::uint32_t>& qIds, const std::vector<std::uint32_t>& d) {
+    auto collectChains = [&](std::uint8_t isNoCtx, double sign, const std::vector<std::uint32_t>& pIds,
+                             const std::vector<std::uint32_t>& qIds, const std::vector<std::uint32_t>& d) {
         const std::size_t L = d.size();
         if (L == 1) {
-            addOp(2, candIdx, sign, pIds, 1, qIds, 0, d[0]);
+            collectOp(2, isNoCtx, sign, pIds, 1, qIds, 0, d[0]);
             return;
         }
         std::vector<std::uint32_t> pref;
@@ -892,7 +1036,7 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
             for (std::size_t j = 0; j < L; ++j) {
                 pref = pIds;
                 pref.insert(pref.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(j));
-                addOp(0, candIdx, sign, pref, L - j, qIds, 0, d[j]);
+                collectOp(0, isNoCtx, sign, pref, L - j, qIds, 0, d[j]);
             }
         }
         if (scoringMode_ != SpanScoringMode::L2R) {
@@ -901,30 +1045,149 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
                 const std::size_t rem = L - j;
                 suff.assign(d.begin() + static_cast<std::ptrdiff_t>(rem), d.end());
                 suff.insert(suff.end(), qIds.begin(), qIds.end());
-                addOp(1, candIdx, sign, pIds, rem, suff, rem - 1, d[rem - 1]);
+                collectOp(1, isNoCtx, sign, pIds, rem, suff, rem - 1, d[rem - 1]);
             }
         }
     };
 
-    for (std::size_t k = 1; k < K; ++k) {
-        const PairDiff diff = ExtractPairDiff(base, fulls[k]);
-        if (diff.diffA.empty() || diff.diffB.empty() || diff.diffA.size() > kMaxDiffTokens ||
-            diff.diffB.size() > kMaxDiffTokens) {
-            continue;
+    std::vector<double> lenAdj(K, 0.0);
+    std::vector<double> noCtxLenAdj(K, 0.0);
+    std::vector<std::uint8_t> hasNoCtx(K, 0);
+    std::vector<std::uint32_t> hunkPref;
+    std::vector<std::uint32_t> hunkSuff;
+    const auto hasByteOrUnk = [&](const std::vector<std::uint32_t>& toks, std::size_t s, std::size_t e) noexcept {
+        for (std::size_t i = s; i < e; ++i) {
+            if (IsByteOrUnk(toks[i])) return true;
         }
-        addChains(k, +1.0, diff.prefix, diff.suffix, diff.diffB);
-        addChains(k, -1.0, diff.prefix, diff.suffix, diff.diffA);
+        return false;
+    };
+    std::vector<std::uint32_t> hunkDiffA;
+    std::vector<std::uint32_t> hunkDiffB;
+    for (std::size_t k = 1; k < K; ++k) {
+        const auto hunks = ExtractDiffHunks(base, fulls[k]);
+        if (hunks.empty() || hunks.size() > kMaxDiffHunks) continue;
+        bool valid = true;
+        for (const auto& h : hunks) {
+            if (h.aStart >= h.aEnd || h.bStart >= h.bEnd || (h.aEnd - h.aStart) > kMaxDiffTokens ||
+                (h.bEnd - h.bStart) > kMaxDiffTokens) {
+                valid = false;
+                break;
+            }
+            // If Tier-0's Top-1 (`base`) contains an OOV kanji split into UTF-8
+            // byte-fallback/UNK tokens (e.g. 矩 -> <0xE7><0x9F><0xA9>, 轢 -> 3 bytes)
+            // while challenger `k` substitutes an in-vocabulary token (く, 区, 引),
+            // the 3-byte token-count handicap systematically under-scores `base`.
+            // Abstain so SpanReranker never sabotages Tier-0's OOV kanji choice
+            // (while still allowing an OOV challenger like 窺える to win if confident).
+            if (hasByteOrUnk(base, h.aStart, h.aEnd) && !hasByteOrUnk(fulls[k], h.bStart, h.bEnd)) {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) continue;
+
+        candOps.clear();
+        double candLenAdj = 0.0;
+        // Progressive telescoping across hunks: X_0 -> X_1 -> ... -> X_H.
+        // Step `h` evaluates `diffB` vs `diffA` with prior hunks already
+        // replaced by `fulls[k]` and subsequent hunks still at `base`,
+        // capturing cross-hunk context while deduplicating X_0 -> X_1 with
+        // single-hunk candidates.
+        for (const auto& h : hunks) {
+            hunkPref.assign(fulls[k].begin(), fulls[k].begin() + static_cast<std::ptrdiff_t>(h.bStart));
+            hunkSuff.assign(base.begin() + static_cast<std::ptrdiff_t>(h.aEnd), base.end());
+            hunkDiffA.assign(base.begin() + static_cast<std::ptrdiff_t>(h.aStart),
+                             base.begin() + static_cast<std::ptrdiff_t>(h.aEnd));
+            hunkDiffB.assign(fulls[k].begin() + static_cast<std::ptrdiff_t>(h.bStart),
+                             fulls[k].begin() + static_cast<std::ptrdiff_t>(h.bEnd));
+            collectChains(0, +1.0, hunkPref, hunkSuff, hunkDiffB);
+            collectChains(0, -1.0, hunkPref, hunkSuff, hunkDiffA);
+            candLenAdj += static_cast<double>(lengthBonus_) *
+                          (static_cast<double>(hunkDiffB.size()) - static_cast<double>(hunkDiffA.size()));
+        }
+
+        // Enforce unique-query budget (when configured): candidates that reuse
+        // existing masked queries (newSeqs == 0, e.g. same-position 1-token
+        // homophones at rank 4..9) are ALWAYS admitted for free!
+        if (k > 1 && maxQueries_ > 0) {
+            std::size_t newSeqs = 0;
+            for (std::size_t oi = 0; oi < candOps.size(); ++oi) {
+                const auto& seq = candOps[oi].seq;
+                if (seqToQuery.find(seq) != seqToQuery.end()) continue;
+                bool dupInCand = false;
+                for (std::size_t pj = 0; pj < oi; ++pj) {
+                    if (candOps[pj].seq == seq) {
+                        dupInCand = true;
+                        break;
+                    }
+                }
+                if (!dupInCand) ++newSeqs;
+            }
+            if (newSeqs > 0 && queries.size() + newSeqs > maxQueries_) continue;
+        }
+
+        // Batched Context-Aware Decoding (CAD): queue the context-free diff
+        // hunks for the same candidate into the same encoder batch so we can
+        // compute pure context lift `score(with_ctx) - score(no_ctx)`.
+        if (useCad && !noCtxFulls[0].empty() && !noCtxFulls[k].empty()) {
+            const auto& ncBase = noCtxFulls[0];
+            const auto& ncCand = noCtxFulls[k];
+            const auto ncHunks = ExtractDiffHunks(ncBase, ncCand);
+            bool ncValid = !ncHunks.empty() && ncHunks.size() <= kMaxDiffHunks;
+            for (const auto& h : ncHunks) {
+                if (!ncValid) break;
+                if (h.aStart >= h.aEnd || h.bStart >= h.bEnd || (h.aEnd - h.aStart) > kMaxDiffTokens ||
+                    (h.bEnd - h.bStart) > kMaxDiffTokens ||
+                    (hasByteOrUnk(ncBase, h.aStart, h.aEnd) && !hasByteOrUnk(ncCand, h.bStart, h.bEnd))) {
+                    ncValid = false;
+                }
+            }
+            if (ncValid) {
+                hasNoCtx[k] = 1;
+                double ncLen = 0.0;
+                for (const auto& h : ncHunks) {
+                    hunkPref.assign(ncCand.begin(), ncCand.begin() + static_cast<std::ptrdiff_t>(h.bStart));
+                    hunkSuff.assign(ncBase.begin() + static_cast<std::ptrdiff_t>(h.aEnd), ncBase.end());
+                    hunkDiffA.assign(ncBase.begin() + static_cast<std::ptrdiff_t>(h.aStart),
+                                     ncBase.begin() + static_cast<std::ptrdiff_t>(h.aEnd));
+                    hunkDiffB.assign(ncCand.begin() + static_cast<std::ptrdiff_t>(h.bStart),
+                                     ncCand.begin() + static_cast<std::ptrdiff_t>(h.bEnd));
+                    collectChains(1, +1.0, hunkPref, hunkSuff, hunkDiffB);
+                    collectChains(1, -1.0, hunkPref, hunkSuff, hunkDiffA);
+                    ncLen += static_cast<double>(lengthBonus_) *
+                             (static_cast<double>(hunkDiffB.size()) - static_cast<double>(hunkDiffA.size()));
+                }
+                noCtxLenAdj[k] = ncLen;
+            }
+        }
+
+        lenAdj[k] = candLenAdj;
+        for (auto& op : candOps) {
+            auto [it, inserted] = seqToQuery.emplace(std::move(op.seq), queries.size());
+            if (inserted) {
+                QueryGroup grp;
+                grp.inputIds = it->first;
+                queries.push_back(std::move(grp));
+            }
+            auto& grp = queries[it->second];
+            if (std::find(grp.maskPositions.begin(), grp.maskPositions.end(), op.tpos) == grp.maskPositions.end()) {
+                grp.maskPositions.push_back(op.tpos);
+            }
+            grp.ops.push_back({op.dir, op.isNoCtx, k, op.sign, op.tpos, op.tid});
+        }
     }
 
     if (queries.empty()) return result;
 
     std::vector<double> l2r(K, 0.0);
     std::vector<double> r2l(K, 0.0);
-    Scratch scratch;
+    std::vector<double> ncL2r(K, 0.0);
+    std::vector<double> ncR2l(K, 0.0);
+    thread_local Scratch scratch;
     std::vector<QuerySpec> chunkSpecs;
     std::vector<std::size_t> chunkIndices;
     std::vector<std::vector<MaskEval>> batchEvals;
-    constexpr std::size_t kMaxBatchTokens = 512;
+    constexpr std::size_t kMaxBatchTokens = 1536;
 
     std::size_t qi = 0;
     while (qi < queries.size()) {
@@ -948,18 +1211,25 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
                 if (posIt == grp.maskPositions.end()) continue;
                 const auto& eval = evals[static_cast<std::size_t>(posIt - grp.maskPositions.begin())];
                 const double lp = static_cast<double>(TokenLogit(eval.head, op.tid) - eval.logZ);
+                auto& dstL = op.isNoCtx ? ncL2r : l2r;
+                auto& dstR = op.isNoCtx ? ncR2l : r2l;
                 if (op.dir == 0) {
-                    l2r[op.candIdx] += op.sign * lp;
+                    dstL[op.candIdx] += op.sign * lp;
                 } else if (op.dir == 1) {
-                    r2l[op.candIdx] += op.sign * lp;
+                    dstR[op.candIdx] += op.sign * lp;
                 } else {
-                    l2r[op.candIdx] += op.sign * lp;
-                    r2l[op.candIdx] += op.sign * lp;
+                    dstL[op.candIdx] += op.sign * lp;
+                    dstR[op.candIdx] += op.sign * lp;
                 }
             }
         }
     }
 
+    const double ctxRamp = useCad ? std::min(1.0, static_cast<double>(ctxTail.size()) / 12.0) : 0.0;
+    // Cross-sentence context (after 。/！/？) yields a clean standalone no-ctx
+    // sentence, so it tolerates slightly stronger CAD (+15%) than mid-sentence
+    // continuations where no-ctx begins mid-clause.
+    const double effCadBeta = static_cast<double>(cadBeta_) * (crossSentenceCtx ? 1.15 : 1.0);
     double best1 = -std::numeric_limits<double>::infinity();
     double best2 = -std::numeric_limits<double>::infinity();
     for (std::size_t k = 0; k < K; ++k) {
@@ -970,6 +1240,23 @@ SpanRerankOutput SpanReranker::ScoreCandidates(std::span<const std::wstring> can
             sc = r2l[k];
         } else {
             sc = 0.5 * (l2r[k] + r2l[k]);
+        }
+        sc += lenAdj[k];
+        if (useCad && k > 0 && hasNoCtx[k]) {
+            double ncSc = 0.0;
+            if (scoringMode_ == SpanScoringMode::L2R) {
+                ncSc = ncL2r[k];
+            } else if (scoringMode_ == SpanScoringMode::R2L) {
+                ncSc = ncR2l[k];
+            } else {
+                ncSc = 0.5 * (ncL2r[k] + ncR2l[k]);
+            }
+            ncSc += noCtxLenAdj[k];
+            double lift = sc - ncSc;
+            if (cadCap_ > 0.0f) {
+                lift = std::clamp(lift, -static_cast<double>(cadCap_), static_cast<double>(cadCap_));
+            }
+            sc += effCadBeta * ctxRamp * lift;
         }
         result.scores[k] = sc;
         if (sc > best1) {

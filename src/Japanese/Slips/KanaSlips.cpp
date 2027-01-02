@@ -58,25 +58,32 @@ bool IsLetter(wchar_t c) noexcept { return c >= L'a' && c <= L'z'; }
 
 struct Span {
     std::size_t begin, end;
-    std::wstring with;
-    double cost;
+    wchar_t with[4]{};
+    std::uint8_t withLen{0};
+    double cost{0};
+
+    [[nodiscard]] std::wstring_view WithView() const noexcept { return {with, withLen}; }
 };
 
 // Every single slip of `keys` undone, with `allowOtherKey[i]` gating the rare
 // high-cost OtherKey (13.8-nat) substitutions to key positions whose local
 // typed kana window is degraded (unknown char or low 4-gram probability).
-std::vector<Span> Edits(std::wstring_view keys, const KeySlipCosts& costs,
-                        std::span<const std::uint8_t> allowOtherKey) {
-    std::vector<Span> out;
-    out.reserve(keys.size() * 14 + 32);
-    std::vector<KeySlipEdit> edits;
+void FillEdits(std::wstring_view keys, const KeySlipCosts& costs,
+               std::span<const std::uint8_t> allowOtherKey, std::vector<Span>& out,
+               std::vector<KeySlipEdit>& edits) {
+    out.clear();
+    if (out.capacity() < keys.size() * 14 + 32) out.reserve(keys.size() * 14 + 32);
     for (std::size_t i = 0; i <= keys.size(); ++i) {
         edits.clear();
         const bool otherKeys = i < allowOtherKey.size() && allowOtherKey[i] != 0;
         KeySlipsAt(keys, i, costs, otherKeys, edits);
-        for (auto& edit : edits) out.push_back({edit.begin, edit.end, std::move(edit.with), costs.Cost(edit.kind)});
+        for (const auto& edit : edits) {
+            if (edit.with.size() > 4) continue;
+            Span s{edit.begin, edit.end, {}, static_cast<std::uint8_t>(edit.with.size()), costs.Cost(edit.kind)};
+            for (std::size_t k = 0; k < edit.with.size(); ++k) s.with[k] = edit.with[k];
+            out.push_back(s);
+        }
     }
-    return out;
 }
 
 std::wstring Applied(std::wstring_view keys, std::vector<const Span*> spans) {
@@ -85,12 +92,85 @@ std::wstring Applied(std::wstring_view keys, std::vector<const Span*> spans) {
     std::size_t at = 0;
     for (const Span* span : spans) {
         out.append(keys.substr(at, span->begin - at));
-        out += span->with;
+        out.append(span->WithView());
         at = span->end;
     }
     out.append(keys.substr(at));
     return out;
 }
+
+// Flat open-addressed dedup set for (begin, end, kana) single-edit replacements
+// backed by a single contiguous wstring arena and generation stamps (zero
+// per-entry heap allocations or table clears between calls).
+struct FlatReplaceSet {
+    struct Slot {
+        std::uint32_t gen{0};
+        std::uint32_t begin{0};
+        std::uint32_t end{0};
+        std::uint32_t off{0};
+        std::uint32_t len{0};
+        std::size_t hash{0};
+    };
+    std::vector<Slot> slots;
+    std::wstring arena;
+    std::size_t mask{0};
+    std::size_t count{0};
+    std::uint32_t gen{0};
+
+    void Reset(std::size_t expected) {
+        std::size_t cap = 256;
+        while (cap < expected * 2) cap <<= 1;
+        arena.clear();
+        count = 0;
+        if (slots.size() < cap || gen >= 0xFFFFFFF0u) {
+            slots.assign(cap, {});
+            mask = cap - 1;
+            gen = 1;
+        } else {
+            ++gen;
+        }
+    }
+    static std::size_t HashKey(std::uint32_t begin, std::uint32_t end, std::wstring_view kana) noexcept {
+        std::size_t h = std::hash<std::wstring_view>{}(kana);
+        h ^= static_cast<std::size_t>(begin) * 2654435761u;
+        h ^= static_cast<std::size_t>(end) * 40503u;
+        return h;
+    }
+    void Grow() {
+        std::vector<Slot> old = std::move(slots);
+        const std::size_t cap = old.size() * 2;
+        slots.assign(cap, {});
+        mask = cap - 1;
+        const std::uint32_t g = gen;
+        for (const auto& s : old) {
+            if (s.gen != g) continue;
+            std::size_t idx = s.hash & mask;
+            while (slots[idx].gen == g) idx = (idx + 1) & mask;
+            slots[idx] = s;
+        }
+    }
+    bool Insert(std::uint32_t begin, std::uint32_t end, std::wstring_view kana) {
+        if ((count + 1) * 2 >= slots.size()) Grow();
+        const std::size_t h = HashKey(begin, end, kana);
+        std::size_t idx = h & mask;
+        const std::uint32_t g = gen;
+        while (true) {
+            auto& s = slots[idx];
+            if (s.gen != g) {
+                const std::uint32_t off = static_cast<std::uint32_t>(arena.size());
+                arena.append(kana);
+                s = {g, begin, end, off, static_cast<std::uint32_t>(kana.size()), h};
+                ++count;
+                return true;
+            }
+            if (s.hash == h && s.begin == begin && s.end == end && s.len == kana.size() &&
+                std::wstring_view(arena).substr(s.off, s.len) == kana) {
+                return false;
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+};
 
 // The kana of `keys` as the models know them: full-width letters, digits
 // and marks half-width (NFKC does that and nothing else to the table's kana).
@@ -107,6 +187,7 @@ void KanaInto(const RomajiTable& table, std::wstring_view keys, std::wstring& ou
 bool KanaSlips::Open(const std::filesystem::path& packDirectory) {
     chars_ = 0;
     inputBias_.clear();
+    precomputedInput_.clear();
     hiddenBias_.clear();
     outputBiasVnni_.clear();
     maxLogProb_ = 0.0;
@@ -239,6 +320,22 @@ bool KanaSlips::Open(const std::filesystem::path& packDirectory) {
         ComputeRowBias(hiddenWeights_, gates, hidden_, hiddenBias_);
         ComputeRowBias(output_, chars_, hidden_, outputBiasVnni_);
     }
+    // Precompute `bias_ + inputWeights_ * q(embedding_[c])` for every char id
+    // once at load time (bit-exact with per-step Quantize + DotRows).
+    precomputedInput_.resize(std::size_t{chars_} * gates);
+    {
+        std::vector<std::int8_t> qx(embed_);
+        std::vector<std::int32_t> fromIn(gates);
+        const std::int32_t* inBias = inputBias_.empty() ? nullptr : inputBias_.data();
+        for (std::uint32_t c = 0; c < chars_; ++c) {
+            const float sx = Quantize(embedding_ + std::size_t{c} * embed_, embed_, qx.data());
+            DotRows(inputWeights_, gates, embed_, qx.data(), fromIn.data(), inBias);
+            float* dst = precomputedInput_.data() + std::size_t{c} * gates;
+            for (std::size_t j = 0; j < gates; ++j) {
+                dst[j] = bias_[j] + inputScale_[j] * sx * static_cast<float>(fromIn[j]);
+            }
+        }
+    }
     return true;
 }
 
@@ -304,15 +401,33 @@ std::vector<double> KanaSlips::NeuralLogProbabilities(std::span<const std::wstri
         std::vector<std::size_t> children;
         double logProbability{0};
     };
-    std::vector<Node> nodes(1);
-    std::vector<std::size_t> ends(kana.size());
-    for (std::size_t s = 0; s < kana.size(); ++s) {
-        const auto ids = Ids(kana[s]);
+    struct LstmScratch {
+        std::vector<Node> nodes;
+        std::vector<std::size_t> ends;
+        std::vector<std::size_t> curNodes, nextNodes, nextParentSlot;
+        std::vector<std::size_t> activeParents;
+        std::vector<std::uint8_t> nextIds;
+        std::vector<float> curH, curC, nextH, nextC;
+        std::vector<std::int8_t> qH, qHActive;
+        std::vector<float> scaleH, scaleHActive;
+        std::vector<std::int32_t> outDots, hidDots;
+        std::vector<float> logits;
+    };
+    thread_local LstmScratch s;
+    auto& nodes = s.nodes;
+    nodes.clear();
+    nodes.emplace_back();
+    s.ends.resize(kana.size());
+    for (std::size_t si = 0; si < kana.size(); ++si) {
+        const auto ids = Ids(kana[si]);
         std::size_t at = 0;
         for (std::size_t i = 1; i < ids.size(); ++i) {
             std::size_t next = 0;
             for (const std::size_t child : nodes[at].children) {
-                if (nodes[child].id == ids[i]) next = child;
+                if (nodes[child].id == ids[i]) {
+                    next = child;
+                    break;
+                }
             }
             if (next == 0) {
                 next = nodes.size();
@@ -321,108 +436,100 @@ std::vector<double> KanaSlips::NeuralLogProbabilities(std::span<const std::wstri
             }
             at = next;
         }
-        ends[s] = at;
+        s.ends[si] = at;
     }
     const std::size_t gates = 4 * std::size_t{hidden_};
-    const std::int32_t* inBias = inputBias_.empty() ? nullptr : inputBias_.data();
     const std::int32_t* hidBias = hiddenBias_.empty() ? nullptr : hiddenBias_.data();
     const std::int32_t* outBias = outputBiasVnni_.empty() ? nullptr : outputBiasVnni_.data();
 
     // BFS level-by-level traversal over the reading trie: every depth level
-    // batches all active branches into single DotRowsBatch calls (sharing weight
-    // loads and AVX-VNNI rowBias) with flat contiguous state arenas (zero heap
-    // churn per trie node).
-    std::vector<std::size_t> curNodes{0};
-    std::vector<float> curH(hidden_, 0.0f);
-    std::vector<float> curC(hidden_, 0.0f);
-    std::vector<float> nextH, nextC;
+    // batches all active branches into single DotRowsBatch calls, uses
+    // precomputed input projections (zero input GEMMs), and deduplicates
+    // hidden projections across sibling branches sharing a parent state.
+    s.curNodes.clear();
+    s.curNodes.push_back(0);
+    s.curH.resize(hidden_);
+    s.curC.resize(hidden_);
+    s.logits.resize(chars_);
 
-    // Initial step on <s> (single root state).
+    // Initial step on <s> (single root state; h_0 = 0 so hidden term is 0).
     {
-        std::vector<std::int8_t> qx(embed_), qh(hidden_, 0);
-        std::vector<std::int32_t> fromIn(gates), fromHid(gates);
-        const float sx = Quantize(embedding_ + std::size_t{kStart} * embed_, embed_, qx.data());
-        DotRows(inputWeights_, gates, embed_, qx.data(), fromIn.data(), inBias);
-        DotRows(hiddenWeights_, gates, hidden_, qh.data(), fromHid.data(), hidBias);
+        const float* inRow = precomputedInput_.data() + std::size_t{kStart} * gates;
         for (std::uint32_t k = 0; k < hidden_; ++k) {
-            const auto g = [&](std::size_t j) {
-                return bias_[j] + inputScale_[j] * sx * static_cast<float>(fromIn[j]);
-            };
-            const float input = Sigmoid(g(k)), cell = std::tanh(g(2 * hidden_ + k)), output = Sigmoid(g(3 * hidden_ + k));
-            curC[k] = input * cell;
-            curH[k] = output * std::tanh(curC[k]);
+            const float input = Sigmoid(inRow[k]);
+            const float cell = std::tanh(inRow[2 * hidden_ + k]);
+            const float output = Sigmoid(inRow[3 * hidden_ + k]);
+            s.curC[k] = input * cell;
+            s.curH[k] = output * std::tanh(s.curC[k]);
         }
     }
 
-    std::vector<std::int8_t> qH, qX, qHNext;
-    std::vector<float> scaleH, scaleX, scaleHNext;
-    std::vector<std::int32_t> outDots, inDots, hidDots;
-    std::vector<float> logits(chars_);
-    std::vector<std::size_t> nextNodes, nextParents;
-    std::vector<std::uint8_t> nextIds;
-
-    while (!curNodes.empty()) {
-        const std::size_t B = curNodes.size();
-        qH.resize(B * hidden_);
-        scaleH.resize(B);
+    while (!s.curNodes.empty()) {
+        const std::size_t B = s.curNodes.size();
+        s.qH.resize(B * hidden_);
+        s.scaleH.resize(B);
         for (std::size_t bi = 0; bi < B; ++bi) {
-            scaleH[bi] = Quantize(curH.data() + bi * hidden_, hidden_, qH.data() + bi * hidden_);
+            s.scaleH[bi] = Quantize(s.curH.data() + bi * hidden_, hidden_, s.qH.data() + bi * hidden_);
         }
-        outDots.resize(B * chars_);
-        DotRowsBatch(output_, chars_, hidden_, qH.data(), B, outDots.data(), outBias);
+        s.outDots.resize(B * chars_);
+        DotRowsBatch(output_, chars_, hidden_, s.qH.data(), B, s.outDots.data(), outBias);
 
-        nextNodes.clear();
-        nextParents.clear();
-        nextIds.clear();
+        s.nextNodes.clear();
+        s.nextParentSlot.clear();
+        s.nextIds.clear();
+        s.activeParents.clear();
         for (std::size_t bi = 0; bi < B; ++bi) {
-            const std::size_t at = curNodes[bi];
-            DequantScaleBias(outDots.data() + bi * chars_, outputScale_, outputBias_, scaleH[bi], chars_, logits.data());
-            float largest = logits[0];
+            const std::size_t at = s.curNodes[bi];
+            DequantScaleBias(s.outDots.data() + bi * chars_, outputScale_, outputBias_, s.scaleH[bi], chars_,
+                             s.logits.data());
+            float largest = s.logits[0];
             for (std::uint32_t r = 1; r < chars_; ++r) {
-                if (logits[r] > largest) largest = logits[r];
+                if (s.logits[r] > largest) largest = s.logits[r];
             }
-            const float logSum = largest + std::log(SumExp(logits.data(), chars_, largest));
+            const float logSum = largest + std::log(SumExp(s.logits.data(), chars_, largest));
+            std::size_t parentSlot = SIZE_MAX;
             for (const std::size_t child : nodes[at].children) {
-                nodes[child].logProbability = nodes[at].logProbability + logits[nodes[child].id] - logSum;
+                nodes[child].logProbability = nodes[at].logProbability + s.logits[nodes[child].id] - logSum;
                 if (!nodes[child].children.empty()) {
-                    nextNodes.push_back(child);
-                    nextParents.push_back(bi);
-                    nextIds.push_back(nodes[child].id);
+                    if (parentSlot == SIZE_MAX) {
+                        parentSlot = s.activeParents.size();
+                        s.activeParents.push_back(bi);
+                    }
+                    s.nextNodes.push_back(child);
+                    s.nextParentSlot.push_back(parentSlot);
+                    s.nextIds.push_back(nodes[child].id);
                 }
             }
         }
-        if (nextNodes.empty()) break;
+        if (s.nextNodes.empty()) break;
 
-        const std::size_t M = nextNodes.size();
-        qX.resize(M * embed_);
-        scaleX.resize(M);
-        qHNext.resize(M * hidden_);
-        scaleHNext.resize(M);
-        for (std::size_t mi = 0; mi < M; ++mi) {
-            scaleX[mi] = Quantize(embedding_ + std::size_t{nextIds[mi]} * embed_, embed_, qX.data() + mi * embed_);
-            const std::size_t p = nextParents[mi];
-            std::memcpy(qHNext.data() + mi * hidden_, qH.data() + p * hidden_, hidden_);
-            scaleHNext[mi] = scaleH[p];
+        // Compute hiddenWeights_ * qH once per unique active parent (P <= B <= M).
+        const std::size_t P = s.activeParents.size();
+        s.qHActive.resize(P * hidden_);
+        s.scaleHActive.resize(P);
+        for (std::size_t pi = 0; pi < P; ++pi) {
+            const std::size_t bi = s.activeParents[pi];
+            std::memcpy(s.qHActive.data() + pi * hidden_, s.qH.data() + bi * hidden_, hidden_);
+            s.scaleHActive[pi] = s.scaleH[bi];
         }
-        inDots.resize(M * gates);
-        hidDots.resize(M * gates);
-        DotRowsBatch(inputWeights_, gates, embed_, qX.data(), M, inDots.data(), inBias);
-        DotRowsBatch(hiddenWeights_, gates, hidden_, qHNext.data(), M, hidDots.data(), hidBias);
+        s.hidDots.resize(P * gates);
+        DotRowsBatch(hiddenWeights_, gates, hidden_, s.qHActive.data(), P, s.hidDots.data(), hidBias);
 
-        nextH.resize(M * hidden_);
-        nextC.resize(M * hidden_);
+        const std::size_t M = s.nextNodes.size();
+        s.nextH.resize(M * hidden_);
+        s.nextC.resize(M * hidden_);
         for (std::size_t mi = 0; mi < M; ++mi) {
-            const std::size_t p = nextParents[mi];
-            const float* prevC = curC.data() + p * hidden_;
-            float* dstC = nextC.data() + mi * hidden_;
-            float* dstH = nextH.data() + mi * hidden_;
-            const std::int32_t* fi = inDots.data() + mi * gates;
-            const std::int32_t* fh = hidDots.data() + mi * gates;
-            const float sx = scaleX[mi], sh = scaleHNext[mi];
+            const std::size_t ps = s.nextParentSlot[mi];
+            const std::size_t p = s.activeParents[ps];
+            const float* prevC = s.curC.data() + p * hidden_;
+            float* dstC = s.nextC.data() + mi * hidden_;
+            float* dstH = s.nextH.data() + mi * hidden_;
+            const float* inRow = precomputedInput_.data() + std::size_t{s.nextIds[mi]} * gates;
+            const std::int32_t* fh = s.hidDots.data() + ps * gates;
+            const float sh = s.scaleHActive[ps];
             for (std::uint32_t k = 0; k < hidden_; ++k) {
                 const auto g = [&](std::size_t j) {
-                    return bias_[j] + inputScale_[j] * sx * static_cast<float>(fi[j]) +
-                           hiddenScale_[j] * sh * static_cast<float>(fh[j]);
+                    return inRow[j] + hiddenScale_[j] * sh * static_cast<float>(fh[j]);
                 };
                 const float input = Sigmoid(g(k)), forget = Sigmoid(g(hidden_ + k));
                 const float cell = std::tanh(g(2 * hidden_ + k)), output = Sigmoid(g(3 * hidden_ + k));
@@ -430,11 +537,11 @@ std::vector<double> KanaSlips::NeuralLogProbabilities(std::span<const std::wstri
                 dstH[k] = output * std::tanh(dstC[k]);
             }
         }
-        curNodes.swap(nextNodes);
-        curH.swap(nextH);
-        curC.swap(nextC);
+        s.curNodes.swap(s.nextNodes);
+        s.curH.swap(s.nextH);
+        s.curC.swap(s.nextC);
     }
-    for (std::size_t s = 0; s < kana.size(); ++s) result[s] = nodes[ends[s]].logProbability;
+    for (std::size_t si = 0; si < kana.size(); ++si) result[si] = nodes[s.ends[si]].logProbability;
     return result;
 }
 
@@ -448,8 +555,36 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
         std::size_t keyBegin, kanaBegin;
         bool vowelLast;  // its keys end in a vowel or a mark: what follows cannot change it
     };
-    std::vector<Unit> units;
-    std::wstring typedKana;
+    struct Change {
+        const Span* span0{nullptr};
+        const Span* span1{nullptr};
+        double cost{0};
+        double ngram{0};
+        std::size_t kanaBegin{0}, kanaEnd{0};
+        std::wstring kana;  // what replaces typedKana[kanaBegin, kanaEnd)
+    };
+    struct FindScratch {
+        std::vector<Unit> units;
+        std::wstring typedKana;
+        std::vector<double> typedContribution;
+        std::vector<double> typedPrefix;
+        std::vector<std::size_t> keyToUnit;
+        std::vector<std::uint8_t> local;
+        std::wstring window;
+        FlatReplaceSet seenSingle;
+        std::vector<double> topDeltas;
+        std::vector<std::uint8_t> allowOtherKey;
+        std::vector<KeySlipEdit> edits;
+        std::vector<Span> spans;
+        std::vector<Change> changes;
+        std::vector<std::size_t> ranked;
+        std::vector<std::size_t> bestIdx;
+    };
+    thread_local FindScratch fs;
+    auto& units = fs.units;
+    units.clear();
+    auto& typedKana = fs.typedKana;
+    typedKana.clear();
     {
         std::size_t key = 0;
         for (const auto& token : ReadRomaji(table, keys)) {
@@ -460,18 +595,19 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
         }
     }
     const auto typedIds = Ids(typedKana);
-    std::vector<double> typedContribution(typedIds.size(), 0.0);
-    std::vector<double> typedPrefix(typedIds.size() + 1, 0.0);
-    std::vector<std::uint32_t> typedUnkPrefix(typedIds.size() + 1, 0);
+    auto& typedContribution = fs.typedContribution;
+    auto& typedPrefix = fs.typedPrefix;
+    typedContribution.assign(typedIds.size(), 0.0);
+    typedPrefix.assign(typedIds.size() + 1, 0.0);
     double typedNgram = 0;
     for (std::size_t at = 1; at < typedIds.size(); ++at) {
         typedContribution[at] = Contribution(typedIds.data(), at);
         typedNgram += typedContribution[at];
         typedPrefix[at + 1] = typedNgram;
-        typedUnkPrefix[at + 1] = typedUnkPrefix[at] + (typedIds[at] == kUnknownId ? 1u : 0u);
     }
     // O(1) lookup from key offset -> romaji unit index (replaces repeated upper_bound).
-    std::vector<std::size_t> keyToUnit(keys.size() + 1, 0);
+    auto& keyToUnit = fs.keyToUnit;
+    keyToUnit.assign(keys.size() + 1, 0);
     for (std::size_t ui = 0; ui < units.size(); ++ui) {
         const std::size_t uEnd = (ui + 1 < units.size()) ? units[ui + 1].keyBegin : (keys.size() + 1);
         for (std::size_t k = units[ui].keyBegin; k < uEnd && k <= keys.size(); ++k) keyToUnit[k] = ui;
@@ -480,41 +616,13 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
     // A change to the keys, read again only from a safe unit before it to a
     // safe unit after it, and scored only where its kana and their next
     // few differ from the typed reading's.
-    struct Change {
-        const Span* span0{nullptr};
-        const Span* span1{nullptr};
-        double cost{0};
-        double ngram{0};
-        std::size_t kanaBegin{0}, kanaEnd{0};
-        std::wstring kana;  // what replaces typedKana[kanaBegin, kanaEnd)
-    };
     const std::size_t reach = order_ - 1;
-    std::vector<std::uint8_t> local;
-    std::wstring window;
-    // Dedup identical (kanaBegin, kanaEnd, replacement kana) for single edits
-    // before running 4-gram binary searches (spans are sorted cheapest first so
-    // the first occurrence always has the lowest slip cost).
-    struct ReplaceKey {
-        std::uint32_t begin, end;
-        std::wstring kana;
-        bool operator==(const ReplaceKey&) const = default;
-    };
-    struct ReplaceKeyHash {
-        std::size_t operator()(const ReplaceKey& k) const noexcept {
-            std::size_t h = std::hash<std::wstring>{}(k.kana);
-            h ^= static_cast<std::size_t>(k.begin) * 2654435761u;
-            h ^= static_cast<std::size_t>(k.end) * 40503u;
-            return h;
-        }
-    };
-    std::unordered_set<ReplaceKey, ReplaceKeyHash> seenSingle;
-    // Exact branch-and-bound state for single edits: tracks the top
-    // kPairedSingles single-edit deltas (min-heap). Once full, any remaining
-    // single edit whose provable upper bound is strictly below
-    // min(kNgramGate, kthBestDelta) can neither pass kNgramGate alone nor enter
-    // bestIdx for pairing.
-    std::vector<double> topDeltas;
-    topDeltas.reserve(kPairedSingles + 1);
+    auto& local = fs.local;
+    auto& window = fs.window;
+    auto& seenSingle = fs.seenSingle;
+    auto& topDeltas = fs.topDeltas;
+    topDeltas.clear();
+    if (topDeltas.capacity() < kPairedSingles + 1) topDeltas.reserve(kPairedSingles + 1);
     const auto make = [&](const Span* s0, const Span* s1, Change& change) {
         const bool singleEdit = (s1 == nullptr);
         if (!singleEdit && s1->begin < s0->begin) std::swap(s0, s1);
@@ -546,10 +654,10 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
 
         window.clear();
         window.append(keys.substr(keyFrom, s0->begin - keyFrom));
-        window += s0->with;
+        window.append(s0->WithView());
         if (s1) {
             window.append(keys.substr(s0->end, s1->begin - s0->end));
-            window += s1->with;
+            window.append(s1->WithView());
             window.append(keys.substr(s1->end, keyTo - s1->end));
         } else {
             window.append(keys.substr(s0->end, keyTo - s0->end));
@@ -575,9 +683,8 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
         // Dedup identical single-edit kana replacements (spans are sorted by
         // ascending cost, so the first seen always has the lowest slip cost).
         if (singleEdit) {
-            if (!seenSingle.insert({static_cast<std::uint32_t>(change.kanaBegin),
-                                    static_cast<std::uint32_t>(change.kanaEnd), change.kana})
-                     .second) {
+            if (!seenSingle.Insert(static_cast<std::uint32_t>(change.kanaBegin),
+                                   static_cast<std::uint32_t>(change.kanaEnd), change.kana)) {
                 return false;
             }
         }
@@ -613,7 +720,8 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
     // n-gram probability (< -5.5 nats). Clean Japanese windows cannot overcome
     // a 13.8-nat slip penalty, so skipping OtherKey there avoids ~60% of edits.
     constexpr double kOtherKeyContribThreshold = -5.5;
-    std::vector<std::uint8_t> allowOtherKey(keys.size() + 1, 0);
+    auto& allowOtherKey = fs.allowOtherKey;
+    allowOtherKey.assign(keys.size() + 1, 0);
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const std::size_t at = units.empty() ? 0 : keyToUnit[i];
         std::size_t from = at > 0 ? at - 1 : 0;
@@ -634,13 +742,17 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
         if (degraded) allowOtherKey[i] = 1;
     }
 
-    auto spans = Edits(keys, costs, allowOtherKey);
+    auto& spans = fs.spans;
+    FillEdits(keys, costs, allowOtherKey, spans, fs.edits);
     // Sort cheapest edits first so deduplicating identical kana replacements
     // always retains the lowest-cost slip.
     std::stable_sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return a.cost < b.cost; });
-    seenSingle.reserve(spans.size() / 2 + 64);
-    std::vector<Change> changes;
-    changes.reserve(spans.size() / 4 + kPairedSingles * kPairedSingles / 2);
+    seenSingle.Reset(spans.size() / 2 + 64);
+    auto& changes = fs.changes;
+    changes.clear();
+    if (changes.capacity() < spans.size() / 4 + kPairedSingles * kPairedSingles / 2) {
+        changes.reserve(spans.size() / 4 + kPairedSingles * kPairedSingles / 2);
+    }
     for (const Span& span : spans) {
         Change change;
         if (make(&span, nullptr, change)) changes.push_back(std::move(change));
@@ -648,14 +760,16 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
     const auto byScore = [&](std::size_t x, std::size_t y) {
         return changes[x].ngram - changes[x].cost > changes[y].ngram - changes[y].cost;
     };
-    std::vector<std::size_t> ranked(changes.size());
+    auto& ranked = fs.ranked;
+    ranked.resize(changes.size());
     for (std::size_t i = 0; i < ranked.size(); ++i) ranked[i] = i;
     std::sort(ranked.begin(), ranked.end(), byScore);
     // Two slips: pairs of the best single edits, apart from each other.
     // When two single edits are separated by at least `reach` kana, their
     // n-gram log-prob deltas are strictly additive (O(1) exact), avoiding
     // full-sentence re-tokenization and n-gram binary searches.
-    std::vector<std::size_t> bestIdx;
+    auto& bestIdx = fs.bestIdx;
+    bestIdx.clear();
     for (std::size_t i = 0; i < ranked.size() && bestIdx.size() < kPairedSingles; ++i) bestIdx.push_back(ranked[i]);
     const std::size_t singles = changes.size();
     for (std::size_t i = 0; i < bestIdx.size(); ++i) {
@@ -668,11 +782,16 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
             const Change* first = ci.kanaBegin <= cj.kanaBegin ? &ci : &cj;
             const Change* second = ci.kanaBegin <= cj.kanaBegin ? &cj : &ci;
             if (first->kanaEnd + reach <= second->kanaBegin) {
+                const double combinedNgram = first->ngram + second->ngram - typedNgram;
+                const double combinedCost = first->cost + second->cost;
+                // Skip disjoint pairs strictly worse than the typed reading
+                // itself (cannot pass kNgramGate = 3.0 or SlipGate >= 3.0).
+                if (combinedNgram - combinedCost < typedNgram) continue;
                 Change combined;
                 combined.span0 = first->span0;
                 combined.span1 = second->span0;
-                combined.cost = first->cost + second->cost;
-                combined.ngram = first->ngram + second->ngram - typedNgram;
+                combined.cost = combinedCost;
+                combined.ngram = combinedNgram;
                 combined.kanaBegin = first->kanaBegin;
                 combined.kanaEnd = second->kanaEnd;
                 combined.kana.reserve(first->kana.size() + (second->kanaBegin - first->kanaEnd) + second->kana.size());
@@ -715,7 +834,7 @@ std::vector<KanaSlips::Reading> KanaSlips::Find(std::wstring_view keys, const Ro
         if (founds[i]->span0) usedSpans.push_back(founds[i]->span0);
         if (founds[i]->span1) usedSpans.push_back(founds[i]->span1);
         Reading reading{Applied(keys, usedSpans), pool[i], neural[i] - founds[i]->cost, {}, founds[i]->cost};
-        for (const Span* span : usedSpans) reading.edits.push_back({span->begin, span->end, span->with});
+        for (const Span* span : usedSpans) reading.edits.push_back({span->begin, span->end, std::wstring(span->WithView())});
         std::sort(reading.edits.begin(), reading.edits.end(), [](const auto& a, const auto& b) { return a.begin < b.begin; });
         out.push_back(std::move(reading));
     }

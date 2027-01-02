@@ -438,7 +438,8 @@ tekito::tsf::CandidateDetail MeaningFor(const Testbed& bed, const std::wstring& 
 // The candidate window, as the text service shows it (ShowJapaneseCandidates).
 void ShowCandidates(Testbed& bed) {
     using Kind = ja::CandidateList::Kind;
-    const auto list = ja::CandidateListFor(bed.Composer(), tekito::userdata::JapanesePageSize(bed.settings));
+    const auto list = ja::CandidateListFor(bed.Composer(), tekito::userdata::JapanesePageSize(bed.settings),
+                                           bed.settings.candidateNumberKeys);
     if (list.kind == Kind::None || !bed.settings.candidateWindowEnabled) {
         bed.candidates.Hide();
         return;
@@ -460,8 +461,10 @@ void ShowCandidates(Testbed& bed) {
     const RECT anchor = list.kind == Kind::Candidates && bed.hasFocusRect ? bed.focusRect : bed.caretRect;
     bed.candidates.SetStyle(bed.settings.candidateWindowStyle);
     bed.candidates.SetJapanese(tekito::userdata::UseJapaneseUi(bed.settings.uiLanguage));
+    const bool showNumbers = bed.settings.candidateNumberKeys &&
+                             (list.kind == Kind::Candidates || (list.kind == Kind::Predictions && selected.has_value()));
     bed.candidates.Show(anchor, rows, selected ? *selected : tekito::tsf::CandidateWindow::kNoSelection,
-                        list.pageStart, list.count, detail);
+                        list.pageStart, list.count, detail, {}, list.columnRows, list.page, list.pages, showNumbers);
 }
 
 // The English candidate list, as the text service shows it (ShowCandidates,
@@ -483,8 +486,9 @@ void ShowEnglishCandidates(Testbed& bed) {
     const auto detail = selected < rows.size() ? MeaningFor(bed, rows[selected].text, {}) : tekito::tsf::CandidateDetail{};
     bed.candidates.SetStyle(bed.settings.candidateWindowStyle);
     bed.candidates.SetJapanese(tekito::userdata::UseJapaneseUi(bed.settings.uiLanguage));
+    const bool showNumbers = bed.settings.candidateNumberKeys && state.IsCandidateNavigationActive();
     bed.candidates.Show(bed.hasFocusRect ? bed.focusRect : bed.caretRect, rows, selected, state.PageStart(),
-                        state.VisibleCount(), detail);
+                        state.VisibleCount(), detail, {}, 0, state.PageIndex(), state.PageCount(), showNumbers);
 }
 
 void Refresh(Testbed& bed) {
@@ -619,10 +623,11 @@ public:
         bed_.text += text;
         return true;
     }
-    void RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
-        if (!bed_.text.ends_with(shown)) return;
+    bool RestoreBeforeCaret(const std::wstring& shown, const std::wstring& typed) override {
+        if (!bed_.text.ends_with(shown)) return false;
         bed_.text.erase(bed_.text.size() - shown.size());
         bed_.text += typed;
+        return true;
     }
     bool ReplaceBeforeComposition(const std::wstring& shown, const std::wstring& text) override {
         if (!en_.composing || !bed_.text.ends_with(shown)) return false;

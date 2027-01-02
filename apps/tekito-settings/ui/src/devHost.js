@@ -64,6 +64,7 @@ const settingDefaults = {
   correctAtBoundary: true,
   spacelessEnglish: true,
   englishAllFullWidth: false,
+  englishDownSelectsCandidate: true,
   mixSettledMarker: false,
   mixEnglishUnderline: false,
   rainbowAccent: false,
@@ -82,6 +83,7 @@ const settingDefaults = {
   socialPersonalization: 1,
   candidateWindowStyle: 0,
   candidateRows: 0,
+  candidateNumberKeys: true,
   mixPunctuation: 0,
   mixDigitWidth: 0,
   mixNumberStyle: 1,
@@ -224,11 +226,12 @@ function initialState() {
       excludedApps: ["Code.exe"],
       builtInExcludedApps: ["WindowsTerminal.exe", "OpenConsole.exe", "conhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe"],
     },
-    version: "1.3.3",
+    version: "1.3.4",
     mode: japaneseInstalled ? "japanese" : "auto",
     runtime: { tsf: "Loaded", dataPacks: "12 / 13", japaneseData: japaneseInstalled ? "6 / 6" : "0 / 6", japanese: japaneseInstalled,
       // "?keyboard=us": Windows reports a US keyboard.
-      japaneseKeyboard: detectedJapaneseKeyboard, japaneseDataBytes: japaneseInstalled ? 0 : 92000000 },
+      japaneseKeyboard: detectedJapaneseKeyboard, japaneseDataBytes: japaneseInstalled ? 0 : 92000000,
+      ctrlShiftSwitches: true, tekitoDefault: false, defaultSaved: false, canTurnOffDefault: true, englishProfileEnabled: false },
     appearance: { accent: "#0078d4", systemLanguage: navigator.language.startsWith("ja") ? "ja" : "en" },
     learning: { enabled: true, count: 128 },
     learned: [
@@ -421,6 +424,12 @@ export function installMockHost() {
         return;
       } else if (type === "encryption.disable") {
         state.encryption = { wanted: false, encrypted: state.encryption.encrypted };
+      } else if (type === "windows.default.set") {
+        state.runtime = { ...state.runtime, tekitoDefault: true, defaultSaved: true, canTurnOffDefault: true };
+      } else if (type === "windows.default.restore") {
+        state.runtime = { ...state.runtime, tekitoDefault: false, defaultSaved: false };
+      } else if (type === "windows.englishProfile.remove") {
+        state.runtime = { ...state.runtime, englishProfileEnabled: false };
       } else if (type === "aiRuntime.windowsMl") {
         state.aiModels = { ...state.aiModels, runtime: { ...state.aiModels.runtime, windowsMlDownloading: true } };
         window.setTimeout(() => {

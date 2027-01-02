@@ -58,6 +58,7 @@ const Setting kSettings[] = {
     Setting{"candidate_rows", L"candidateRows", SettingGroup::Common, false, 0, UserSettings::kMaxCandidateRows,
             [](const UserSettings& s) { return s.candidateRows; },
             [](UserSettings& s, int value) { s.candidateRows = UserSettings::ValidCandidateRows(value); }, nullptr},
+    TEKITO_SWITCH(Common, "candidate_number_keys", L"candidateNumberKeys", candidateNumberKeys, nullptr),
     TEKITO_SWITCH(Common, "meanings_enabled", L"meaningsEnabled", meaningsEnabled, nullptr),
     TEKITO_SWITCH(Common, "meanings_in_ui_language", L"meaningsInUiLanguage", meaningsInUiLanguage, nullptr),
     TEKITO_SWITCH(Common, "date_conversion", L"dateConversion", dateConversion, nullptr),
@@ -116,6 +117,8 @@ const Setting kSettings[] = {
     TEKITO_SWITCH(Auto, "bracket_pairs", L"bracketPairs", english.bracketPairs, nullptr),
     TEKITO_SWITCH(Auto, "spaceless_english", L"spacelessEnglish", english.spacelessEnglish, nullptr),
     TEKITO_SWITCH(Auto, "english_all_full_width", L"englishAllFullWidth", english.allFullWidth, nullptr),
+    TEKITO_SWITCH(Auto, "english_down_selects_candidate", L"englishDownSelectsCandidate",
+                  english.downSelectsCandidate, nullptr),
 
     // Japanese mode's own.
     TEKITO_SWITCH(Japanese, "japanese_enabled", L"japaneseEnabled", japanese.enabled, nullptr),

@@ -67,6 +67,7 @@ struct KeyInput {
     // The key belongs to an English word typed with Shift in Japanese.
     bool englishSegment{false};
     std::size_t candidateIndex{0};
+    bool commitCandidate{false};
     PunctuationRole punctuationRole{PunctuationRole::ClauseSeparator};
 };
 

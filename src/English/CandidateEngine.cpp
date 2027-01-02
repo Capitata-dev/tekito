@@ -388,17 +388,31 @@ void CandidateEngine::AddDates(std::wstring_view rawText, std::vector<Candidate>
     auto dates = SpecialConversions::Installed().Dates(SpecialConversions::Language::English, word,
                                                        LocalTime::Now());
     if (dates.empty() || candidates.empty()) return;
-    // Right after the word as typed, which stays first: a date is only
-    // ever offered.
+    // Keep up to two primary English date formats on Page 1 after the word as
+    // typed; remaining formats start Page 2 so Page 1 is not filled solely by
+    // date variants.
+    constexpr std::size_t kPageOneDates = 2;
+    constexpr std::size_t kSecondPage = 5;
     const auto original = std::find_if(candidates.begin(), candidates.end(),
                                        [](const Candidate& candidate) { return candidate.isOriginal; });
-    auto at = original == candidates.end() ? candidates.begin() + 1 : original + 1;
+    std::size_t atIndex = original == candidates.end()
+                              ? 1u
+                              : static_cast<std::size_t>(original - candidates.begin()) + 1u;
+    std::size_t inserted = 0;
     for (auto& date : dates) {
         Candidate candidate;
         candidate.text = std::move(date);
         candidate.isProtected = true;
         candidate.policyFlags = CandidatePolicySuggestOnly;
-        at = candidates.insert(at, std::move(candidate)) + 1;
+        if (inserted < kPageOneDates) {
+            const auto pos = std::min(atIndex, candidates.size());
+            candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(pos), std::move(candidate));
+            atIndex = pos + 1u;
+        } else {
+            const auto pageTwo = std::min<std::size_t>(candidates.size(), kSecondPage + (inserted - kPageOneDates));
+            candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(pageTwo), std::move(candidate));
+        }
+        ++inserted;
     }
 }
 
@@ -407,28 +421,58 @@ void CandidateEngine::AddSymbols(std::wstring_view rawText, std::vector<Candidat
     for (auto& c : word) c = static_cast<wchar_t>(std::towlower(c));
     auto symbols = SpecialConversions::Installed().SymbolsNamed(word);
     if (symbols.empty() || candidates.empty()) return;
-    // After the word as typed and its emoji: a symbol is only ever offered.
-    auto at = std::find_if(candidates.begin(), candidates.end(),
-                           [](const Candidate& candidate) { return candidate.isOriginal; });
-    at = at == candidates.end() ? candidates.begin() + 1 : at + 1;
-    while (at != candidates.end() && at->label == SemanticLabel::Emoji) ++at;
+    // Compact symbols (♡, ♥, ☆, ★, →, ©, ™) stay on Page 1 after the word as
+    // typed and its emoji (at most 2); multi-character kaomoji from the common
+    // kaomoji pack start at Page 2 so Page 1 stays focused on English words,
+    // slang expansions (I don't know, oh my god), and at most 1 emoji.
+    constexpr std::size_t kPageOneSymbols = 2;
+    constexpr std::size_t kSecondPage = 5;
+    const auto original = std::find_if(candidates.begin(), candidates.end(),
+                                       [](const Candidate& candidate) { return candidate.isOriginal; });
+    std::size_t atIndex = original == candidates.end()
+                              ? 1u
+                              : static_cast<std::size_t>(original - candidates.begin()) + 1u;
+    while (atIndex < candidates.size() && candidates[atIndex].label == SemanticLabel::Emoji) ++atIndex;
+    std::size_t pageOneInserted = 0;
+    std::size_t pageTwoInserted = 0;
     for (auto& symbol : symbols) {
         const bool seen = std::any_of(candidates.begin(), candidates.end(),
                                       [&](const Candidate& candidate) { return candidate.text == symbol; });
         if (seen) continue;
+        const bool compactSymbol = symbol.size() <= 2;
         Candidate candidate;
         candidate.text = std::move(symbol);
         candidate.isProtected = true;
         candidate.policyFlags = CandidatePolicySuggestOnly;
-        at = candidates.insert(at, std::move(candidate)) + 1;
+        if (compactSymbol && pageOneInserted < kPageOneSymbols) {
+            const auto pos = std::min(atIndex, candidates.size());
+            candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(pos), std::move(candidate));
+            atIndex = pos + 1u;
+            ++pageOneInserted;
+        } else {
+            const auto dest = std::min<std::size_t>(candidates.size(), kSecondPage + pageTwoInserted);
+            candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(dest), std::move(candidate));
+            ++pageTwoInserted;
+        }
     }
 }
 
 void CandidateEngine::AddNumbers(std::wstring_view rawText, std::vector<Candidate>& candidates) {
     const auto digits = SpecialConversions::EnglishNumber(rawText);
     if (!digits || candidates.empty()) return;
-    auto numbers = SpecialConversions::Installed().Numbers(*digits);
-    numbers.insert(numbers.begin(), *digits);
+    // In English Auto mode, offer ASCII digits and the English ordinal (3, 3rd)
+    // on Page 1 instead of Japanese full-width digits and kanji numerals (３, 三, 参).
+    std::vector<std::wstring> numbers{*digits};
+    if (!digits->empty() && std::all_of(digits->begin(), digits->end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; })) {
+        const wchar_t last = digits->back();
+        const bool teen = digits->size() >= 2 && (*digits)[digits->size() - 2] == L'1';
+        const std::wstring_view suffix = teen ? L"th"
+                                              : last == L'1' ? L"st"
+                                              : last == L'2' ? L"nd"
+                                              : last == L'3' ? L"rd"
+                                                             : L"th";
+        numbers.push_back(*digits + std::wstring(suffix));
+    }
     // After the word as typed and its emoji, as symbols are: a number is
     // only ever offered.
     auto at = std::find_if(candidates.begin(), candidates.end(),

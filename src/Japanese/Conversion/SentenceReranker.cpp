@@ -30,6 +30,67 @@ constexpr std::uint32_t kArchTransformer = 1;
 constexpr std::uint32_t kArchHybrid = 2;
 constexpr wchar_t kSpace = L'\x2581';  // SentencePiece's ▁ for a space
 
+// Single stack-scoped Windows threadpool work object reused across all
+// layers (zero persistent threads, 100% DllMain-safe).
+struct ScopedTreePool {
+#if defined(_WIN32)
+    struct Dispatch {
+        void (*fn)(void*, std::size_t, std::size_t) noexcept {nullptr};
+        void* ctx{nullptr};
+        std::size_t count{0};
+        std::size_t chunk{1};
+        std::atomic<std::size_t> next{0};
+    };
+    Dispatch job;
+    PTP_WORK work{nullptr};
+    static VOID CALLBACK Worker(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
+        auto& j = *static_cast<Dispatch*>(ctx);
+        for (;;) {
+            const std::size_t start = j.next.fetch_add(j.chunk, std::memory_order_relaxed);
+            if (start >= j.count) break;
+            const std::size_t end = std::min(start + j.chunk, j.count);
+            j.fn(j.ctx, start, end);
+        }
+    }
+    explicit ScopedTreePool(bool enable) noexcept {
+        if (enable) work = CreateThreadpoolWork(Worker, &job, nullptr);
+    }
+    ~ScopedTreePool() noexcept {
+        if (work) CloseThreadpoolWork(work);
+    }
+    ScopedTreePool(const ScopedTreePool&) = delete;
+    ScopedTreePool& operator=(const ScopedTreePool&) = delete;
+#else
+    explicit ScopedTreePool(bool) noexcept {}
+#endif
+    template <typename Fn>
+    void Run(std::size_t count, std::size_t chunk, std::size_t maxWorkers, Fn&& fn) noexcept {
+        if (count == 0) return;
+#if defined(_WIN32)
+        static const std::size_t hwCap = []() -> std::size_t {
+            const unsigned hw = std::thread::hardware_concurrency();
+            if (hw <= 2) return 1;
+            return std::min<std::size_t>(8, std::max<std::size_t>(2, hw / 2));
+        }();
+        const std::size_t cap = std::min(maxWorkers, hwCap);
+        const std::size_t numChunks = (count + chunk - 1) / chunk;
+        if (work && cap > 1 && numChunks >= 2) {
+            job.fn = [](void* c, std::size_t a, std::size_t b) noexcept { (*static_cast<Fn*>(c))(a, b); };
+            job.ctx = &fn;
+            job.count = count;
+            job.chunk = chunk;
+            job.next.store(0, std::memory_order_relaxed);
+            const std::size_t workers = std::min(cap, numChunks);
+            for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
+            Worker(nullptr, &job, nullptr);
+            WaitForThreadpoolWorkCallbacks(work, FALSE);
+            return;
+        }
+#endif
+        fn(0, count);
+    }
+};
+
 void ApplyRope(float* vec, std::uint32_t heads, std::uint32_t headDim, const float* cosRow,
                const float* sinRow) noexcept {
     const std::uint32_t half = headDim / 2;
@@ -434,8 +495,9 @@ bool SentenceReranker::Open(const std::filesystem::path& packDirectory) {
     if (version_ >= kVersion2) {
         // Default Context-Aware Decoding contrast for TKRR v2 packs, capped to
         // prevent rare/OOV candidates with extreme no-context scores from
-        // receiving unbounded PMI bonuses.
-        cadBeta_ = 1.8f;
+        // receiving unbounded PMI bonuses. Balanced at 1.0 so Tier-0 provides
+        // moderate context lift without overriding Tier-1 bidirectional CAD.
+        cadBeta_ = 1.0f;
         cadCap_ = 4.5f;
         const auto backwardPath = packDirectory / L"backward.bin";
         std::error_code ec;
@@ -930,7 +992,19 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
     // Collect all trie nodes requiring a Transformer state in topological
     // (BFS depth) order so every node's ancestors appear either already cached
     // in `nodes` or at an earlier index in `evalNodes`.
-    std::vector<std::size_t> depth(nodes.size(), 0);
+    struct TreeScratch {
+        std::vector<std::size_t> depth;
+        std::vector<std::vector<std::size_t>> levels;
+        std::vector<std::size_t> evalNodes;
+        std::vector<std::size_t> evalIdx;
+        std::vector<std::size_t> ancOff;
+        std::vector<const float*> ancK;
+        std::vector<const float*> ancV;
+        std::vector<std::size_t> path;
+    };
+    thread_local TreeScratch ts;
+    auto& depth = ts.depth;
+    depth.assign(nodes.size(), 0);
     std::size_t maxDepth = 0;
     for (std::size_t i = 1; i < nodes.size(); ++i) {
         depth[i] = depth[nodes[i].parent] + 1;
@@ -938,7 +1012,9 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
     }
     if (maxDepth == 0) return;
 
-    std::vector<std::vector<std::size_t>> levels(maxDepth + 1);
+    auto& levels = ts.levels;
+    if (levels.size() < maxDepth + 1) levels.resize(maxDepth + 1);
+    for (std::size_t d = 0; d <= maxDepth; ++d) levels[d].clear();
     std::size_t batch = 0;
     for (std::size_t i = 1; i < nodes.size(); ++i) {
         if (needState[i]) {
@@ -948,9 +1024,11 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
     }
     if (batch == 0) return;
 
-    std::vector<std::size_t> evalNodes;
-    evalNodes.reserve(batch);
-    std::vector<std::size_t> evalIdx(nodes.size(), SIZE_MAX);
+    auto& evalNodes = ts.evalNodes;
+    evalNodes.clear();
+    if (evalNodes.capacity() < batch) evalNodes.reserve(batch);
+    auto& evalIdx = ts.evalIdx;
+    evalIdx.assign(nodes.size(), SIZE_MAX);
     for (std::size_t d = 1; d <= maxDepth; ++d) {
         for (const std::size_t u : levels[d]) {
             evalIdx[u] = evalNodes.size();
@@ -990,12 +1068,16 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
     }
 
     // Build flat root-to-self ancestor KV pointer arrays for each trie node `b`.
-    std::vector<std::size_t> ancOff(batch + 1, 0);
-    std::vector<const float*> ancK;
-    std::vector<const float*> ancV;
-    ancK.reserve(batch * std::min<std::size_t>(maxDepth + 2, 32));
-    ancV.reserve(batch * std::min<std::size_t>(maxDepth + 2, 32));
-    std::vector<std::size_t> path;
+    auto& ancOff = ts.ancOff;
+    ancOff.assign(batch + 1, 0);
+    auto& ancK = ts.ancK;
+    auto& ancV = ts.ancV;
+    ancK.clear();
+    ancV.clear();
+    const std::size_t estAnc = batch * std::min<std::size_t>(maxDepth + 2, 32);
+    if (ancK.capacity() < estAnc) ancK.reserve(estAnc);
+    if (ancV.capacity() < estAnc) ancV.reserve(estAnc);
+    auto& path = ts.path;
     for (std::size_t b = 0; b < batch; ++b) {
         path.clear();
         for (std::size_t up = evalNodes[b];; up = nodes[up].parent) {
@@ -1011,8 +1093,6 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
         ancOff[b + 1] = ancK.size();
     }
 
-    auto& normBuf = scratch.norm;
-    normBuf.resize(embed_);
     auto& scales = scratch.batchScales;
     scales.resize(batch);
     auto& qBuf = scratch.batchQ;
@@ -1023,6 +1103,10 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
     auto& qFfn = scratch.batchQFfn;
     auto& dots = scratch.dots;
 
+    ScopedTreePool pool(batch >= 32);
+    const std::size_t parElemWorkers = (batch >= 96) ? 4 : 1;
+    const std::size_t attnWorkers = (batch >= 96) ? 8 : ((batch >= 32) ? 4 : 1);
+
     for (std::uint32_t l = 0; l < layers_; ++l) {
         const auto& layer = transformerLayers_[l];
         const std::size_t layerOff = std::size_t{layer.attnSlot} * kvDim_;
@@ -1030,139 +1114,140 @@ void SentenceReranker::EvaluateAttentionTree(Memory& store, std::span<const std:
         attnBuf.resize(batch * embed_);
 
         // 1. Attention RMSNorm + single batched QKV projection for entire trie.
-        for (std::size_t b = 0; b < batch; ++b) {
-            RmsNorm(xs.data() + b * embed_, layer.attnNorm, embed_, 1e-6f, normBuf.data());
-            scales[b] = Quantize(normBuf.data(), embed_, qEmbed.data() + b * embed_);
-        }
+        pool.Run(batch, 16, parElemWorkers, [&](std::size_t b0, std::size_t b1) noexcept {
+            thread_local std::vector<float> tlsNorm;
+            if (tlsNorm.size() < embed_) tlsNorm.resize(embed_);
+            for (std::size_t b = b0; b < b1; ++b) {
+                RmsNorm(xs.data() + b * embed_, layer.attnNorm, embed_, 1e-6f, tlsNorm.data());
+                scales[b] = Quantize(tlsNorm.data(), embed_, qEmbed.data() + b * embed_);
+            }
+        });
         dots.resize(batch * qkvRows);
         DotRowsBatch(layer.wqkv, qkvRows, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.wqkvBias));
-        for (std::size_t b = 0; b < batch; ++b) {
-            const float sb = scales[b];
-            const std::int32_t* db = dots.data() + b * qkvRows;
-            float* qb = qBuf.data() + b * embed_;
-            float* curK = states[b].k.data() + layerOff;
-            float* curV = states[b].v.data() + layerOff;
-            DequantScale(db, layer.wqkvScale, sb, embed_, qb);
-            DequantScale(db + embed_, layer.wqkvScale + embed_, sb, kvDim_, curK);
-            DequantScale(db + embed_ + kvDim_, layer.wqkvScale + embed_ + kvDim_, sb, kvDim_, curV);
-            const std::size_t ropePos = std::min(states[b].pos, std::size_t{maxSeq_} - 1);
-            const float* cosRow = ropeCos_.data() + ropePos * (headDim_ / 2);
-            const float* sinRow = ropeSin_.data() + ropePos * (headDim_ / 2);
-            ApplyRope(qb, heads_, headDim_, cosRow, sinRow);
-            ApplyRope(curK, kvHeads_, headDim_, cosRow, sinRow);
-        }
+        pool.Run(batch, 16, parElemWorkers, [&](std::size_t b0, std::size_t b1) noexcept {
+            for (std::size_t b = b0; b < b1; ++b) {
+                const float sb = scales[b];
+                const std::int32_t* db = dots.data() + b * qkvRows;
+                float* qb = qBuf.data() + b * embed_;
+                float* curK = states[b].k.data() + layerOff;
+                float* curV = states[b].v.data() + layerOff;
+                DequantScale(db, layer.wqkvScale, sb, embed_, qb);
+                DequantScale(db + embed_, layer.wqkvScale + embed_, sb, kvDim_, curK);
+                DequantScale(db + embed_ + kvDim_, layer.wqkvScale + embed_ + kvDim_, sb, kvDim_, curV);
+                const std::size_t ropePos = std::min(states[b].pos, std::size_t{maxSeq_} - 1);
+                const float* cosRow = ropeCos_.data() + ropePos * (headDim_ / 2);
+                const float* sinRow = ropeSin_.data() + ropePos * (headDim_ / 2);
+                ApplyRope(qb, heads_, headDim_, cosRow, sinRow);
+                ApplyRope(curK, kvHeads_, headDim_, cosRow, sinRow);
+            }
+        });
 
-        // 2. Exact causal tree GQA Attention (context + trie ancestors + self).
-        auto runAttnToken = [&](std::size_t b, std::vector<float>& localScores) {
-            const std::size_t aBegin = ancOff[b];
-            const std::size_t aLen = ancOff[b + 1] - aBegin;
-            const std::size_t totalKeys = ctxLen + aLen;
-            const std::size_t firstKey =
-                (layer.window > 0 && totalKeys > layer.window) ? (totalKeys - layer.window) : 0;
-            const std::size_t activeKeys = totalKeys - firstKey;
-            localScores.resize(activeKeys);
-            const float* qb = qBuf.data() + b * embed_;
-            float* ob = attnBuf.data() + b * embed_;
-            const std::size_t ancStart = firstKey > ctxLen ? firstKey - ctxLen : 0;
-            for (std::uint32_t h = 0; h < heads_; ++h) {
-                const float* qh = qb + std::size_t{h} * headDim_;
-                const std::size_t kvhOff = std::size_t{h / groupSize} * headDim_;
-                float maxScore = -std::numeric_limits<float>::infinity();
-                std::size_t s = 0;
-                if (firstKey < ctxLen) {
-                    for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
-                        const float sc = DotFloat(qh, ctxK + i * stepStride + layerOff + kvhOff, headDim_) * invSqrtD;
-                        localScores[s] = sc;
-                        maxScore = std::max(maxScore, sc);
+        // 2. Exact causal tree GQA Attention (context + trie ancestors + self),
+        // grouped by KV head so each ancestor K/V cache line is loaded once
+        // across all `groupSize` query heads (bit-exact with per-head loop).
+        pool.Run(batch, 8, attnWorkers, [&](std::size_t b0, std::size_t b1) noexcept {
+            thread_local std::vector<float> tlsScores;
+            thread_local std::vector<float> tlsMax;
+            if (tlsMax.size() < groupSize) tlsMax.resize(groupSize);
+            for (std::size_t b = b0; b < b1; ++b) {
+                const std::size_t aBegin = ancOff[b];
+                const std::size_t aLen = ancOff[b + 1] - aBegin;
+                const std::size_t totalKeys = ctxLen + aLen;
+                const std::size_t firstKey =
+                    (layer.window > 0 && totalKeys > layer.window) ? (totalKeys - layer.window) : 0;
+                const std::size_t activeKeys = totalKeys - firstKey;
+                const std::size_t neededScores = std::size_t{groupSize} * activeKeys;
+                if (tlsScores.size() < neededScores) tlsScores.resize(neededScores);
+                const float* qb = qBuf.data() + b * embed_;
+                float* ob = attnBuf.data() + b * embed_;
+                const std::size_t ancStart = firstKey > ctxLen ? firstKey - ctxLen : 0;
+                for (std::uint32_t kvh = 0; kvh < kvHeads_; ++kvh) {
+                    const std::size_t kvhOff = std::size_t{kvh} * headDim_;
+                    const std::uint32_t hBase = kvh * groupSize;
+                    for (std::uint32_t g = 0; g < groupSize; ++g) {
+                        tlsMax[g] = -std::numeric_limits<float>::infinity();
+                    }
+                    std::size_t s = 0;
+                    if (firstKey < ctxLen) {
+                        for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
+                            const float* kp = ctxK + i * stepStride + layerOff + kvhOff;
+                            for (std::uint32_t g = 0; g < groupSize; ++g) {
+                                const float* qh = qb + std::size_t{hBase + g} * headDim_;
+                                const float sc = DotFloat(qh, kp, headDim_) * invSqrtD;
+                                tlsScores[std::size_t{g} * activeKeys + s] = sc;
+                                if (sc > tlsMax[g]) tlsMax[g] = sc;
+                            }
+                        }
+                    }
+                    for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
+                        const float* kp = ancK[aBegin + i] + layerOff + kvhOff;
+                        for (std::uint32_t g = 0; g < groupSize; ++g) {
+                            const float* qh = qb + std::size_t{hBase + g} * headDim_;
+                            const float sc = DotFloat(qh, kp, headDim_) * invSqrtD;
+                            tlsScores[std::size_t{g} * activeKeys + s] = sc;
+                            if (sc > tlsMax[g]) tlsMax[g] = sc;
+                        }
+                    }
+                    for (std::uint32_t g = 0; g < groupSize; ++g) {
+                        SoftmaxInPlace(tlsScores.data() + std::size_t{g} * activeKeys, activeKeys, tlsMax[g]);
+                        float* oh = ob + std::size_t{hBase + g} * headDim_;
+                        std::fill(oh, oh + headDim_, 0.0f);
+                    }
+                    s = 0;
+                    if (firstKey < ctxLen) {
+                        for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
+                            const float* vp = ctxV + i * stepStride + layerOff + kvhOff;
+                            for (std::uint32_t g = 0; g < groupSize; ++g) {
+                                float* oh = ob + std::size_t{hBase + g} * headDim_;
+                                AddScaledFloat(oh, vp, tlsScores[std::size_t{g} * activeKeys + s], headDim_);
+                            }
+                        }
+                    }
+                    for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
+                        const float* vp = ancV[aBegin + i] + layerOff + kvhOff;
+                        for (std::uint32_t g = 0; g < groupSize; ++g) {
+                            float* oh = ob + std::size_t{hBase + g} * headDim_;
+                            AddScaledFloat(oh, vp, tlsScores[std::size_t{g} * activeKeys + s], headDim_);
+                        }
                     }
                 }
-                for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
-                    const float sc = DotFloat(qh, ancK[aBegin + i] + layerOff + kvhOff, headDim_) * invSqrtD;
-                    localScores[s] = sc;
-                    maxScore = std::max(maxScore, sc);
-                }
-                SoftmaxInPlace(localScores.data(), activeKeys, maxScore);
-                float* oh = ob + std::size_t{h} * headDim_;
-                std::fill(oh, oh + headDim_, 0.0f);
-                s = 0;
-                if (firstKey < ctxLen) {
-                    for (std::size_t i = firstKey; i < ctxLen; ++i, ++s) {
-                        AddScaledFloat(oh, ctxV + i * stepStride + layerOff + kvhOff, localScores[s], headDim_);
-                    }
-                }
-                for (std::size_t i = ancStart; i < aLen; ++i, ++s) {
-                    AddScaledFloat(oh, ancV[aBegin + i] + layerOff + kvhOff, localScores[s], headDim_);
-                }
+                scales[b] = Quantize(ob, embed_, qEmbed.data() + b * embed_);
             }
-            scales[b] = Quantize(ob, embed_, qEmbed.data() + b * embed_);
-        };
-#if defined(_WIN32)
-        static const std::size_t kAttnWorkers = []() -> std::size_t {
-            const unsigned hw = std::thread::hardware_concurrency();
-            return hw <= 2 ? 1 : std::min<std::size_t>(4, hw / 2);
-        }();
-        if (kAttnWorkers > 1 && batch >= 32) {
-            struct AttnJob {
-                std::size_t batch;
-                std::atomic<std::size_t> next{0};
-                decltype(runAttnToken)* fn;
-            };
-            constexpr std::size_t kChunk = 8;
-            AttnJob job{batch, 0, &runAttnToken};
-            auto worker = [](PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WORK) noexcept {
-                auto& j = *static_cast<AttnJob*>(ctx);
-                thread_local std::vector<float> tlsScores;
-                for (;;) {
-                    const std::size_t start = j.next.fetch_add(kChunk, std::memory_order_relaxed);
-                    if (start >= j.batch) break;
-                    const std::size_t end = std::min(start + kChunk, j.batch);
-                    for (std::size_t b = start; b < end; ++b) (*j.fn)(b, tlsScores);
-                }
-            };
-            if (PTP_WORK work = CreateThreadpoolWork(worker, &job, nullptr)) {
-                const std::size_t numBlocks = (batch + kChunk - 1) / kChunk;
-                const std::size_t workers = std::min(kAttnWorkers, numBlocks);
-                for (std::size_t t = 1; t < workers; ++t) SubmitThreadpoolWork(work);
-                worker(nullptr, &job, nullptr);
-                WaitForThreadpoolWorkCallbacks(work, FALSE);
-                CloseThreadpoolWork(work);
-            } else {
-                for (std::size_t b = 0; b < batch; ++b) runAttnToken(b, scratch.scores);
-            }
-        } else
-#endif
-        {
-            for (std::size_t b = 0; b < batch; ++b) runAttnToken(b, scratch.scores);
-        }
+        });
 
-        // 3. Single batched output projection + residual.
+        // 3. Single batched output projection + residual + FFN RMSNorm + Quantize.
         dots.resize(batch * embed_);
         DotRowsBatch(layer.wo, embed_, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.woBias));
-        for (std::size_t b = 0; b < batch; ++b) {
-            DequantAdd(dots.data() + b * embed_, layer.woScale, scales[b], embed_, xs.data() + b * embed_);
-        }
-
-        // 4. FFN RMSNorm + single batched SwiGLU + down projection + residual.
         const std::uint32_t layerFfn = layer.ffnDim;
         const std::size_t guRows = 2 * std::size_t{layerFfn};
         ffnBuf.resize(batch * layerFfn);
         qFfn.resize(batch * layerFfn);
-        for (std::size_t b = 0; b < batch; ++b) {
-            RmsNorm(xs.data() + b * embed_, layer.ffnNorm, embed_, 1e-6f, normBuf.data());
-            scales[b] = Quantize(normBuf.data(), embed_, qEmbed.data() + b * embed_);
-        }
+        pool.Run(batch, 16, parElemWorkers, [&](std::size_t b0, std::size_t b1) noexcept {
+            thread_local std::vector<float> tlsNorm;
+            if (tlsNorm.size() < embed_) tlsNorm.resize(embed_);
+            for (std::size_t b = b0; b < b1; ++b) {
+                float* xb = xs.data() + b * embed_;
+                DequantAdd(dots.data() + b * embed_, layer.woScale, scales[b], embed_, xb);
+                RmsNorm(xb, layer.ffnNorm, embed_, 1e-6f, tlsNorm.data());
+                scales[b] = Quantize(tlsNorm.data(), embed_, qEmbed.data() + b * embed_);
+            }
+        });
         dots.resize(batch * guRows);
         DotRowsBatch(layer.wgu, guRows, embed_, qEmbed.data(), batch, dots.data(), biasPtr(layer.wguBias));
-        for (std::size_t b = 0; b < batch; ++b) {
-            float* fb = ffnBuf.data() + b * layerFfn;
-            SwiGluDequant(dots.data() + b * guRows, layer.wguScale, scales[b], layerFfn, fb);
-            scales[b] = Quantize(fb, layerFfn, qFfn.data() + b * layerFfn);
-        }
+        pool.Run(batch, 16, parElemWorkers, [&](std::size_t b0, std::size_t b1) noexcept {
+            for (std::size_t b = b0; b < b1; ++b) {
+                float* fb = ffnBuf.data() + b * layerFfn;
+                SwiGluDequant(dots.data() + b * guRows, layer.wguScale, scales[b], layerFfn, fb);
+                scales[b] = Quantize(fb, layerFfn, qFfn.data() + b * layerFfn);
+            }
+        });
         dots.resize(batch * embed_);
         DotRowsBatch(layer.wdown, embed_, layerFfn, qFfn.data(), batch, dots.data(), biasPtr(layer.wdownBias));
-        for (std::size_t b = 0; b < batch; ++b) {
-            DequantAdd(dots.data() + b * embed_, layer.wdownScale, scales[b], embed_, xs.data() + b * embed_);
-        }
+        pool.Run(batch, 16, parElemWorkers, [&](std::size_t b0, std::size_t b1) noexcept {
+            for (std::size_t b = b0; b < b1; ++b) {
+                DequantAdd(dots.data() + b * embed_, layer.wdownScale, scales[b], embed_, xs.data() + b * embed_);
+            }
+        });
     }
 
     for (std::size_t b = 0; b < batch; ++b) {
@@ -1251,7 +1336,7 @@ std::vector<double> SentenceReranker::EvaluatePieceLists(std::span<const std::ve
                                                          bool relative) const {
     std::vector<double> result(pieceLists.size(), 0.0);
     if (!IsOpen() || pieceLists.empty()) return result;
-    Scratch scratch;
+    thread_local Scratch scratch;
     Memory local;
     Memory& store = memory ? *memory : local;
     constexpr std::size_t kMostNodes = 2048;
@@ -1480,6 +1565,85 @@ std::vector<double> SentenceReranker::LogProbabilities(std::span<const std::wstr
     return Evaluate(sentences, context, memory, false);
 }
 
+std::vector<std::pair<std::size_t, double>> SentenceReranker::PieceSurprisals(std::wstring_view sentence,
+                                                                              std::wstring_view context,
+                                                                              Memory* memory) const {
+    std::vector<std::pair<std::size_t, double>> out;
+    if (!IsOpen() || !memory || memory->nodes_.empty() || memory->context_ != context) return out;
+    const std::wstring normalized = Normalized(sentence);
+    if (normalized.size() <= 1) return out;
+    std::vector<std::size_t> starts;
+    for (std::size_t i = 0; i < normalized.size(); ++i) {
+        starts.push_back(i);
+        if (normalized[i] >= 0xD800 && normalized[i] <= 0xDBFF && i + 1 < normalized.size() &&
+            normalized[i + 1] >= 0xDC00 && normalized[i + 1] <= 0xDFFF) {
+            ++i;
+        }
+    }
+    starts.push_back(normalized.size());
+    const std::size_t n = starts.size() - 1;
+    std::vector<Best> best(n + 1);
+    best[0].score = 0;
+    const std::wstring_view normalizedView(normalized);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (best[i].score == kNone) continue;
+        bool single = false;
+        for (std::size_t j = i + 1; j <= n && starts[j] - starts[i] <= longestPiece_; ++j) {
+            const auto found = pieces_.find(normalizedView.substr(starts[i], starts[j] - starts[i]));
+            if (found == pieces_.end()) continue;
+            single = single || j == i + 1;
+            const double score = best[i].score + found->second.score;
+            if (score > best[j].score) best[j] = {score, i, found->second.id, false};
+        }
+        if (!single) {
+            const double score = best[i].score + unknownScore_;
+            if (score > best[i + 1].score) best[i + 1] = {score, i, 0, true};
+        }
+    }
+    std::vector<std::size_t> path;
+    for (std::size_t at = n; at > 0; at = best[at].from) path.push_back(at);
+    std::reverse(path.begin(), path.end());
+    std::vector<std::pair<std::uint32_t, std::size_t>> pieces;
+    for (const std::size_t end : path) {
+        const Best& step = best[end];
+        // Subtract 1 for the leading ▁ injected by Normalized(), clamping at 0.
+        const std::size_t charEnd = starts[end] > 0 ? starts[end] - 1 : 0;
+        if (!step.unknown) {
+            pieces.emplace_back(step.id, charEnd);
+            continue;
+        }
+        const std::size_t begin = starts[step.from];
+        char32_t c = normalized[begin];
+        if (starts[end] - begin == 2) c = 0x10000 + ((c - 0xD800) << 10) + (normalized[begin + 1] - 0xDC00);
+        std::vector<std::uint8_t> utf8;
+        AppendUtf8(c, utf8);
+        for (const std::uint8_t b : utf8) pieces.emplace_back(bytePiece_[b], charEnd);
+    }
+    const auto& nodes = memory->nodes_;
+    std::size_t at = 0;
+    out.reserve(pieces.size());
+    for (const auto& [piece, charEnd] : pieces) {
+        std::size_t next = 0;
+        for (const std::size_t child : nodes[at].children) {
+            if (nodes[child].piece == piece) {
+                next = child;
+                break;
+            }
+        }
+        if (next == 0) {
+            out.clear();
+            return out;
+        }
+        if (nodes[next].scored) {
+            out.emplace_back(charEnd, nodes[next].edgeLogProb);
+        } else if (selfNormalized_ && nodes[at].state) {
+            out.emplace_back(charEnd, ScoreSelfNormalized(*nodes[at].state, piece));
+        }
+        at = next;
+    }
+    return out;
+}
+
 std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, std::size_t ranked,
                                      double penalty, std::wstring_view context,
                                      std::vector<std::pair<double, double>>* scored, Memory* memory) const {
@@ -1526,16 +1690,17 @@ std::size_t SentenceReranker::Choose(std::span<const std::wstring> sentences, st
                 // possible CAD boost cannot bring any alternate within range of
                 // candidate 0, skip the redundant no-context pass.
                 bool needCadPass = true;
-                if (cadCap_ > 0.0f && scored == nullptr) {
+                if (cadCap_ > 0.0f) {
                     const double maxCadBoost = static_cast<double>(cadBeta_) * ctxRamp * static_cast<double>(cadCap_);
                     double bestAltGap = -std::numeric_limits<double>::infinity();
                     for (std::size_t j = 1; j < active.size(); ++j) {
                         bestAltGap = std::max(bestAltGap, logProbabilities[active[j]] - ctx0);
                     }
-                    if (bestAltGap + maxCadBoost < -1.0) needCadPass = false;
+                    const double skipThreshold = (scored == nullptr) ? -1.0 : -8.0;
+                    if (bestAltGap + maxCadBoost < skipThreshold) needCadPass = false;
                 }
                 if (needCadPass) {
-                    const auto noContext = Evaluate(subset, {}, nullptr, true);
+                    const auto noContext = Evaluate(subset, {}, memory ? &memory->NoCtx() : nullptr, true);
                     if (noContext.size() == active.size()) {
                         const double noCtx0 = noContext[0];
                         for (std::size_t j = 1; j < active.size(); ++j) {

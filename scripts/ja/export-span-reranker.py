@@ -219,6 +219,11 @@ def export_pack(
 
     manifest = {
         "pack_id": out_dir.name,
+        "display_name": "TEKITO-Span (Japanese Span Reranker)",
+        "schema_version": 1,
+        "version": time.strftime("%Y.%m"),
+        "language": "ja-JP",
+        "type": "japanese-span",
         "format": "ja-span-v1",
         "file": "model.bin",
         "pieces_file": "pieces.bin",
@@ -229,11 +234,53 @@ def export_pack(
         "blend_weight": blend_weight,
         "escalate_margin": escalate_margin,
         "sha256": {
-            "file": hashlib.sha256(model_path.read_bytes()).hexdigest(),
-            "pieces": hashlib.sha256(pieces_path.read_bytes()).hexdigest(),
+            "file": hashlib.sha256(model_path.read_bytes()).hexdigest().upper(),
+            "pieces": hashlib.sha256(pieces_path.read_bytes()).hexdigest().upper(),
         },
+        "license": "FSL-1.1-ALv2",
+        "source": (
+            f"TEKITO-Span (ja-span-v1: {layers}-layer INT8 Q8 span reranker"
+            + (" with Zero-Softmax LogZ-Head" if has_logz else "")
+            + f"), fine-tuned from {model_id} (MIT) with offline logit distillation "
+            "from sbintuitions/modernbert-ja-310m (MIT) on commercial-safe Japanese corpora "
+            "(ODC-BY 1.0, PDDL 1.0, CC BY 3.0/4.0, Apache-2.0, CC BY 2.0 FR, CC0)"
+        ),
+        "notice_file": "NOTICE",
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    notice_path = out_dir / "NOTICE"
+    if not notice_path.exists():
+        notice_path.write_text(
+            f"TEKITO-Span (ja-span-v1): the in-process neural span reranker\n"
+            f"({layers}-layer INT8 Q8"
+            + (" with Zero-Softmax LogZ-Head" if has_logz else "")
+            + ")\n"
+            "trained and exported by TEKITO under FSL-1.1-ALv2 (Copyright 2026 Capitata).\n\n"
+            "Base model and offline logit distillation teacher (permissive licenses):\n\n"
+            f"- {model_id} (SB Intuitions Corp.), under the MIT License\n"
+            "- sbintuitions/modernbert-ja-310m (SB Intuitions Corp.), under the MIT License\n\n"
+            "Fine-tuning corpora (commercial-safe, non-copyleft Japanese text):\n\n"
+            "- the zenz-v2.5-dataset (https://huggingface.co/datasets/Miwa-Keita/zenz-v2.5-dataset),\n"
+            "  its llm-jp-corpus-v3 part, under the Open Data Commons Attribution License\n"
+            "  (ODC-BY 1.0): https://opendatacommons.org/licenses/by/1-0/\n"
+            "- ABEJA-CC-JA (https://registry.opendata.aws/abeja-cc-ja/), under the Open Data\n"
+            "  Commons Public Domain Dedication and License (PDDL 1.0)\n"
+            "- YODAS (https://huggingface.co/datasets/espnet/yodas), its Japanese manual\n"
+            "  captions (ja000), under CC BY 3.0: https://creativecommons.org/licenses/by/3.0/\n"
+            '  X. Li et al., "YODAS: Youtube-Oriented Dataset for Audio and Speech", ASRU 2023\n'
+            "- ASDC, Megagon Labs (https://github.com/megagonlabs/asdc), under CC BY 4.0\n"
+            "- the Rosebleu dataset (c) Rosebleu, under the Apache License 2.0:\n"
+            "  https://www.apache.org/licenses/LICENSE-2.0\n"
+            "- Tatoeba (https://tatoeba.org), under CC BY 2.0 FR\n"
+            "- Common Voice text sentences (https://commonvoice.mozilla.org), under CC0 1.0\n"
+            "- the Leipzig Corpora Collection, Japanese news 2019 (jpn_newscrawl_2019_1M),\n"
+            '  under CC BY 4.0: D. Goldhahn, T. Eckart and U. Quasthoff, "Building Large\n'
+            '  Monolingual Dictionaries at the Leipzig Corpora Collection", LREC 2012\n\n'
+            "The pack holds the model's quantized weights and word pieces only; it contains\n"
+            "no sentences from these sources.\n",
+            encoding="utf-8",
+        )
 
     print(
         f"Exported ja-span-v1 pack -> {out_dir}\n"

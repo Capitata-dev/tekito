@@ -567,8 +567,10 @@ private:
                 l.radius = l.vColumnWidth / 2.0f + l.padding;
             }
             const bool multiTier = frame.columnRows > 0;
-            if (multiTier) {
-                l.columnRows = frame.columnRows;
+            const bool hasNumbers = std::any_of(frame.rows.begin(), frame.rows.end(),
+                                                [](const Row& r) { return !r.number.empty(); });
+            if (multiTier) l.columnRows = frame.columnRows;
+            if (multiTier || !hasNumbers) {
                 l.vNumberHeight = 0.0f;
                 l.vNumberGap = frame.style == 1 ? static_cast<float>(ScaleForWindow(panel_, kRailClearance)) : 0.0f;
             }
@@ -623,10 +625,12 @@ private:
             return l;
         }
 
-        // Columns carry no numbers, as digits choose from the first page.
+        // Columns and unnumbered lists carry no number gutter.
         const bool columns = frame.columnRows > 0 && frame.rows.size() > 0;
-        if (columns) {
-            l.columnRows = frame.columnRows;
+        const bool hasNumbers = std::any_of(frame.rows.begin(), frame.rows.end(),
+                                            [](const Row& r) { return !r.number.empty(); });
+        if (columns) l.columnRows = frame.columnRows;
+        if (columns || !hasNumbers) {
             l.numberWidth = 0.0f;
             // The simple style's rail stands where a number would: the
             // text keeps clear of it, as the number does on the first page.
@@ -1780,7 +1784,8 @@ void CandidateWindow::Show(const RECT& caretRect,
                            const std::wstring& caption,
                            std::size_t columnRows,
                            std::size_t page,
-                           std::size_t pages) {
+                           std::size_t pages,
+                           bool showNumbers) {
     if (!channel_) {
         return;
     }
@@ -1854,8 +1859,15 @@ void CandidateWindow::Show(const RECT& caretRect,
     for (std::size_t row = 0; row < visibleCount_; ++row) {
         const auto index = pageStart_ + row;
         const auto& candidate = candidates_[index];
-        const auto displayId = candidate.id == 0 ? index + 1 : candidate.id;
-        frame.rows.push_back({columnRows > 0 ? std::wstring{} : std::to_wstring(displayId), candidate.text,
+        std::wstring numberText;
+        if (showNumbers && columnRows == 0) {
+            if (candidate.id > 0 && candidate.id <= 9) {
+                numberText = std::to_wstring(candidate.id);
+            } else if (candidate.id == 0 && row < 9) {
+                numberText = std::to_wstring(row + 1);
+            }
+        }
+        frame.rows.push_back({std::move(numberText), candidate.text,
                               LabelText(candidate, japanese_, originalFirst), candidate.hasMeaning,
                               candidate.groupStart && row > 0});
     }

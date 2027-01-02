@@ -18,12 +18,24 @@ class RomajiTable;
 
 // What the keys typed become when a slip in them was corrected.
 struct KeyConversion {
+    struct Alternative {
+        std::wstring reading;
+        std::vector<std::size_t> keyAt;
+        double slipCostNats{0.0};
+        std::int64_t latticeCost{0};
+    };
     // The kana the phrases index, as corrected.
     std::wstring reading;
     std::vector<Phrase> phrases;
     // For each position in `reading` (and its end), the key position it
     // was read from, or npos inside a word.
     std::vector<std::size_t> keyAt;
+    // Total slip cost in nats of the slips undone on the winning path.
+    double slipCostNats{0.0};
+    std::int64_t latticeCost{0};
+    // Up to 3 additional distinct corrected readings close to `reading` in the
+    // Pass-2 slip lattice (empty when none are within margin).
+    std::vector<Alternative> alternatives;
 };
 
 // Converts the keys as typed, not the kana they made while typing: Japanese

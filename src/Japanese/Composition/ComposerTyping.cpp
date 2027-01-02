@@ -476,8 +476,13 @@ std::wstring JapaneseComposer::Reading() const {
 }
 
 std::wstring JapaneseComposer::PendingText() const {
-    // After an address being typed, as typed (kanta@c).
-    if (preview_ && !phrases_.empty() && phrases_.back().address) return pending_;
+    // After an address or English word being typed, as typed (kanta@c, meeting).
+    if (preview_ && !phrases_.empty() &&
+        (phrases_.back().address ||
+         (!phrases_.back().candidates.empty() &&
+          phrases_.back().candidates.front().kind == PhraseCandidate::Kind::English))) {
+        return pending_;
+    }
     std::wstring text = ToFullWidthAscii(pending_);
     for (auto& ch : text) {
         const bool letter = (ch >= L'\xFF21' && ch <= L'\xFF3A') || (ch >= L'\xFF41' && ch <= L'\xFF5A');

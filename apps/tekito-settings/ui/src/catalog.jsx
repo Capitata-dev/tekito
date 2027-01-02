@@ -267,6 +267,7 @@ export function catalog(ctx) {
     toggle("auto.allFullWidth", "auto", "notation", "text_format", t.allFullWidth, "englishAllFullWidth", { tag: "allFullWidth" }),
     toggle("auto.doubleSpace", "auto", "notation", "space_bar", a.doubleSpace, "doubleSpacePeriod", { detail: true, tag: "doubleSpace" }),
     toggle("auto.smart", "auto", "notation", "format_quote", a.smart, "smartPunctuation", { detail: true, tag: "smart" }),
+    toggle("auto.downSelects", "auto", "keys", "keyboard_arrow_down", a.downSelects, "englishDownSelectsCandidate", { tag: "downSelects" }),
     toggle("auto.brackets", "auto", "keys", "data_object", g.brackets, "bracketPairs", { detail: true, tag: "brackets" }),
 
     // キーと切り替え
@@ -400,6 +401,7 @@ export function catalog(ctx) {
       id: "rows", page: "appearance", group: "look", keys: ["candidateRows"], title: g.rows.title,
       render: () => <RowsRow settings={s} setSetting={set} title={g.rows.title} description={g.rows.description} />,
     },
+    toggle("numberKeys", "appearance", "look", "format_list_numbered", g.numberKeys, "candidateNumberKeys"),
     toggle("meanings", "appearance", "look", "menu_book", g.meanings, "meaningsEnabled", {
       keys: ["meaningsInUiLanguage"],
       sub: () => s.meaningsEnabled && ctx.japaneseInstalled && (
@@ -460,11 +462,19 @@ export function catalog(ctx) {
       id: "defaultIme", page: "system", group: "systemApps", keys: [], title: g.defaultIme.title, about: g.defaultIme.description,
       render: () => (
         <Row icon="stars" title={g.defaultIme.title} description={g.defaultIme.description}>
-          {ctx.windowsInput.defaultSaved && (
-            <Button variant="quiet" onClick={() => ctx.runAction("windows.default.restore", {}, g.defaultIme.putBackDone)}>{g.defaultIme.putBack}</Button>
-          )}
-          <Button disabled={ctx.windowsInput.tekitoDefault} onClick={() => ctx.runAction("windows.default.set", {}, g.defaultIme.made)}>
-            {ctx.windowsInput.tekitoDefault ? g.defaultIme.isDefault : g.defaultIme.make}
+          <Toggle label={g.defaultIme.title} checked={ctx.windowsInput.tekitoDefault}
+            disabled={ctx.windowsInput.tekitoDefault && !ctx.windowsInput.canTurnOffDefault}
+            onChange={(on) => ctx.runAction(on ? "windows.default.set" : "windows.default.restore", {}, on ? g.defaultIme.made : g.defaultIme.putBackDone)} />
+        </Row>
+      ),
+    },
+    {
+      id: "englishProfile", page: "system", group: "systemApps", keys: [], title: g.englishProfile.title, about: g.englishProfile.description,
+      show: ctx.japaneseInstalled && ctx.windowsInput.englishProfileEnabled,
+      render: () => (
+        <Row icon="delete" title={g.englishProfile.title} description={g.englishProfile.description}>
+          <Button variant="quiet" onClick={() => ctx.runAction("windows.englishProfile.remove", {}, g.englishProfile.removed)}>
+            {g.englishProfile.remove}
           </Button>
         </Row>
       ),

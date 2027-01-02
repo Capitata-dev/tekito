@@ -38,10 +38,11 @@ void JapaneseComposer::AddTypedEnglish() {
     }
 }
 
-std::optional<std::wstring> JapaneseComposer::RunTogetherEnglish(bool* foreign) const {
+std::optional<std::wstring> JapaneseComposer::RunTogetherEnglish(bool* foreign, std::wstring* modelText) const {
     const ChunkJudge* splitter = Splitter();
     if (!splitter || !converter_ || !table_) return std::nullopt;
     if (foreign) *foreign = false;
+    if (modelText) modelText->clear();
     const std::wstring keys = Keys(false);
     const auto kanaOf = [&](std::wstring_view part) -> std::optional<std::wstring> {
         std::wstring kana;
@@ -122,26 +123,46 @@ std::optional<std::wstring> JapaneseComposer::RunTogetherEnglish(bool* foreign) 
     if (!split) return std::nullopt;
     const auto picks = check ? ReadBest(read) : std::vector<std::size_t>(choices.size(), 0);
     std::wstring text;
-    for (std::size_t i = 0; i < choices.size(); ++i) text += choices[i][picks[i]];
+    for (std::size_t i = 0; i < choices.size(); ++i) {
+        text += choices[i][picks[i]];
+        if (modelText) *modelText += read[i][picks[i]];
+    }
     return text;
 }
 
 void JapaneseComposer::AddEnglishTypedIn(bool slipUndone) {
-    (void)slipUndone;
     AddTypedEnglish();
     // Japanese mode: English typed into it without spaces, first when the
     // keys make no kana.
     if (splitter_ && !HasAscii() && !phrases_.empty()) {
-        if (auto split = RunTogetherEnglish()) {
+        bool foreign = false;
+        std::wstring splitModel;
+        if (auto split = RunTogetherEnglish(&foreign, &splitModel)) {
             const bool leftover = std::any_of(units_.begin(), units_.end(), [](const Unit& unit) {
                 return !unit.ascii && LeftoverLetters(ToFullWidthAscii(unit.kana)) > 0;
             });
+            auto& candidates = phrases_.front().candidates;
+            bool putFirst = leftover || candidates.empty();
+            // When FixSlips already repaired a Japanese typo in the keys
+            // (e.g. kyouhagkkou -> 今日は学校が, karapopda -> 空っぽだ), do
+            // not let a spurious short English splice (Hag, tote, neat, pop,
+            // beta) hijack slot #1 unless it actually reads more naturally
+            // than the repaired Japanese sentence under the sentence model.
+            if (slipUndone && putFirst && !candidates.empty() && reranker_ && !splitModel.empty()) {
+                std::wstring jaText;
+                for (const auto& phrase : phrases_) jaText += PhraseText(phrase);
+                const std::wstring pair[2] = {ForSentenceModel(jaText), ForSentenceModel(splitModel)};
+                const auto scores = reranker_->LogProbabilities(pair, RerankerContext());
+                if (scores.size() == 2) {
+                    const double margin = foreign ? 0.0 : 1.0;
+                    if (scores[1] <= scores[0] + margin) putFirst = false;
+                }
+            }
             PhraseCandidate whole{std::move(*split), 0, PhraseCandidate::Kind::Dictionary, false};
             whole.reading = Reading();
-            auto& candidates = phrases_.front().candidates;
-            // First when romaji leaves letters of the keys, even with a slip
-            // undone to read them as kana (meetingsimasyou: めえちんしましょう).
-            candidates.insert(candidates.begin() + (leftover || candidates.empty() ? 0 : 1), std::move(whole));
+            // First when romaji leaves letters of the keys and either no slip
+            // repair beat it or English reads clearly better (meetingsimasyou).
+            candidates.insert(candidates.begin() + (putFirst ? 0 : 1), std::move(whole));
         }
     }
     // Japanese mode: an English word typed with letters romaji keeps for

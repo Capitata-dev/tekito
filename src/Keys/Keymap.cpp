@@ -340,6 +340,11 @@ std::wstring ChangesForChoices(const KeyChoices& choices) {
         alt(L"LeftAlt", choices.altLeftMode);
         alt(L"RightAlt", choices.altRightMode);
     }
+    // Down arrow while typing a word in English Auto enters the candidate list
+    // by default (in the presets); turning it off restores caret movement.
+    if (!choices.englishDownSelectsCandidate) {
+        changes += L"-\tEnglishWord\tDown\n-\tEnglishWord\tShift+Down\n";
+    }
     return changes;
 }
 

@@ -107,17 +107,20 @@ public:
     [[nodiscard]] bool Live() const noexcept override { return live_ && !chunkJudge_; }
     [[nodiscard]] bool UsesAddressBypass() const noexcept override { return !chunkJudge_; }
     bool RefineLive() override;
-    // The chunk being typed, or the sentence's chunks before it.
-    [[nodiscard]] bool IsComposing() const noexcept override { return Typing() || !settled_.empty(); }
+    // The chunk being typed, or the sentence's chunks before or after it.
+    [[nodiscard]] bool IsComposing() const noexcept override {
+        return Typing() || !settled_.empty() || !following_.empty();
+    }
     // A chunk converted is held with the sentence; typing goes on.
     [[nodiscard]] bool CommitsBeforeTyping() const noexcept override {
         return IsConverted() && !Live() && !chunkJudge_;
     }
     [[nodiscard]] bool CommitsOnCandidateClick() const noexcept override {
-        return settled_.empty() && phrases_.size() == 1;
+        return settled_.empty() && following_.empty() && phrases_.size() == 1;
     }
     void Insert(wchar_t key) override;
     void Backspace() override;
+    void MoveFocus(int delta) override;
     void ForgetContext() noexcept override;
     // Whether the text just committed follows English whose space it takes
     // back (Helloは, not Hello は). The caller removes the space before it;
@@ -156,9 +159,7 @@ protected:
     void AddEnglishTypedIn(bool slipUndone) override;
     bool AfterKanaChunk(const std::wstring& reading, const std::optional<std::wstring>& shownLetters) override;
     [[nodiscard]] bool AiReadsConversions() const noexcept override { return !chunkJudge_; }
-    [[nodiscard]] double SlipGate(std::size_t edits) const noexcept override {
-        return chunkJudge_ ? 8.0 : JapaneseComposer::SlipGate(edits);
-    }
+    [[nodiscard]] double SlipGate(std::size_t edits) const noexcept override;
     [[nodiscard]] bool MarksEnglish() const noexcept override { return chunkJudge_ != nullptr; }
     [[nodiscard]] bool EnglishChosen() const noexcept override { return chunkJudge_ && ChoseEnglish(); }
     void AfterConversion() override;
@@ -256,8 +257,16 @@ private:
     // The settled chunks as one text, and the whole sentence committed.
     [[nodiscard]] std::wstring SettledText() const;
     [[nodiscard]] static std::wstring JoinChunks(const std::vector<SettledChunk>& chunks);
-    // The settled chunks as segments, before what is being typed.
+    // The settled chunks as segments, before what is being typed, and the
+    // following chunks after the active chunk while navigating back with <-.
     [[nodiscard]] std::vector<japanese::PreeditSegment> HeldSegments() const;
+    [[nodiscard]] std::vector<japanese::PreeditSegment> FollowingSegments(bool activeEnglish) const;
+    // Snapshot the active chunk for <- / -> chunk navigation without
+    // committing it to learning or recentText_.
+    [[nodiscard]] SettledChunk SnapshotActiveChunk();
+    // Unpack a settled/following chunk back into the active editing state
+    // so the user can inspect or re-pick its candidates without deleting.
+    void RestoreChunkForEdit(const SettledChunk& chunk, bool focusEnd);
     // On Enter: runs of Japanese chunks converted again as one reading, each
     // chunk still its own phrases, so a word reads on from the ones after it
     // (sake wo nomu: 酒を飲む, not 避けを飲む).
@@ -341,6 +350,13 @@ private:
     bool committing_{false};
     bool doubledWordOffer_{true};
     std::vector<SettledChunk> settled_;
+    // Chunks to the right of the active chunk when the user navigates back
+    // with <- into earlier settled chunks before pressing Enter.
+    std::vector<SettledChunk> following_;
+    // True while RestoreChunkForEdit re-converts a previously settled chunk
+    // during <- / -> navigation (skips re-judging the rest of the sentence).
+    bool navigatingChunks_{false};
+    std::optional<bool> navigatingEnglish_;
     // The chunk being converted, as judged (BuildPhrases: TakeChunk, then
     // AddEnglishTypedIn and AfterKanaChunk); nothing when it was not.
     std::optional<japanese::ChunkJudge::Judgement> judged_;

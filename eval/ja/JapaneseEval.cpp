@@ -2072,6 +2072,17 @@ int main(int argc, char** argv) {
             if (const char* ctx = std::getenv("TEKITO_EVAL_SPAN_CTX"); ctx && *ctx) {
                 spanReranker.SetMaxContextChars(static_cast<std::uint32_t>(std::strtoul(ctx, nullptr, 10)));
             }
+            if (const char* mq = std::getenv("TEKITO_EVAL_SPAN_MAX_QUERIES"); mq && *mq) {
+                spanReranker.SetMaxQueries(static_cast<std::size_t>(std::strtoul(mq, nullptr, 10)));
+            }
+            if (const char* lb = std::getenv("TEKITO_EVAL_SPAN_LEN_BONUS"); lb && *lb) {
+                spanReranker.SetLengthBonus(std::strtof(lb, nullptr));
+            }
+            if (const char* cb = std::getenv("TEKITO_EVAL_SPAN_CAD_BETA"); cb && *cb) {
+                const char* cc = std::getenv("TEKITO_EVAL_SPAN_CAD_CAP");
+                spanReranker.SetContextContrast(std::strtof(cb, nullptr),
+                                                cc && *cc ? std::strtof(cc, nullptr) : 4.0f);
+            }
         }
         tekito::japanese::KanaSlips slips;
         if (!slipsPack.empty() && !slips.Open(slipsPack)) {

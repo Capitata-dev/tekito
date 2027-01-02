@@ -995,18 +995,47 @@ void TestKeys(const RomajiTable& table, const MiniPack& pack) {
 
     composer.SetPredictionEnabled(true);
     for (const wchar_t key : std::wstring_view(L"ariga")) hit(type(key));
+    // Plan A: predictions shown while typing carry no numbers and digits still type digits.
+    const auto passivePredictions = tekito::japanese::CandidateListFor(composer, 9, true);
+    Require(passivePredictions.kind == tekito::japanese::CandidateList::Kind::Predictions &&
+                !passivePredictions.selected.has_value() && passivePredictions.rows.front().number == 0u,
+            "passive predictions hide numbers before stepping into the list");
+    Require(action(type(L'1')) == Action::Insert,
+            "digit 1 types a digit before stepping into predictions");
     Require(action(press(Key::Tab)) == Action::NextPrediction, "Tab steps into the predictions");
     hit(press(Key::Tab));
-    const auto predictions = tekito::japanese::CandidateListFor(composer, 9);
-    Require(predictions.kind == tekito::japanese::CandidateList::Kind::Predictions && predictions.selected == 0u,
-            "the list shows the predictions with the first chosen");
+    const auto predictions = tekito::japanese::CandidateListFor(composer, 9, true);
+    Require(predictions.kind == tekito::japanese::CandidateList::Kind::Predictions && predictions.selected == 0u &&
+                predictions.rows.front().number == 1u,
+            "stepping into predictions shows numbers 1-9");
     Require(action(press(Key::Escape)) == Action::ClearPrediction, "Esc steps out of the predictions first");
-    KeyCommand click;
-    click.action = Action::ChooseRow;
-    click.index = 0;
-    outcome = tekito::japanese::ApplyKey(composer, click);
-    Require(outcome.committed == predictions.rows.front().text && !composer.IsComposing(),
-            "a click on a prediction commits it");
+    // With numberKeys off, predictions show no numbers and digits do not pick.
+    const auto hiddenPredNums = tekito::japanese::CandidateListFor(composer, 9, false);
+    Require(hiddenPredNums.rows.front().number == 0u, "numberKeys off hides prediction numbers");
+    {
+        auto noNums = options;
+        noNums.numberKeys = false;
+        const auto cmd = tekito::japanese::TranslateKey(composer, type(L'1'), noNums);
+        Require(cmd && cmd->action == Action::Insert, "numberKeys off leaves digits as Insert in predictions");
+    }
+    // Pressing 1 while navigating predictions picks and commits the first prediction.
+    Require(hit(type(L'1'), &outcome) && outcome.committed == predictions.rows.front().text && !composer.IsComposing(),
+            "digit 1 commits the first prediction once stepped into predictions");
+
+    // Converted list with numberKeys off hides numbers and does not intercept digits.
+    Type(composer, L"watashinonamaehanakanodesu");
+    hit(press(Key::Space));
+    hit(press(Key::Space));
+    Require(composer.IsCandidateListOpen(), "candidate list is open");
+    const auto noNumCandidates = tekito::japanese::CandidateListFor(composer, 12, false);
+    Require(noNumCandidates.rows.front().number == 0u, "numberKeys off hides candidate numbers");
+    {
+        auto noNums = options;
+        noNums.numberKeys = false;
+        const auto cmd = tekito::japanese::TranslateKey(composer, type(L'1'), noNums);
+        Require(cmd && cmd->action == Action::Insert, "numberKeys off leaves digits as Insert in candidate list");
+    }
+    composer.Clear();
 
     // The keys' table decides: Ctrl+U to Ctrl+T as F6 to F10 while typing,
     // the application's otherwise; a changed table changes what they do.
@@ -3037,6 +3066,19 @@ void TestSpecialConversions(const RomajiTable& table, const MiniPack& pack) {
         composer.SetPageSize(9);
         composer.Clear();
     }
+    {
+        // Single-hiragana readings (e.g. め) must not promote combining-dakuten
+        // symbols (め゙) onto the first page ahead of normal kanji/kana words.
+        Type(composer, L"me");
+        composer.Convert();
+        const auto* meList = composer.FocusedCandidates();
+        Require(meList && !meList->empty(), "め converts to candidates");
+        const auto dakuten = std::find_if(meList->begin(), meList->end(),
+                                          [](const auto& c) { return c.text == L"\u3081\u3099"; });
+        Require(dakuten != meList->end() && static_cast<std::size_t>(dakuten - meList->begin()) >= 4,
+                "め゙ stays in the symbol tail instead of jumping to candidate #4");
+        composer.Clear();
+    }
 
     // Digits: half-width when asked, decimal points and commas between them,
     // and read as a number with its part of speech, so counters join them.
@@ -4035,6 +4077,61 @@ void TestWrittenForms(const RomajiTable& table, const MiniPack& pack) {
     Require(!parted.LoadDependentParts(partsFile.wstring() + L".missing"), "and a missing one does not");
     std::filesystem::remove(partsFile, ignored);
     std::filesystem::remove(unusualFile, ignored);
+
+    // Mix: a short dual-language word judged English (e.g. "me" -> め) puts
+    // Japanese conversions ahead of noisy English emoji (🙋) and 2-letter
+    // katakana loanwords (メー, ミー).
+    {
+        struct MeEmojiEngine final : tekito::IConversionEngine {
+            tekito::ConversionResult Convert(const tekito::ConversionRequest& req) const override {
+                tekito::ConversionResult res;
+                tekito::Candidate orig;
+                orig.text = req.rawText;
+                orig.isOriginal = true;
+                res.candidates.push_back(std::move(orig));
+                if (req.rawText == L"me") {
+                    tekito::Candidate emoji;
+                    emoji.text = L"\U0001F64B";  // 🙋
+                    res.candidates.push_back(std::move(emoji));
+                }
+                return res;
+            }
+        } meEngine;
+        const tekito::EnglishSpelling meSpelling(meEngine);
+        const auto meDir = std::filesystem::temp_directory_path() / L"tekito-test-me-loanwords";
+        std::filesystem::create_directories(meDir);
+        std::ofstream(meDir / L"words.tsv", std::ios::binary)
+            << "\xE3\x83\xA1\xE3\x83\xBC\tMe\t\xE3\x83\xA1\xE3\x83\xBC\t4.52\n";
+        std::ofstream(meDir / L"english.tsv", std::ios::binary)
+            << "me\tMe\t\xE3\x83\xA1\xE3\x83\xBC\t4.52\n"   // メー
+            << "me\tme\t\xE3\x83\x9F\xE3\x83\xBC\t3.00\n";  // ミー
+        tekito::japanese::Loanwords meLoans;
+        Require(meLoans.OpenEnglish(meDir), "me loanwords test pack opens");
+        struct MeScores final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view w) const noexcept override { return w == L"me" ? 6.5 : 0.0; }
+        } meScores;
+        tekito::japanese::ChunkJudge meJudge(table, converter, nullptr, meScores, &meLoans);
+        UseTestWeights(meJudge);
+        MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&meJudge);
+        mix.SetLoanwords(&meLoans);
+        mix.SetEnglishSpelling(&meSpelling);
+        mix.SetEnglishFirst(true);
+        Type(mix, L"me");
+        mix.Convert();
+        const auto* cands = mix.FocusedCandidates();
+        Require(cands && cands->size() >= 3, "Mix 'me' produces multiple candidates");
+        const auto posOf = [&](std::wstring_view text) -> std::size_t {
+            const auto it = std::find_if(cands->begin(), cands->end(), [&](const auto& c) { return c.text == text; });
+            return it == cands->end() ? cands->size() : static_cast<std::size_t>(it - cands->begin());
+        };
+        Require(posOf(L"め") < 4, "Japanese 'め' appears right after English 'me'");
+        Require(posOf(L"\U0001F64B") == cands->size(), "2-letter dual-language 'me' does not inject English emoji 🙋");
+        Require(posOf(L"メー") == cands->size() && posOf(L"ミー") == cands->size(),
+                "2-letter dual-language 'me' does not inject メー/ミー katakana");
+        std::filesystem::remove_all(meDir, ignored);
+    }
 }
 
 // How often Japanese text writes a word in Latin letters tells a loanword
@@ -5259,6 +5356,7 @@ void TestSpanRerankerCascade(const RomajiTable& table, const MiniPack& pack) {
                                                            std::wstring_view context) const override {
             ++calls;
             lastContext.assign(context);
+            lastCandidates.assign(candidates.begin(), candidates.end());
             tekito::japanese::SpanRerankOutput out;
             out.scores.assign(candidates.size(), 0.0);
             if (candidates.size() >= 2) {
@@ -5271,6 +5369,7 @@ void TestSpanRerankerCascade(const RomajiTable& table, const MiniPack& pack) {
         mutable int calls{0};
         mutable std::wstring lastContext;
         mutable std::wstring picked;
+        mutable std::vector<std::wstring> lastCandidates;
 
     private:
         float weight_;
@@ -5308,6 +5407,342 @@ void TestSpanRerankerCascade(const RomajiTable& table, const MiniPack& pack) {
             "Tier-1 span reranker runs when Tier-0 margin is below escalation threshold");
     Require(gatedOn.lastContext == L"新聞の", "Tier-1 span reranker receives preceding context");
     RequireText(composer.Preedit(), gatedOn.picked, "Tier-1 span reranker promotes its preferred candidate");
+
+    // 4. SpanReranker CAD config defaults & setters.
+    Require(missing.ContextContrast() > 0.0f && missing.ContextContrastCap() > 0.0f,
+            "SpanReranker has positive default CAD contrast parameters");
+    missing.SetContextContrast(0.45f, 3.0f);
+    Require(std::abs(missing.ContextContrast() - 0.45f) < 1e-5f &&
+                std::abs(missing.ContextContrastCap() - 3.0f) < 1e-5f,
+            "SpanReranker SetContextContrast updates beta and cap");
+
+    // 5. ReadingOf(tail, /*endOfSentence=*/false) works cleanly for mid-sentence prefixes.
+    const auto midGuess = converter.ReadingOf(L"私の", false);
+    Require(midGuess.has_value() && midGuess->reading == L"わたしの",
+            "ReadingOf(endOfSentence=false) reads mid-sentence prefixes cleanly");
+
+    // 6. With preceding context (>= 4 chars) and a confident Tier-0 margin,
+    //    contextual homophone escalation still checks two-sided kanji pairs
+    //    while skipping pure kana<->kanji notation toggles.
+    {
+        MockSpanReranker ctxGate(1.0f, -10.0f);
+        composer.SetSpanReranker(&ctxGate);
+        composer.SetRecentText(L"新しい製品を");
+        composer.Clear();
+        for (wchar_t c : std::wstring_view(L"kikai")) composer.Insert(c);
+        composer.Convert();
+        if (ctxGate.calls > 0) {
+            const auto hasKanji = [](std::wstring_view s) {
+                return std::any_of(s.begin(), s.end(), [](wchar_t ch) {
+                    return (ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF) || ch == 0x3005;
+                });
+            };
+            Require(ctxGate.lastCandidates.size() >= 2,
+                    "contextual homophone gate passes at least 2 candidates");
+            for (const auto& cand : ctxGate.lastCandidates) {
+                Require(hasKanji(cand),
+                        "contextual homophone gate excludes pure kana notation toggles");
+            }
+        }
+    }
+}
+
+void TestDisplayCurationAndJourneys(const RomajiTable& table, const MiniPack& pack) {
+    using tekito::japanese::PhraseCandidate;
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+
+    // 1. ResizeFocus preserves Group::Typed tail (hira/kata/keys) on resized
+    //    phrases and the re-converted tail so Up always reaches kana forms.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        Type(composer, L"watashinonamaehanakanodesu");
+        composer.Convert();
+        composer.ResizeFocus(-1);
+        composer.MoveFocus(1);
+        composer.ShowCandidates();
+        const auto* cands = composer.FocusedCandidates();
+        Require(cands && !cands->empty(), "resized tail has candidates");
+        const bool hasTyped = std::any_of(cands->begin(), cands->end(), [](const PhraseCandidate& c) {
+            return c.group == PhraseCandidate::Group::Typed;
+        });
+        Require(hasTyped, "ResizeFocus preserves Group::Typed tail on re-converted phrases");
+    }
+
+    // 2. Editing a later phrase invalidates stale [WHOLE] / [C] candidates on
+    //    earlier phrases when navigating back with MoveFocus(-1).
+    {
+        tekito::japanese::SentenceReranker miniReranker;
+        Require(miniReranker.Open(std::filesystem::path(TEKITO_TEST_DATA_DIR) / L"japanese-reranker-v2-mini"),
+                "mini reranker opens for stale-whole test");
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetSentenceReranker(&miniReranker);
+        Type(composer, L"watashinonamaehanakanodesu");
+        composer.Convert();
+        composer.MoveFocus(1);
+        composer.ShowCandidates();
+        const auto* p1 = composer.FocusedCandidates();
+        Require(p1 && p1->size() >= 2, "second phrase has multiple candidates");
+        const std::wstring editedP1 = (*p1)[1].text;
+        composer.SelectCandidate(1);
+        composer.MoveFocus(-1);
+        composer.ShowCandidates();
+        const auto* p0 = composer.FocusedCandidates();
+        Require(p0 && !p0->empty(), "first phrase has candidates after moving back");
+        const bool hasStaleWholeOrChunk = std::any_of(p0->begin(), p0->end(), [](const PhraseCandidate& c) {
+            return !c.reading.empty() || c.chunk;
+        });
+        Require(!hasStaleWholeOrChunk,
+                "editing P1 strips stale [WHOLE] and overlapping [C] candidates when returning to P0");
+        Require(composer.Preedit().find(editedP1) != std::wstring::npos,
+                "returning to P0 preserves the user's explicit edit on P1");
+    }
+
+    // 3. MixComposer <- / -> back-navigation across settled chunks without
+    //    Backspace deletion, editing an earlier chunk, and committing the
+    //    whole sentence cleanly.
+    {
+        struct MixWords final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                if (word == L"github") return 4.0;
+                if (word == L"push") return 5.0;
+                return 0.0;
+            }
+        } words;
+        tekito::japanese::ChunkJudge judge(table, converter, nullptr, words, nullptr);
+        UseTestWeights(judge);
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        mix.SetSentenceStart(true);
+
+        // Type 3 chunks: "watashino" [Space] "github" [Space] "nakanodesu" [Space]
+        Type(mix, L"watashino");
+        mix.Convert();
+        Type(mix, L"github");
+        mix.Convert();
+        Type(mix, L"nakanodesu");
+        mix.Convert();
+        Require(mix.IsComposing(), "Mix is composing after 3 chunks");
+
+        // Navigate back across chunk boundary to "github", then to "watashino".
+        mix.MoveFocus(-1);
+        {
+            const auto segs = mix.Segments();
+            const bool focusedGithub = std::any_of(segs.begin(), segs.end(), [](const tekito::japanese::PreeditSegment& s) {
+                return s.focused && (s.text == L"github" || s.text == L"GitHub" || s.text == L"Github");
+            });
+            Require(focusedGithub, "Mix MoveFocus(-1) steps back into settled English chunk");
+        }
+        mix.MoveFocus(-1);
+        {
+            const auto segs = mix.Segments();
+            const bool focusedFirst = std::any_of(segs.begin(), segs.end(), [](const tekito::japanese::PreeditSegment& s) {
+                return s.focused && s.text.find(L"私") != std::wstring::npos;
+            });
+            Require(focusedFirst, "Mix MoveFocus(-1) steps back to the first settled chunk");
+        }
+        // Edit the first chunk to hiragana via Transliterate, then step forward -> and Commit.
+        mix.Transliterate(tekito::japanese::KanaForm::Hiragana);
+        mix.MoveFocus(1);
+        mix.MoveFocus(1);
+        const std::wstring committed = mix.Commit();
+        Require(committed.starts_with(L"わたしの"), "edited earlier Mix chunk is preserved on Commit");
+        Require(committed.find(L"github") != std::wstring::npos || committed.find(L"GitHub") != std::wstring::npos,
+                "middle Mix chunk is preserved after back/forward navigation");
+        Require(committed.find(L"中野") != std::wstring::npos,
+                "trailing Mix chunk is preserved after back/forward navigation");
+        Require(!mix.IsComposing(), "Commit clears both settled and following chunks");
+    }
+
+    // 4. MixComposer::EnglishCandidates skips half-width leftover Japanese garbage
+    //    (e.g. "github" must not emit romaji leftover kana/kanji).
+    {
+        struct MixWords final : tekito::IFrequencyProvider {
+            double Score(std::wstring_view word) const noexcept override {
+                return word == L"github" ? 5.0 : 0.0;
+            }
+        } words;
+        tekito::japanese::ChunkJudge judge(table, converter, nullptr, words, nullptr);
+        UseTestWeights(judge);
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        Type(mix, L"github");
+        mix.Convert();
+        mix.ShowCandidates();
+        const auto* cands = mix.FocusedCandidates();
+        Require(cands && !cands->empty(), "Mix English chunk has candidates");
+        const bool hasMixedGarbled = std::any_of(cands->begin(), cands->end(), [](const PhraseCandidate& c) {
+            const bool hasKanaOrKanji = std::any_of(c.text.begin(), c.text.end(), [](wchar_t ch) { return ch >= 0x3040; });
+            const bool hasAsciiLetter = std::any_of(c.text.begin(), c.text.end(), [](wchar_t ch) {
+                return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z');
+            });
+            return hasKanaOrKanji && hasAsciiLetter;
+        });
+        Require(!hasMixedGarbled, "Mix EnglishCandidates does not emit half-width leftover Japanese garble");
+    }
+
+    // 5. Pending-romaji predictions: typing a matching consonant ("arigat")
+    //    expands via the romaji table to predict matching words and commits
+    //    cleanly without leaving the pending consonant behind.
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetPredictionEnabled(true);
+        Type(composer, L"arigat");
+        const auto& preds = composer.Predictions();
+        Require(!preds.empty() && preds.front().reading.starts_with(L"ありがた") ||
+                    (!preds.empty() && preds.front().reading.starts_with(L"ありがと")),
+                "pending consonant 't' after 'ありが' predicts matching words");
+        composer.NextPrediction();
+        const std::wstring picked = preds[*composer.ChosenPrediction()].text;
+        RequireText(composer.Commit(), picked, "committing pending-romaji prediction drops pending keys cleanly");
+    }
+}
+
+void TestMixPunctuationAndRegressionFixes(const RomajiTable& table, const MiniPack& pack) {
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    struct TechWords final : tekito::IFrequencyProvider {
+        double Score(std::wstring_view word) const noexcept override {
+            if (word == L"github" || word == L"slack") return 4.0;
+            if (word == L"microsoft") return 4.5;
+            return 0.0;
+        }
+    } words;
+    tekito::japanese::ChunkJudge judge(table, converter, nullptr, words, nullptr);
+    UseTestWeights(judge);
+
+    // 1. Run-together Japanese + English containing clause commas must split
+    //    and convert instead of being misclassified as a literal ASCII token.
+    {
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        mix.SetRunTogether(&judge);
+        mix.SetSentenceStart(true);
+        Type(mix, L"watashinogithubha,nakanodesu.");
+        mix.Convert();
+        const std::wstring out = mix.Commit();
+        Require(out.find(L"私") != std::wstring::npos, "Mix comma run-together converts leading Japanese");
+        Require(out.find(L"github") != std::wstring::npos || out.find(L"GitHub") != std::wstring::npos,
+                "Mix comma run-together keeps embedded English word");
+        Require(out.find(L"、") != std::wstring::npos, "Mix comma run-together converts comma to Japanese bouten");
+        Require(out.find(L"中野") != std::wstring::npos, "Mix comma run-together converts trailing Japanese clause");
+    }
+
+    // 2. Technical identifiers with dots/slashes/underscores still stay literal ASCII.
+    {
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        mix.SetRunTogether(&judge);
+        for (const std::wstring_view token : {L"github.com", L"foo_bar", L"src/main.cpp"}) {
+            mix.Clear();
+            mix.ForgetContext();
+            Type(mix, token);
+            mix.Convert();
+            RequireText(mix.Commit(), std::wstring(token), "technical ASCII identifier stays literal");
+        }
+    }
+
+    // 3. Clause with comma + embedded capital English word must also convert
+    //    instead of TypedWithCapitals forcing the entire sentence into ASCII.
+    {
+        tekito::mix::MixComposer mix(&table);
+        mix.SetConverter(&converter);
+        mix.SetChunkJudge(&judge);
+        mix.SetRunTogether(&judge);
+        mix.SetSentenceStart(true);
+        Type(mix, L"watashino,Slackdesu.");
+        mix.Convert();
+        const std::wstring out = mix.Commit();
+        Require(out.find(L"私") != std::wstring::npos && out.find(L"、") != std::wstring::npos,
+                "Mix comma + capital English converts Japanese clauses cleanly");
+    }
+}
+
+void TestSlipHandoffAndSurprisals(const RomajiTable& table, const MiniPack& pack) {
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    const tekito::japanese::KeyConverter keyConverter(pack.dictionary, pack.matrix, converter, table);
+    const auto conv = keyConverter.Convert(L"arigayougozaimasu");
+    Require(conv.has_value() && conv->slipCostNats > 0.0,
+            "KeyConverter reports positive slipCostNats when it repairs a slip");
+    for (const auto& alt : conv->alternatives) {
+        Require(!alt.reading.empty() && alt.reading != conv->reading,
+                "KeyConverter alternatives have distinct non-empty readings");
+        Require(alt.slipCostNats > 0.0, "KeyConverter alternatives carry positive slipCostNats");
+        Require(alt.latticeCost >= conv->latticeCost,
+                "KeyConverter backward A* alternatives are ordered >= winning pathCost[1]");
+    }
+    Require(conv->alternatives.size() <= 3, "KeyConverter caps alternatives at 3");
+
+    // Verify a multi-phrase typo ending in a stray non-k/w consonant is not blocked by endsInLetters.
+    tekito::japanese::JapaneseComposer composer(&table);
+    composer.SetConverter(&converter);
+    composer.SetKeyConverter(&keyConverter);
+    composer.SetSlipAutoApply(true);
+    Type(composer, L"arigatougozaimasut");
+    composer.Convert();
+    Require(composer.Preedit().find(L"ありがとう") != std::wstring::npos,
+            "longer typo sentence ending in a stray consonant can still be corrected");
+    composer.Clear();
+
+    tekito::japanese::SentenceReranker reranker;
+    tekito::japanese::SentenceReranker::Memory memory;
+    Require(reranker.PieceSurprisals(L"テスト", L"", &memory).empty(),
+            "PieceSurprisals returns empty safely when reranker is closed or uncached");
+}
+
+void TestCleanInputAndCompetitorFixes(const RomajiTable& table, const MiniPack& pack) {
+    // 1. Clean-input protection: KeyConverter leaves a clean readable Japanese
+    //    phrase untouched.
+    const tekito::japanese::JapaneseConverter converter(pack.dictionary, pack.matrix);
+    const tekito::japanese::KeyConverter keyConverter(pack.dictionary, pack.matrix, converter, table);
+    Require(!keyConverter.Convert(L"arigatougozaimasu").has_value(),
+            "KeyConverter does not rewrite clean readable Japanese input");
+
+    // 2. Learning-over-prediction priority including exact matches when a
+    //    romaji consonant is still pending (e.g. learned かんじ -> 幹事, typing kanj).
+    tekito::japanese::JapaneseLearningStore learning;
+    learning.RecordChoice(L"かんじ", L"幹事", L"漢字");
+    Require(learning.StartingWith(L"かんじ", 5, false).empty(),
+            "StartingWith without includeExact excludes exact match");
+    const auto withExact = learning.StartingWith(L"かんじ", 5, true);
+    Require(withExact.size() == 1 && withExact[0].surface == L"幹事",
+            "StartingWith with includeExact returns exact learned match");
+    {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetLearning(&learning);
+        composer.SetPredictionEnabled(true);
+        Type(composer, L"kanj");
+        const auto preds = composer.Predictions();
+        Require(!preds.empty() && preds[0].text == L"幹事",
+                "exact learned entry beats dictionary predictions even on pending consonant");
+    }
+
+    // 3. Live conversion in Japanese mode keeps typed English words with
+    //    leftover letters unsplit instead of flickering into kanji phrases.
+    tekito::japanese::Loanwords loanwords;
+    if (loanwords.Open(tekito::PackDirectory(L"japanese-loanwords")) &&
+        loanwords.OpenEnglish(tekito::PackDirectory(L"japanese-english"))) {
+        JapaneseComposer composer(&table);
+        composer.SetConverter(&converter);
+        composer.SetLoanwords(&loanwords);
+        composer.SetLiveConversion(true);
+        Type(composer, L"meeting");
+        RequireText(composer.Preedit(), L"meeting",
+                    "Japanese live conversion keeps English word unsplit");
+        Require(composer.CommitsOnCandidateClick(),
+                "Japanese live conversion does not split English word into multiple phrases");
+        // Pure Japanese romaji with no leftover letters still converts live.
+        composer.Clear();
+        Type(composer, L"kyouha");
+        Require(composer.Preedit() != L"kyouha",
+                "Japanese live conversion still converts clean Japanese romaji");
+    }
 }
 
 int main(int argc, char** argv) {
@@ -5366,6 +5801,10 @@ int main(int argc, char** argv) {
     TestJaMixBoost(*table, *pack);
     TestVerticalKeys(*table, *pack);
     TestAllFullWidth(*table, *pack);
+    TestDisplayCurationAndJourneys(*table, *pack);
+    TestMixPunctuationAndRegressionFixes(*table, *pack);
+    TestSlipHandoffAndSurprisals(*table, *pack);
+    TestCleanInputAndCompetitorFixes(*table, *pack);
     if (argc > 1 && std::string_view(argv[1]) == "--dump") DumpConversions(*pack);
     std::cout << "All TEKITO Japanese tests passed.\n";
     return 0;

@@ -167,6 +167,45 @@ function Test-MsJapaneseImeAbsent {
     }
 }
 
+function Test-EnglishTipAbsent {
+    try {
+        $languages = Get-WinUserLanguageList
+        foreach ($language in $languages) {
+            if ($language.InputMethodTips -contains $tip) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Clear-TekitoInputMethodOverride([string[]]$Tips) {
+    try {
+        $keyPath = "HKCU:\Control Panel\International\User Profile"
+        $item = Get-ItemProperty -LiteralPath $keyPath -Name "InputMethodOverride" -ErrorAction SilentlyContinue
+        if (-not $item -or -not $item.InputMethodOverride) { return }
+        $current = [string]$item.InputMethodOverride
+        foreach ($oneTip in $Tips) {
+            if ($current -ieq $oneTip) {
+                Remove-ItemProperty -LiteralPath $keyPath -Name "InputMethodOverride" -ErrorAction SilentlyContinue
+                return
+            }
+        }
+    } catch { }
+}
+
+function Disable-EnglishLayoutOrTip([string]$EnglishTip) {
+    try {
+        if (-not ("TekitoSetup.InputDll" -as [type])) {
+            Add-Type -Namespace TekitoSetup -Name InputDll -MemberDefinition @'
+[DllImport("input.dll", CharSet = CharSet.Unicode)]
+public static extern bool InstallLayoutOrTip(string psz, uint dwFlags);
+'@
+        }
+        [void][TekitoSetup.InputDll]::InstallLayoutOrTip($EnglishTip, 1)
+    } catch { }
+}
+
 # How far the install is, for setup's progress bar: the stage (check,
 # download, unpack, packs, program, finish, ai) and how much of it is done
 # (0 to 1). Nothing when setup did not ask; never stops the install.
@@ -388,8 +427,11 @@ try {
     # cannot be replaced, the installed program is left as it was.
     $msImeMarker = Join-Path (Split-Path $dataRoot -Parent) ".ms-ime-absent"
     $msImeWasAbsent = $false
+    $enTipMarker = Join-Path (Split-Path $dataRoot -Parent) ".en-tip-absent"
+    $enTipWasAbsent = $false
     if ($doData) {
         $msImeWasAbsent = Test-MsJapaneseImeAbsent
+        $enTipWasAbsent = Test-EnglishTipAbsent
         try {
             $parentDir = Split-Path $msImeMarker -Parent
             if ($msImeWasAbsent) {
@@ -397,6 +439,12 @@ try {
                 [IO.File]::WriteAllText($msImeMarker, "1", [Text.Encoding]::ASCII)
             } elseif (Test-Path -LiteralPath $msImeMarker) {
                 Remove-Item -LiteralPath $msImeMarker -Force -ErrorAction SilentlyContinue
+            }
+            if ($enTipWasAbsent) {
+                New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+                [IO.File]::WriteAllText($enTipMarker, "1", [Text.Encoding]::ASCII)
+            } elseif (Test-Path -LiteralPath $enTipMarker) {
+                Remove-Item -LiteralPath $enTipMarker -Force -ErrorAction SilentlyContinue
             }
         } catch { }
         Get-Process -Name TEKITO, TekitoAI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -484,6 +532,10 @@ try {
             $msImeWasAbsent = $true
         }
         Remove-Item -LiteralPath $msImeMarker -Force -ErrorAction SilentlyContinue
+        if (-not $enTipWasAbsent -and (Test-Path -LiteralPath $enTipMarker)) {
+            $enTipWasAbsent = $true
+        }
+        Remove-Item -LiteralPath $enTipMarker -Force -ErrorAction SilentlyContinue
         if (-not $SkipRegistration) {
             # With Japanese, one TEKITO is enough: the Japanese one also types
             # English in Auto and Direct.
@@ -494,13 +546,15 @@ try {
             }
             if (-not $Japanese -or $KeepEnglishProfile) {
                 if (Add-InputMethodTip $languages "en-US" $tip) { $changed = $true }
-            } elseif (-not $PreserveProfiles) {
+            } elseif (-not $PreserveProfiles -or $enTipWasAbsent) {
+                Clear-TekitoInputMethodOverride @($tip)
                 foreach ($language in $languages) {
                     if ($language.InputMethodTips -contains $tip) {
                         [void]$language.InputMethodTips.Remove($tip)
                         $changed = $true
                     }
                 }
+                Disable-EnglishLayoutOrTip $tip
             }
             # Preserve the user's choice if Microsoft Japanese IME was already
             # removed before updating and Windows re-added it during registration.

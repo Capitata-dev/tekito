@@ -5,6 +5,128 @@
 // choose each phrase.
 
 namespace tekito::japanese {
+namespace {
+
+// Detects inconsistent mixing of Arabic digits and Kanji numerals across
+// adjacent date/time units (e.g. "8月一日", "八月1日", "2025年四月", "3時十分").
+bool HasMixedNumeralDateStyle(std::wstring_view text) noexcept {
+    const auto isArabic = [](wchar_t c) noexcept {
+        return (c >= L'0' && c <= L'9') || (c >= 0xFF10 && c <= 0xFF19);
+    };
+    const auto isKanjiNum = [](wchar_t c) noexcept {
+        return std::wstring_view(L"〇零一二三四五六七八九十百千").find(c) != std::wstring_view::npos;
+    };
+    const auto isDateUnit = [](wchar_t c) noexcept {
+        return c == L'年' || c == L'月' || c == L'日' || c == L'時' || c == L'分' || c == L'秒';
+    };
+    const auto unitPair = [](wchar_t prevUnit, wchar_t nextUnit) noexcept {
+        return (prevUnit == L'年' && nextUnit == L'月') ||
+               (prevUnit == L'月' && nextUnit == L'日') ||
+               (prevUnit == L'時' && nextUnit == L'分') ||
+               (prevUnit == L'分' && nextUnit == L'秒');
+    };
+    int prevStyle = 0;  // 1 = Arabic, 2 = Kanji
+    wchar_t prevUnit = 0;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        int style = 0;
+        std::size_t j = i;
+        while (j < text.size() && (isArabic(text[j]) || isKanjiNum(text[j]))) {
+            style |= isArabic(text[j]) ? 1 : 2;
+            ++j;
+        }
+        if (j > i && j < text.size() && isDateUnit(text[j])) {
+            const wchar_t unit = text[j];
+            if (style == 3) return true;
+            if (prevStyle != 0 && unitPair(prevUnit, unit) && prevStyle != style) {
+                return true;
+            }
+            prevStyle = style;
+            prevUnit = unit;
+            i = j + 1;
+            continue;
+        }
+        prevStyle = 0;
+        prevUnit = 0;
+        ++i;
+    }
+    return false;
+}
+
+// True when `preferred` already writes a date/time/duration counter in Arabic
+// digits (e.g. "3日間", "8月1日", "10時間") and `alt` has the exact same
+// ForSentenceModel reading (differing only by converting Arabic digits into
+// Kanji numerals like "三日間"), while leaving idiomatic compounds such as
+// "1人前 -> 一人前" untouched.
+bool HasArabicDateTimeCounter(std::wstring_view text) noexcept {
+    const auto isArabic = [](wchar_t c) noexcept {
+        return (c >= L'0' && c <= L'9') || (c >= 0xFF10 && c <= 0xFF19);
+    };
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (!isArabic(text[i])) continue;
+        std::size_t j = i;
+        while (j < text.size() && isArabic(text[j])) ++j;
+        if (j < text.size()) {
+            const wchar_t u = text[j];
+            if (u == L'年' || u == L'月' || u == L'日' || u == L'時' || u == L'分' || u == L'秒') {
+                return true;
+            }
+        }
+        i = j;
+    }
+    return false;
+}
+
+// Detects ungrammatical transitive suru-verb self-objects where the exact same
+// 2+ character kanji compound is repeated across を (e.g. "公開を公開している",
+// "後悔を後悔している", "確認を確認する"). Zero occurrences across 19k+ gold
+// Japanese sentences; directly counters neural LM copy-head repetition bias.
+bool HasRedundantSuruSelfObject(std::wstring_view text) noexcept {
+    const auto isKanji = [](wchar_t c) noexcept {
+        return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
+    };
+    const auto isSuruStem = [](wchar_t c) noexcept {
+        return c == L'し' || c == L'す' || c == L'さ' || c == L'せ' || c == L'で';
+    };
+    for (std::size_t pos = 2; pos + 3 < text.size(); ++pos) {
+        if (text[pos] != L'を') continue;
+        std::size_t start = pos;
+        while (start > 0 && isKanji(text[start - 1])) --start;
+        const std::size_t runLen = pos - start;
+        if (runLen < 2) continue;
+        // Check suffix of the kanji run before を (length 2..runLen) repeating
+        // right after を followed by a suru-verb conjugation stem.
+        for (std::size_t len = 2; len <= runLen; ++len) {
+            if (pos + 1 + len >= text.size()) break;
+            if (!isSuruStem(text[pos + 1 + len])) continue;
+            if (text.substr(pos - len, len) == text.substr(pos + 1, len)) return true;
+        }
+    }
+    return false;
+}
+
+// True when `a` and `b` differ in a span where BOTH sides contain at least
+// one kanji character (a genuine kanji homophone choice such as 病院/病因,
+// 資料/試料, 開けて/空けて, rather than a kana<->kanji notation toggle like
+// こと/事, 丁寧に/ていねいに, or a prefix/suffix truncation).
+bool HasTwoSidedKanjiDiff(std::wstring_view a, std::wstring_view b) noexcept {
+    const auto isKanji = [](wchar_t c) noexcept {
+        return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005;
+    };
+    std::size_t pre = 0;
+    const std::size_t minLen = std::min(a.size(), b.size());
+    while (pre < minLen && a[pre] == b[pre]) ++pre;
+    std::size_t suf = 0;
+    while (suf < minLen - pre && a[a.size() - 1 - suf] == b[b.size() - 1 - suf]) ++suf;
+    const std::wstring_view da = a.substr(pre, a.size() - pre - suf);
+    const std::wstring_view db = b.substr(pre, b.size() - pre - suf);
+    if (da.empty() || db.empty()) return false;
+    const bool ka = std::any_of(da.begin(), da.end(), isKanji);
+    const bool kb = std::any_of(db.begin(), db.end(), isKanji);
+    return ka && kb;
+}
+
+}  // namespace
 
 // A text as the sentence model reads it: its numbers in kanji, as its text
 // mostly writes them; digits in either width, with or without commas between
@@ -472,30 +594,62 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
         }
         return sentences.size() < std::max(reranker_->Top(), judge ? judge->Top() : 0);
     }, deltas);
-    // In longer multi-phrase sentences, low-cost notation toggles in early
-    // phrases can crowd out single-phrase content homophones in other phrases.
-    // Ensure each phrase's best uncovered single-phrase alternates (ordered by
-    // cost delta) also enter the v2 tree-batched reranker pool so both pass-1
-    // and pass-2 recombination can see every phrase.
+    // In longer multi-phrase sentences, low-cost notation toggles or noisy
+    // homophones in early phrases can crowd out single-phrase content
+    // homophones (e.g. doukun-iji verbs and compound nouns) in other phrases.
+    // Ensure each phrase's best uncovered single-phrase alternates (especially
+    // kanji-bearing homophones up to rank 12, capped per phrase for fairness)
+    // also enter the v2 tree-batched reranker pool so pass-1, pass-2
+    // recombination, and Tier-1 SpanReranker can see them.
     if (reranker_->FormatVersion() >= 2 && parts.size() >= 2) {
-        constexpr std::size_t kExtraSingleCap = 6;
-        constexpr std::int64_t kMaxExtraDelta = 4500;
+        const std::size_t kExtraSingleCap = (!sentences.empty() && sentences[0].size() > 28) ? 10u : 16u;
+        constexpr std::size_t kPerPhraseCap = 4;
+        constexpr std::size_t kKanaMaxPick = 3;
+        constexpr std::size_t kKanjiMaxPick = 8;
+        constexpr std::int64_t kMaxExtraDelta = 5000;
+        const auto hasKanji = [](std::wstring_view s) noexcept {
+            for (const wchar_t c : s) {
+                if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005) return true;
+            }
+            return false;
+        };
+        const auto extractKanji = [](std::wstring_view s) {
+            std::wstring out;
+            for (const wchar_t c : s) {
+                if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005) out.push_back(c);
+            }
+            return out;
+        };
         struct SingleEdit {
             std::int64_t delta;
             std::size_t phrase;
             std::size_t pick;
+            bool distinctKanji;
         };
         std::vector<SingleEdit> singles;
         for (std::size_t i = 0; i < parts.size(); ++i) {
-            if (parts[i].size() < 2) continue;
-            const std::int64_t d = deltas ? (*deltas)[i][1] : 1000;
-            if (d <= kMaxExtraDelta) singles.push_back({d, i, 1});
+            const bool baseKanji = hasKanji(parts[i][0]);
+            const std::wstring baseKanjiStr = baseKanji ? extractKanji(parts[i][0]) : std::wstring{};
+            const std::size_t maxPick = std::min<std::size_t>(parts[i].size(), kKanjiMaxPick);
+            for (std::size_t p = 1; p < maxPick; ++p) {
+                // Beyond rank 2, reserve extra single-phrase slots for genuine
+                // kanji-bearing homophones rather than pure-kana fallbacks.
+                const bool candKanji = hasKanji(parts[i][p]);
+                if (p >= kKanaMaxPick && baseKanji && !candKanji) continue;
+                const std::int64_t d = deltas ? (*deltas)[i][p] : static_cast<std::int64_t>(1000 * p);
+                const bool distinct = baseKanji && candKanji && extractKanji(parts[i][p]) != baseKanjiStr;
+                if (d <= kMaxExtraDelta) singles.push_back({d, i, p, distinct});
+            }
         }
-        std::stable_sort(singles.begin(), singles.end(),
-                         [](const SingleEdit& a, const SingleEdit& b) { return a.delta < b.delta; });
+        std::stable_sort(singles.begin(), singles.end(), [](const SingleEdit& a, const SingleEdit& b) {
+            if (a.distinctKanji != b.distinctKanji) return a.distinctKanji;
+            return a.delta < b.delta;
+        });
+        std::vector<std::size_t> perPhraseAdded(parts.size(), 0);
         std::size_t extraAdded = 0;
         for (const auto& se : singles) {
             if (extraAdded >= kExtraSingleCap) break;
+            if (perPhraseAdded[se.phrase] >= kPerPhraseCap) continue;
             std::vector<std::size_t> picks(parts.size(), 0);
             picks[se.phrase] = se.pick;
             std::wstring text;
@@ -503,7 +657,41 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
             if (std::find(sentences.begin(), sentences.end(), text) == sentences.end()) {
                 sentences.push_back(std::move(text));
                 picked.push_back(std::move(picks));
+                ++perPhraseAdded[se.phrase];
                 ++extraAdded;
+            }
+        }
+        // Same-stem repeated-homophone pairing: when the exact same 2+-kanji
+        // word appears in two phrases (e.g. 音量...音量 or 講師...講師) and
+        // both phrases offer the same alternative 2+-kanji homophone (e.g.
+        // 怨霊...怨霊), add a joint candidate swapping both together.
+        std::vector<std::wstring> baseK(parts.size());
+        for (std::size_t i = 0; i < parts.size(); ++i) baseK[i] = extractKanji(parts[i][0]);
+        std::size_t pairedAdded = 0;
+        for (std::size_t i = 0; i < parts.size() && pairedAdded < 2; ++i) {
+            if (baseK[i].size() < 2) continue;
+            for (std::size_t j = i + 1; j < parts.size() && pairedAdded < 2; ++j) {
+                if (baseK[j] != baseK[i]) continue;
+                const std::size_t maxPi = std::min<std::size_t>(parts[i].size(), 5);
+                const std::size_t maxPj = std::min<std::size_t>(parts[j].size(), 5);
+                for (std::size_t pi = 1; pi < maxPi && pairedAdded < 2; ++pi) {
+                    const std::wstring ki = extractKanji(parts[i][pi]);
+                    if (ki.size() < 2 || ki == baseK[i]) continue;
+                    for (std::size_t pj = 1; pj < maxPj && pairedAdded < 2; ++pj) {
+                        if (extractKanji(parts[j][pj]) != ki) continue;
+                        std::vector<std::size_t> picks(parts.size(), 0);
+                        picks[i] = pi;
+                        picks[j] = pj;
+                        std::wstring text;
+                        for (std::size_t k = 0; k < parts.size(); ++k) text += parts[k][picks[k]];
+                        if (std::find(sentences.begin(), sentences.end(), text) == sentences.end()) {
+                            sentences.push_back(std::move(text));
+                            picked.push_back(std::move(picks));
+                            ++pairedAdded;
+                        }
+                        break;
+                    }
+                }
             }
         }
     }
@@ -555,6 +743,32 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
     std::vector<std::pair<double, double>> scored;
     std::size_t chosen = reranker_->Choose(checked, byCost, wholePenalty_, RerankerContext(),
                                            keepFeatures_ || weighed ? &scored : nullptr, &rerankerMemory_);
+    if (!weighed && !checked.empty()) {
+        const auto textAt = [&](std::size_t idx) -> const std::wstring& {
+            return idx < byCost ? sentences[idx] : sentences[combined + idx - byCost];
+        };
+        if (chosen < checked.size() && HasRedundantSuruSelfObject(textAt(chosen))) {
+            std::vector<std::pair<double, double>> unweighedScores;
+            if (scored.empty()) {
+                (void)reranker_->Choose(checked, byCost, wholePenalty_, RerankerContext(), &unweighedScores,
+                                        &rerankerMemory_);
+            }
+            const auto& sc = scored.empty() ? unweighedScores : scored;
+            if (sc.size() == checked.size()) {
+                double bestS = -std::numeric_limits<double>::infinity();
+                std::size_t bestIdx = chosen;
+                for (std::size_t k = 0; k < checked.size(); ++k) {
+                    if (HasRedundantSuruSelfObject(textAt(k))) continue;
+                    const double s = sc[k].first + sc[k].second;
+                    if (s > bestS) {
+                        bestS = s;
+                        bestIdx = k;
+                    }
+                }
+                chosen = bestIdx;
+            }
+        }
+    }
     if (!weighed && chosen != 0 && chosen < checked.size()) {
         const auto& pick = chosen < byCost ? sentences[chosen] : sentences[combined + chosen - byCost];
         if (KeepsTopic(sentences[0], pick)) chosen = 0;
@@ -632,23 +846,24 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                     chosen = k;
                 }
             }
-            // Second-pass recombination: when two or more distinct phrases each
-            // have a single-phrase edit that individually beats the first
-            // sentence, score their joint combinations (reusing the cached KV
-            // prefix trie) so multi-error sentences do not miss joint fixes
-            // beyond the top-K list.
+            // Second-pass recombination: when multiple distinct phrases have
+            // competitive single-phrase edits, score their joint combinations
+            // (reusing the cached KV prefix trie) so mutually reinforcing
+            // multi-homophone fixes enter both Tier-0 and Tier-1.
             if (reranker_->FormatVersion() >= 2 && byCost > 1 && parts.size() >= 2 && reranker_->IsOpen() &&
                 reranker_->Top() >= 2) {
+                constexpr double kMinSecondaryGain = -1.5;
+                constexpr double kMinPrimaryGain = -0.3;
                 struct PhraseWin {
                     std::size_t phrase{0};
                     std::size_t pick{0};
-                    double gain{0.0};
+                    double gain{-std::numeric_limits<double>::infinity()};
                 };
                 std::vector<PhraseWin> byPhrase(parts.size());
                 for (std::size_t k = 1; k < byCost && k < features.size(); ++k) {
                     if (features[k][kFeatureChanged] != 1.0f) continue;
                     const double gain = sum(features[k]) - first;
-                    if (gain <= 0.0) continue;
+                    if (gain <= kMinSecondaryGain) continue;
                     for (std::size_t i = 0; i < parts.size(); ++i) {
                         if (picked[k][i] != 0) {
                             if (gain > byPhrase[i].gain) byPhrase[i] = {i, picked[k][i], gain};
@@ -658,24 +873,31 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                 }
                 std::vector<PhraseWin> wins;
                 for (const auto& pw : byPhrase) {
-                    if (pw.gain > 0.0) wins.push_back(pw);
+                    if (pw.gain > kMinSecondaryGain) wins.push_back(pw);
                 }
-                if (wins.size() >= 2) {
-                    std::sort(wins.begin(), wins.end(),
-                              [](const PhraseWin& a, const PhraseWin& b) { return a.gain > b.gain; });
+                std::sort(wins.begin(), wins.end(),
+                          [](const PhraseWin& a, const PhraseWin& b) { return a.gain > b.gain; });
+                if (wins.size() >= 2 && wins[0].gain > kMinPrimaryGain) {
                     if (wins.size() > 4) wins.resize(4);
                     std::vector<std::vector<std::size_t>> extraPicks;
                     std::vector<std::wstring> extraTexts;
-                    for (std::size_t m = 2; m <= wins.size(); ++m) {
+                    auto addCombo = [&](const std::vector<std::size_t>& idxs) {
                         std::vector<std::size_t> comb(parts.size(), 0);
-                        for (std::size_t j = 0; j < m; ++j) comb[wins[j].phrase] = wins[j].pick;
+                        for (const std::size_t wi : idxs) comb[wins[wi].phrase] = wins[wi].pick;
                         std::wstring text;
                         for (std::size_t i = 0; i < parts.size(); ++i) text += parts[i][comb[i]];
-                        if (among(sentences, 0, byCost, text) || among(extraTexts, 0, extraTexts.size(), text)) continue;
+                        if (among(sentences, 0, byCost, text) || among(extraTexts, 0, extraTexts.size(), text)) return;
                         extraPicks.push_back(std::move(comb));
                         extraTexts.push_back(std::move(text));
+                    };
+                    // All pairs with the strongest phrase edit, plus greedy 3/4-way prefixes.
+                    for (std::size_t j = 1; j < wins.size(); ++j) addCombo({0, j});
+                    for (std::size_t m = 3; m <= wins.size(); ++m) {
+                        std::vector<std::size_t> idxs(m);
+                        for (std::size_t j = 0; j < m; ++j) idxs[j] = j;
+                        addCombo(idxs);
                     }
-                    const std::size_t maxExtra = reranker_->Top() - 1;
+                    const std::size_t maxExtra = std::min<std::size_t>(4, reranker_->Top() - 1);
                     if (extraTexts.size() > maxExtra) {
                         extraTexts.resize(maxExtra);
                         extraPicks.resize(maxExtra);
@@ -689,8 +911,13 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                         (void)reranker_->Choose(evalRead, evalRead.size(), wholePenalty_, RerankerContext(),
                                                 &extraScored, &rerankerMemory_);
                         if (extraScored.size() == evalRead.size()) {
-                            std::optional<std::size_t> bestExtra;
-                            std::array<float, kSentenceFeatures> bestExtraFeature{};
+                            struct ExtraCand {
+                                std::size_t idx{0};
+                                double total{-std::numeric_limits<double>::infinity()};
+                                std::array<float, kSentenceFeatures> feat{};
+                            };
+                            std::vector<ExtraCand> extras;
+                            extras.reserve(extraTexts.size());
                             for (std::size_t e = 0; e < extraTexts.size(); ++e) {
                                 std::array<float, kSentenceFeatures> ef{};
                                 ef[kFeatureModel] = features[0][kFeatureModel] +
@@ -713,46 +940,200 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                                     }
                                 }
                                 ef[kFeatureCost] = static_cast<float>(cost / 1000.0);
-                                const double total = sum(ef);
-                                if (total > best) {
-                                    best = total;
-                                    bestExtra = e;
-                                    bestExtraFeature = ef;
-                                }
+                                extras.push_back({e, sum(ef), ef});
                             }
-                            if (bestExtra) {
+                            std::stable_sort(extras.begin(), extras.end(),
+                                             [](const ExtraCand& a, const ExtraCand& b) { return a.total > b.total; });
+                            const bool hasSpan = ai && spanReranker_ && spanReranker_->IsOpen();
+                            const double spanKeepFloor =
+                                hasSpan ? (best - static_cast<double>(spanReranker_->CandidateScoreCap()))
+                                        : std::numeric_limits<double>::infinity();
+                            std::size_t inserted = 0;
+                            for (const auto& ec : extras) {
+                                const bool beatsTier0 = ec.total > best;
+                                const bool keepForSpan = hasSpan && inserted < 2 && ec.total >= spanKeepFloor;
+                                if (!beatsTier0 && !keepForSpan) break;
                                 const std::size_t insertAt = byCost;
                                 sentences.insert(sentences.begin() + static_cast<std::ptrdiff_t>(insertAt),
-                                                 extraTexts[*bestExtra]);
+                                                 extraTexts[ec.idx]);
                                 picked.insert(picked.begin() + static_cast<std::ptrdiff_t>(insertAt),
-                                              extraPicks[*bestExtra]);
+                                              extraPicks[ec.idx]);
                                 lastCheckedSentences_.shown.insert(
                                     lastCheckedSentences_.shown.begin() + static_cast<std::ptrdiff_t>(insertAt),
-                                    extraTexts[*bestExtra]);
+                                    extraTexts[ec.idx]);
                                 lastCheckedSentences_.read.insert(
                                     lastCheckedSentences_.read.begin() + static_cast<std::ptrdiff_t>(insertAt),
-                                    evalRead[*bestExtra + 1]);
-                                lastCheckedSentences_.scores.insert(
-                                    lastCheckedSentences_.scores.begin() + static_cast<std::ptrdiff_t>(insertAt),
-                                    static_cast<float>(best));
-                                features.insert(features.begin() + static_cast<std::ptrdiff_t>(insertAt),
-                                                bestExtraFeature);
+                                    evalRead[ec.idx + 1]);
+                                if (lastCheckedSentences_.scores.size() == features.size()) {
+                                    lastCheckedSentences_.scores.insert(
+                                        lastCheckedSentences_.scores.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                        static_cast<float>(ec.total));
+                                }
+                                features.insert(features.begin() + static_cast<std::ptrdiff_t>(insertAt), ec.feat);
                                 ++byCost;
                                 ++combined;
                                 lastCheckedSentences_.ranked = byCost;
-                                chosen = insertAt;
+                                if (beatsTier0) {
+                                    best = ec.total;
+                                    chosen = insertAt;
+                                } else if (chosen >= insertAt) {
+                                    ++chosen;
+                                }
+                                ++inserted;
                             }
+                        }
+                    }
+                }
+            }
+            // Post-Tier-0 neighborhood: when Tier-0 already overturned Viterbi's
+            // top-0 sentence (e.g. fixing phrase A from 3歳 -> 山菜 or 解消 -> 改称),
+            // probe uncovered 1-phrase kanji homophone edits around Tier-0's
+            // winner so mutually-dependent multi-phrase fixes (山菜を採った,
+            // 保健科に改称, 高官…議政官, 有性世代) reach both Tier-0 and 70M.
+            if (reranker_->FormatVersion() >= 2 && chosen > 0 && chosen < byCost && parts.size() >= 2 &&
+                reranker_->IsOpen() && reranker_->Top() >= 2) {
+                constexpr std::size_t kNeighCap = 8;
+                constexpr std::size_t kNeighMaxPick = 10;
+                constexpr std::int64_t kNeighMaxDelta = 5000;
+                const auto hasKanji = [](std::wstring_view s) noexcept {
+                    for (const wchar_t c : s) {
+                        if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005) return true;
+                    }
+                    return false;
+                };
+                const auto basePick = picked[chosen];
+                struct NeighEdit {
+                    std::int64_t delta;
+                    std::size_t phrase;
+                    std::size_t pick;
+                };
+                std::vector<NeighEdit> neigh;
+                for (std::size_t i = 0; i < parts.size(); ++i) {
+                    if (basePick[i] != 0) continue;
+                    const bool baseKanji = hasKanji(parts[i][0]);
+                    const std::size_t maxP = std::min<std::size_t>(parts[i].size(), kNeighMaxPick);
+                    for (std::size_t p = 1; p < maxP; ++p) {
+                        if (baseKanji && !hasKanji(parts[i][p])) continue;
+                        const std::int64_t d = deltas ? (*deltas)[i][p] : static_cast<std::int64_t>(1000 * p);
+                        if (d <= kNeighMaxDelta) neigh.push_back({d, i, p});
+                    }
+                }
+                std::stable_sort(neigh.begin(), neigh.end(),
+                                 [](const NeighEdit& a, const NeighEdit& b) { return a.delta < b.delta; });
+                std::vector<std::vector<std::size_t>> nPicks;
+                std::vector<std::wstring> nTexts;
+                for (const auto& ne : neigh) {
+                    if (nTexts.size() >= kNeighCap) break;
+                    auto comb = basePick;
+                    comb[ne.phrase] = ne.pick;
+                    std::wstring text;
+                    for (std::size_t i = 0; i < parts.size(); ++i) text += parts[i][comb[i]];
+                    if (among(sentences, 0, byCost, text) || among(nTexts, 0, nTexts.size(), text)) continue;
+                    nPicks.push_back(std::move(comb));
+                    nTexts.push_back(std::move(text));
+                }
+                if (!nTexts.empty()) {
+                    std::vector<std::wstring> evalRead;
+                    evalRead.reserve(1 + nTexts.size());
+                    evalRead.push_back(read[0]);
+                    for (const auto& t : nTexts) evalRead.push_back(ForSentenceModel(t));
+                    std::vector<std::pair<double, double>> nScored;
+                    (void)reranker_->Choose(evalRead, evalRead.size(), wholePenalty_, RerankerContext(),
+                                            &nScored, &rerankerMemory_);
+                    if (nScored.size() == evalRead.size()) {
+                        struct NeighCand {
+                            std::size_t idx{0};
+                            double total{-std::numeric_limits<double>::infinity()};
+                            std::array<float, kSentenceFeatures> feat{};
+                        };
+                        std::vector<NeighCand> cands;
+                        cands.reserve(nTexts.size());
+                        for (std::size_t e = 0; e < nTexts.size(); ++e) {
+                            std::array<float, kSentenceFeatures> ef{};
+                            ef[kFeatureModel] = features[0][kFeatureModel] +
+                                                static_cast<float>(nScored[e + 1].first - nScored[0].first);
+                            ef[kFeaturePrior] = features[byCost - 1][kFeaturePrior];
+                            ef[kFeatureWhole] = 0.0f;
+                            ef[kFeatureRank] = static_cast<float>(byCost + e);
+                            ef[kFeatureLength] = static_cast<float>(sentences[0].size());
+                            if (KeepsTopic(sentences[0], nTexts[e])) ef[kFeatureKeepsTopic] = 1.0f;
+                            double cost = 0.0;
+                            for (std::size_t i = 0; i < parts.size(); ++i) {
+                                const std::size_t pick = nPicks[e][i];
+                                if (pick == 0) continue;
+                                ef[kFeatureChanged] += 1.0f;
+                                if (deltas) cost += static_cast<double>((*deltas)[i][pick]);
+                                if (i < signals.size() && pick < signals[i].size()) {
+                                    for (std::size_t s = 0; s < 5; ++s) {
+                                        ef[kFeatureSignals + s] += signals[i][pick][s] - signals[i][0][s];
+                                    }
+                                }
+                            }
+                            ef[kFeatureCost] = static_cast<float>(cost / 1000.0);
+                            cands.push_back({e, sum(ef), ef});
+                        }
+                        std::stable_sort(cands.begin(), cands.end(),
+                                         [](const NeighCand& a, const NeighCand& b) { return a.total > b.total; });
+                        const bool hasSpan = ai && spanReranker_ && spanReranker_->IsOpen();
+                        const double spanKeepFloor =
+                            hasSpan ? (best - static_cast<double>(spanReranker_->CandidateScoreCap()))
+                                    : std::numeric_limits<double>::infinity();
+                        std::size_t inserted = 0;
+                        for (const auto& nc : cands) {
+                            const bool beatsTier0 = nc.total > best;
+                            const bool keepForSpan = hasSpan && inserted < 3 && nc.total >= spanKeepFloor;
+                            if (!beatsTier0 && !keepForSpan) break;
+                            const std::size_t insertAt = byCost;
+                            sentences.insert(sentences.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                             nTexts[nc.idx]);
+                            picked.insert(picked.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                          nPicks[nc.idx]);
+                            lastCheckedSentences_.shown.insert(
+                                lastCheckedSentences_.shown.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                nTexts[nc.idx]);
+                            lastCheckedSentences_.read.insert(
+                                lastCheckedSentences_.read.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                evalRead[nc.idx + 1]);
+                            if (lastCheckedSentences_.scores.size() == features.size()) {
+                                lastCheckedSentences_.scores.insert(
+                                    lastCheckedSentences_.scores.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                    static_cast<float>(nc.total));
+                            }
+                            features.insert(features.begin() + static_cast<std::ptrdiff_t>(insertAt), nc.feat);
+                            ++byCost;
+                            ++combined;
+                            lastCheckedSentences_.ranked = byCost;
+                            if (beatsTier0) {
+                                best = nc.total;
+                                chosen = insertAt;
+                            } else if (chosen >= insertAt) {
+                                ++chosen;
+                            }
+                            ++inserted;
                         }
                     }
                 }
             }
             // The scores the chunk candidates are measured by: what the
             // check chose by.
+            const bool baseHasMixedDate = !lastCheckedSentences_.shown.empty() &&
+                                          HasMixedNumeralDateStyle(lastCheckedSentences_.shown[0]);
+            const bool anyNonRedundantSuru =
+                std::any_of(lastCheckedSentences_.shown.begin(), lastCheckedSentences_.shown.end(),
+                            [](const std::wstring& s) { return !HasRedundantSuruSelfObject(s); });
             std::vector<double> tier0Scores(features.size(), 0.0);
             double top1 = -std::numeric_limits<double>::infinity();
             double top2 = -std::numeric_limits<double>::infinity();
             for (std::size_t k = 0; k < features.size(); ++k) {
-                const double s = sum(features[k]);
+                double s = sum(features[k]);
+                if (!baseHasMixedDate && k < lastCheckedSentences_.shown.size() &&
+                    HasMixedNumeralDateStyle(lastCheckedSentences_.shown[k])) {
+                    s -= 6.0;
+                }
+                if (anyNonRedundantSuru && k < lastCheckedSentences_.shown.size() &&
+                    HasRedundantSuruSelfObject(lastCheckedSentences_.shown[k])) {
+                    s -= 6.0;
+                }
                 tier0Scores[k] = s;
                 if (s > top1) {
                     top2 = top1;
@@ -761,28 +1142,101 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                     top2 = s;
                 }
             }
-            // Tier-1 contextual span reranker cascade: only invoked when
-            // Tier-0's top-2 margin is below the span model's escalation gate
-            // (and skipped during live typing preview to keep keystrokes instant).
-            // Prunes dead tail candidates (keeping at most Top-6 within 6.0 nats
-            // of Tier-0's Top-1, anchored at Top-1) for ~6x faster CPU inference
-            // with zero measurable accuracy loss.
+            // Re-evaluate Tier-0 winner after structural penalties (e.g. when
+            // candidate 0 itself had a redundant XをXしている self-object).
+            if (anyNonRedundantSuru && !lastCheckedSentences_.shown.empty() &&
+                HasRedundantSuruSelfObject(lastCheckedSentences_.shown[0])) {
+                double adjBest = tier0Scores[0] + w.margin;
+                chosen = 0;
+                for (std::size_t k = 1; k < features.size(); ++k) {
+                    if (tier0Scores[k] > adjBest) {
+                        adjBest = tier0Scores[k];
+                        chosen = k;
+                    }
+                }
+            }
+            // Tier-1 contextual span reranker cascade: invoked when Tier-0's
+            // top-2 margin is below the escalation gate, OR when preceding
+            // context is present and a competitive alternate has a stronger
+            // (or near-tied) pure contextual LM score hidden behind static
+            // dictionary frequency cost (e.g. 変更 vs 偏向, 対象 vs 対称).
             if (ai && spanReranker_ && spanReranker_->IsOpen() && features.size() >= 2 &&
-                lastCheckedSentences_.shown.size() == features.size() &&
-                (top1 - top2) < static_cast<double>(spanReranker_->EscalateMargin())) {
+                lastCheckedSentences_.shown.size() == features.size()) {
                 const std::size_t maxSpanCands = std::max<std::size_t>(2, spanReranker_->MaxCandidates());
                 const double spanScoreCap = static_cast<double>(spanReranker_->CandidateScoreCap());
                 std::vector<std::size_t> order(features.size());
                 for (std::size_t k = 0; k < features.size(); ++k) order[k] = k;
                 std::stable_sort(order.begin(), order.end(),
                                  [&](std::size_t a, std::size_t b) { return tier0Scores[a] > tier0Scores[b]; });
+                const double bestTier0 = tier0Scores[order[0]];
+                bool baseEscalate = (top1 - top2) < static_cast<double>(spanReranker_->EscalateMargin());
+                if (!baseEscalate) {
+                    const bool noCtx = RerankerContext().empty();
+                    const float topLm = features[order[0]][kFeatureModel];
+                    const float lmFloor = noCtx ? (topLm + 1.2f) : (topLm - 0.4f);
+                    const auto extractKanji = [](std::wstring_view s) {
+                        std::wstring out;
+                        for (const wchar_t c : s) {
+                            if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005) {
+                                out.push_back(c);
+                            }
+                        }
+                        return out;
+                    };
+                    const std::wstring topKanji = noCtx ? extractKanji(lastCheckedSentences_.shown[order[0]]) : std::wstring{};
+                    for (std::size_t i = 1; i < order.size() && i < maxSpanCands + 2; ++i) {
+                        const std::size_t candIdx = order[i];
+                        if (bestTier0 - tier0Scores[candIdx] > spanScoreCap) break;
+                        if (features[candIdx][kFeatureModel] >= lmFloor) {
+                            if (noCtx && extractKanji(lastCheckedSentences_.shown[candIdx]) == topKanji) continue;
+                            baseEscalate = true;
+                            break;
+                        }
+                    }
+                }
+                bool ctxHomophoneEscalate = false;
+                if (!baseEscalate && RerankerContext().size() >= 4 && (top1 - top2) < 5.0) {
+                    for (std::size_t i = 1; i < order.size() && i < maxSpanCands + 2; ++i) {
+                        const std::size_t candIdx = order[i];
+                        if (bestTier0 - tier0Scores[candIdx] > spanScoreCap) break;
+                        if (HasTwoSidedKanjiDiff(lastCheckedSentences_.shown[order[0]],
+                                                 lastCheckedSentences_.shown[candIdx])) {
+                            ctxHomophoneEscalate = true;
+                            break;
+                        }
+                    }
+                }
+                if (baseEscalate || ctxHomophoneEscalate) {
                 std::vector<std::size_t> selected;
                 selected.reserve(std::min(features.size(), maxSpanCands));
                 selected.push_back(order[0]);
-                const double bestTier0 = tier0Scores[order[0]];
+                const bool topHasMixedDate = HasMixedNumeralDateStyle(lastCheckedSentences_.shown[order[0]]);
+                const bool topHasRedundantSuru = HasRedundantSuruSelfObject(lastCheckedSentences_.shown[order[0]]);
+                const bool topHasArabicDateTime = HasArabicDateTimeCounter(lastCheckedSentences_.shown[order[0]]);
+                const std::wstring& topRead = lastCheckedSentences_.read[order[0]];
                 for (std::size_t i = 1; i < order.size() && selected.size() < maxSpanCands; ++i) {
-                    if (bestTier0 - tier0Scores[order[i]] <= spanScoreCap) {
-                        selected.push_back(order[i]);
+                    const std::size_t candIdx = order[i];
+                    if (!baseEscalate &&
+                        !HasTwoSidedKanjiDiff(lastCheckedSentences_.shown[order[0]],
+                                              lastCheckedSentences_.shown[candIdx])) {
+                        continue;
+                    }
+                    if (!topHasMixedDate && HasMixedNumeralDateStyle(lastCheckedSentences_.shown[candIdx])) {
+                        continue;
+                    }
+                    if (!topHasRedundantSuru && HasRedundantSuruSelfObject(lastCheckedSentences_.shown[candIdx])) {
+                        continue;
+                    }
+                    // Keep Tier-0's Arabic date/time counter (e.g. 3日間, 8月1日)
+                    // from being flipped to Kanji (三日間, 8月一日) by 1-token vs
+                    // 2-token SpanReranker tokenization bias.
+                    if (topHasArabicDateTime && candIdx < lastCheckedSentences_.read.size() &&
+                        lastCheckedSentences_.read[candIdx] == topRead &&
+                        !HasArabicDateTimeCounter(lastCheckedSentences_.shown[candIdx])) {
+                        continue;
+                    }
+                    if (bestTier0 - tier0Scores[candIdx] <= spanScoreCap) {
+                        selected.push_back(candIdx);
                     }
                 }
                 if (selected.size() >= 2) {
@@ -793,7 +1247,12 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                     if (span.ran && span.scores.size() == selected.size()) {
                         const double sw = static_cast<double>(spanReranker_->BlendWeight());
                         for (std::size_t j = 0; j < selected.size(); ++j) {
-                            tier0Scores[selected[j]] += sw * span.scores[j];
+                            if (!baseEscalate && j > 0) {
+                                if (span.scores[j] <= 0.0) continue;
+                                tier0Scores[selected[j]] += sw * span.scores[j] - 1.5;
+                            } else {
+                                tier0Scores[selected[j]] += sw * span.scores[j];
+                            }
                         }
                         double spanBest = tier0Scores[0] + w.margin;
                         chosen = 0;
@@ -804,6 +1263,7 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                             }
                         }
                     }
+                }
                 }
             }
             lastCheckedSentences_.chosen = chosen;

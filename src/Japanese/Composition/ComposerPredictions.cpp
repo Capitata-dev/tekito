@@ -9,24 +9,79 @@ void JapaneseComposer::UpdatePredictions() {
     predictions_.clear();
     chosenPrediction_.reset();
     if (!predictionEnabled_ || !IsTyping()) return;
-    // Complete kana only (no key waiting to become one), at least two of
-    // them, typed at the end.
+    // Typed at the end, without leftover Latin inside already-committed units.
     const std::wstring reading = Reading();
-    if (!pending_.empty() || reading.size() < 2 || LeftoverLetters(reading) > 0 || caret_ != units_.size()) {
-        return;
-    }
+    if (LeftoverLetters(reading) > 0 || caret_ != units_.size()) return;
     constexpr std::size_t kPredictions = 5;
-    if (learning_) {
-        for (auto& entry : learning_->StartingWith(reading, kPredictions)) {
+    if (pending_.empty()) {
+        if (reading.size() < 2) return;
+        if (learning_) {
+            for (auto& entry : learning_->StartingWith(reading, kPredictions)) {
+                predictions_.push_back({std::move(entry.reading), std::move(entry.surface), 0});
+            }
+        }
+        if (converter_) {
+            for (auto& prediction : converter_->Predict(reading, kPredictions, userDictionary_)) {
+                if (predictions_.size() >= kPredictions) break;
+                const bool seen = std::any_of(predictions_.begin(), predictions_.end(),
+                                              [&](const Prediction& p) { return p.text == prediction.text; });
+                if (!seen) predictions_.push_back(std::move(prediction));
+            }
+        }
+    } else {
+        // Pending romaji consonant(s) (e.g. "にほn", "かいg", "おはy", "しry"):
+        // expand the pending keys via the active romaji table into minimal kana
+        // prefixes and merge learned + dictionary predictions across them.
+        if (reading.empty() || !table_) return;
+        const auto nextKanas = table_->OutputsStartingWith(pending_);
+        if (nextKanas.empty()) return;
+        std::vector<JapaneseLearningEntry> learnedEntries;
+        std::vector<Prediction> dict;
+        for (const auto& kana : nextKanas) {
+            const std::wstring prefix = reading + kana;
+            if (prefix.size() < 2) continue;
+            if (learning_) {
+                for (auto& entry : learning_->StartingWith(prefix, kPredictions, /*includeExact=*/true)) {
+                    const auto existing = std::find_if(learnedEntries.begin(), learnedEntries.end(),
+                                                       [&](const JapaneseLearningEntry& e) {
+                                                           return e.surface == entry.surface;
+                                                       });
+                    if (existing == learnedEntries.end()) {
+                        learnedEntries.push_back(std::move(entry));
+                    } else {
+                        const double pa = entry.selections - 0.5 * entry.rejections;
+                        const double pb = existing->selections - 0.5 * existing->rejections;
+                        if (pa > pb || (pa == pb && entry.lastUsed > existing->lastUsed)) {
+                            *existing = std::move(entry);
+                        }
+                    }
+                }
+            }
+            if (converter_) {
+                for (auto& p : converter_->Predict(prefix, kPredictions, userDictionary_, /*includeExact=*/true)) {
+                    dict.push_back(std::move(p));
+                }
+            }
+        }
+        std::stable_sort(learnedEntries.begin(), learnedEntries.end(),
+                         [](const JapaneseLearningEntry& a, const JapaneseLearningEntry& b) {
+                             const double pa = a.selections - 0.5 * a.rejections;
+                             const double pb = b.selections - 0.5 * b.rejections;
+                             if (pa != pb) return pa > pb;
+                             return a.lastUsed > b.lastUsed;
+                         });
+        std::stable_sort(dict.begin(), dict.end(), [](const Prediction& a, const Prediction& b) {
+            return a.cost < b.cost;
+        });
+        for (auto& entry : learnedEntries) {
+            if (predictions_.size() >= kPredictions) break;
             predictions_.push_back({std::move(entry.reading), std::move(entry.surface), 0});
         }
-    }
-    if (converter_) {
-        for (auto& prediction : converter_->Predict(reading, kPredictions, userDictionary_)) {
+        for (auto& p : dict) {
             if (predictions_.size() >= kPredictions) break;
             const bool seen = std::any_of(predictions_.begin(), predictions_.end(),
-                                          [&](const Prediction& p) { return p.text == prediction.text; });
-            if (!seen) predictions_.push_back(std::move(prediction));
+                                          [&](const Prediction& existing) { return existing.text == p.text; });
+            if (!seen) predictions_.push_back(std::move(p));
         }
     }
     // Only kanji in the range set (KeepKanjiInRange).

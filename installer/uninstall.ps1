@@ -167,6 +167,14 @@ public static extern bool MoveFileEx(string existing, string replacement, int fl
 # and, when asked, the user's data, as the user.
 if ($doFinish) {
     if (-not $SkipRegistration) {
+        # Clear any Windows default input method override pointing to TEKITO.
+        try {
+            $overrideKey = "HKCU:\Control Panel\International\User Profile"
+            $overrideItem = Get-ItemProperty -LiteralPath $overrideKey -Name "InputMethodOverride" -ErrorAction SilentlyContinue
+            if ($overrideItem -and ([string]$overrideItem.InputMethodOverride -like "*$clsid*")) {
+                Remove-ItemProperty -LiteralPath $overrideKey -Name "InputMethodOverride" -ErrorAction SilentlyContinue
+            }
+        } catch { }
         # TEKITO for English and TEKITO for Japanese.
         $tips = @("0409:$clsid{8D99240A-5C9C-4ED8-8DE4-85F21DF23763}",
                   "0411:$clsid{2876747C-FA52-4CCC-B308-F406190F8CDE}")

@@ -59,6 +59,10 @@ constexpr double kPmiCeiling = 8.0;
 // The sentence model reorders only this many of a phrase's candidates.
 constexpr std::size_t kTopicCandidates = 8;
 
+bool IsKanjiChar(wchar_t c) noexcept {
+    return (c >= 0x4E00 && c <= 0x9FFF) || c == 0x3005;
+}
+
 struct Node {
     std::uint32_t begin{0};
     std::uint32_t end{0};
@@ -87,6 +91,12 @@ struct Node {
     std::optional<double> logCount;
     std::uint64_t pairStart{0};
     std::wstring surface;
+    // Kanji-boundary sub-compound stems (length 2..3) present in japanese-lm
+    // for compound cohesion across splits (e.g. 特殊[作戦]|群, 被|[本塁打]率).
+    std::uint64_t kanjiTailPairStart{0};
+    double kanjiTailLogCount{0.0};
+    std::wstring kanjiHead;
+    double kanjiHeadLogCount{0.0};
     // For compounds put together: a single kanji's compounds it ends and
     // starts (japanese-compounds), and whether a longer word ends or starts
     // in kanji.
@@ -340,6 +350,35 @@ Lattice BuildLattice(const JapaneseDictionary& dictionary, const ReadingCodes& c
         if (model) {
             auto surface = dictionary.Surface(word, part);
             node.logCount = model->LogCount(surface);
+            if (!surface.empty()) {
+                node.kanjiFirst = IsKanjiChar(surface.front());
+                node.kanjiLast = IsKanjiChar(surface.back());
+                if (surface.size() >= 3) {
+                    if (node.kanjiLast && IsKanjiChar(surface[surface.size() - 2])) {
+                        const std::size_t maxLen =
+                            (surface.size() >= 4 && IsKanjiChar(surface[surface.size() - 3])) ? 3 : 2;
+                        for (std::size_t len = maxLen; len >= 2; --len) {
+                            const auto tail = std::wstring_view(surface).substr(surface.size() - len);
+                            if (const auto lc = model->LogCount(tail)) {
+                                node.kanjiTailPairStart = LanguageModel::PairStart(tail);
+                                node.kanjiTailLogCount = *lc;
+                                break;
+                            }
+                        }
+                    }
+                    if (node.kanjiFirst && IsKanjiChar(surface[1])) {
+                        const std::size_t maxLen = (surface.size() >= 4 && IsKanjiChar(surface[2])) ? 3 : 2;
+                        for (std::size_t len = maxLen; len >= 2; --len) {
+                            const auto head = std::wstring_view(surface).substr(0, len);
+                            if (const auto lc = model->LogCount(head)) {
+                                node.kanjiHead = std::wstring(head);
+                                node.kanjiHeadLogCount = *lc;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             if (node.logCount) {
                 node.pairStart = LanguageModel::PairStart(surface);
                 node.surface = std::move(surface);
@@ -706,13 +745,42 @@ std::wstring_view TrailingContent(std::wstring_view text) noexcept {
 // enough that they would have met; no evidence either way otherwise.
 std::int64_t PairBonus(const LanguageModel* model, const JapaneseConverter::ModelWeights& weights, const Node& left,
                        const Node& right) {
-    if (!model || !left.logCount || !right.logCount) return 0;
-    double pmi = 0.0;
-    if (const auto seen = model->PairPmi(left.pairStart, right.surface)) {
-        pmi = *seen >= weights.threshold ? *seen - weights.threshold : std::min(0.0, *seen);
-    } else {
-        pmi = std::min(0.0, std::log(0.5) + model->LogTokens() - *left.logCount - *right.logCount);
+    if (!model) return 0;
+    if (left.logCount && right.logCount) {
+        if (const auto seen = model->PairPmi(left.pairStart, right.surface)) {
+            const double thresh = (left.kanjiLast && right.kanjiFirst &&
+                                   (left.surface.size() == 1 || right.surface.size() == 1))
+                                      ? 0.25
+                                      : weights.threshold;
+            double pmi = *seen >= thresh ? *seen - thresh : std::min(0.0, *seen);
+            pmi = std::clamp(pmi, kPmiFloor, kPmiCeiling);
+            return std::llround(pmi * static_cast<double>(pmi >= 0 ? weights.costPerNat : weights.penaltyPerNat));
+        }
     }
+    // Kanji-boundary sub-compound PMI backoff: when a kanji-ending word meets
+    // a kanji-starting word and their full-word pair was not seen in lm.bin,
+    // check the boundary kanji stems (e.g. 特殊[作戦]|群, 被|[本塁打]率).
+    if (left.kanjiLast && right.kanjiFirst) {
+        std::optional<double> bestBackoff;
+        const auto consider = [&](std::optional<double> v) {
+            if (v && (!bestBackoff || *v > *bestBackoff)) bestBackoff = v;
+        };
+        if (left.kanjiTailPairStart != 0 && right.logCount) {
+            consider(model->PairPmi(left.kanjiTailPairStart, right.surface));
+        }
+        if (left.logCount && !right.kanjiHead.empty()) {
+            consider(model->PairPmi(left.pairStart, right.kanjiHead));
+        }
+        if (left.kanjiTailPairStart != 0 && !right.kanjiHead.empty()) {
+            consider(model->PairPmi(left.kanjiTailPairStart, right.kanjiHead));
+        }
+        if (bestBackoff && *bestBackoff >= 0.5) {
+            const double pmi = std::clamp((*bestBackoff - 0.5) * 0.85, 0.0, kPmiCeiling);
+            return std::llround(pmi * static_cast<double>(weights.costPerNat));
+        }
+    }
+    if (!left.logCount || !right.logCount) return 0;
+    double pmi = std::min(0.0, std::log(0.5) + model->LogTokens() - *left.logCount - *right.logCount);
     pmi = std::clamp(pmi, kPmiFloor, kPmiCeiling);
     return std::llround(pmi * static_cast<double>(pmi >= 0 ? weights.costPerNat : weights.penaltyPerNat));
 }
@@ -1536,9 +1604,16 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
             // How much closer to the topic a candidate must be than the first.
             constexpr double kTopicMargin = 0.1;
             TopicVectors::Topic around;
+            constexpr std::size_t kTopicWindowPhrases = 6;
+            const auto inTopicWindow = [&](std::size_t where) noexcept {
+                if (where == spans.size()) return true;  // preceding sentence context
+                if (where == spanIndex) return false;
+                const std::size_t dist = where > spanIndex ? where - spanIndex : spanIndex - where;
+                return dist <= kTopicWindowPhrases;
+            };
             if (vectors_ && weights_.costPerVector > 0) {
                 for (const auto& [where, word] : sentenceWords) {
-                    if (where != spanIndex) vectors_->Add(around, word);
+                    if (inTopicWindow(where)) vectors_->Add(around, word);
                 }
             }
             for (std::size_t c = 0; c < phrase.candidates.size() && c < heads.size() && c < kTopicCandidates; ++c) {
@@ -1559,7 +1634,11 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                         }
                     }
                     for (const auto& [where, word] : sentenceWords) {
-                        if (where == spanIndex || word == head) continue;
+                        if (!inTopicWindow(where) || word == head) continue;
+                        if (where < spans.size() &&
+                            (word.find(head) != std::wstring::npos || head.find(word) != std::wstring::npos)) {
+                            continue;
+                        }
                         if (const auto tie = model_->Topic(head, word)) strongest = std::max(strongest, *tie);
                     }
                 }
@@ -1622,7 +1701,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                             }
                         };
                         for (std::size_t s = 0; s < spanRuns.size(); ++s) {
-                            if (s == spanIndex) continue;
+                            if (!inTopicWindow(s)) continue;
                             for (const auto& run : spanRuns[s]) weigh(run);
                         }
                         for (const auto& run : beforeRuns) weigh(run);
@@ -1649,7 +1728,7 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                             }
                         };
                         for (std::size_t s = 0; s < spanRuns.size(); ++s) {
-                            if (s == spanIndex) continue;
+                            if (!inTopicWindow(s)) continue;
                             for (const auto& run : spanRuns[s]) weigh(run);
                         }
                         for (const auto& run : beforeRuns) weigh(run);
@@ -1662,17 +1741,27 @@ std::vector<Phrase> JapaneseConverter::Convert(std::wstring_view reading,
                 // self-occurrences of the candidate from `around` so a word
                 // repeated from another phrase never receives a fake self-dot
                 // similarity over a distinct homophone (紹介/照会, 橋/端).
+                // Never shatter a longer single-word head (e.g. 格子戸) into a
+                // shorter multi-word fragment (行使 + 度) via topic similarity.
                 double close = 0.0;
                 if (vectors_ && weights_.costPerVector > 0 && around.words >= 2 && c > 0 && !heads[c].empty() &&
                     !heads.front().empty()) {
                     const auto closenessWithoutSelf = [&](const std::wstring& target) -> std::optional<double> {
+                        const auto overlaps = [&](std::size_t where, const std::wstring& word) {
+                            if (word == target) return true;
+                            if (where < spans.size()) {
+                                return word.find(target) != std::wstring::npos ||
+                                       target.find(word) != std::wstring::npos;
+                            }
+                            return false;
+                        };
                         const bool selfPresent = std::any_of(sentenceWords.begin(), sentenceWords.end(), [&](const auto& sw) {
-                            return sw.first != spanIndex && sw.second == target;
+                            return inTopicWindow(sw.first) && overlaps(sw.first, sw.second);
                         });
                         if (!selfPresent) return vectors_->Closeness(around, target);
                         TopicVectors::Topic without;
                         for (const auto& [where, word] : sentenceWords) {
-                            if (where != spanIndex && word != target) vectors_->Add(without, word);
+                            if (inTopicWindow(where) && !overlaps(where, word)) vectors_->Add(without, word);
                         }
                         return without.words >= 2 ? vectors_->Closeness(without, target) : std::nullopt;
                     };
@@ -2159,9 +2248,14 @@ std::optional<PhraseCandidate> JapaneseConverter::Best(std::wstring_view reading
 }
 
 std::vector<Prediction> JapaneseConverter::Predict(std::wstring_view reading, std::size_t limit,
-                                                  const JapaneseUserDictionary* user) const {
-    // Going through more keys than this would take too long per keystroke.
-    constexpr std::uint32_t kMaxKeys = 2000;
+                                                  const JapaneseUserDictionary* user, bool includeExact) const {
+    // Always scan the core dictionary's prefix range (ranges[0]) so common
+    // 2-kana prefixes (あり, かく, かい, きょ, あし, いま, ...) never drop to
+    // empty just because optional extension packs (Wikimedia/names/places)
+    // expand the total key count past the added-pack budget.
+    constexpr std::uint32_t kMaxCoreKeys = 16000;
+    constexpr std::uint32_t kMaxAddedKeys = 4000;
+    constexpr std::size_t kWordsPerRecord = 4;
     std::vector<Prediction> predictions;
     if (reading.empty() || limit == 0) return predictions;
     if (user) {
@@ -2172,10 +2266,22 @@ std::vector<Prediction> JapaneseConverter::Predict(std::wstring_view reading, st
     }
     const ReadingCodes codes = dictionary_.Encode(reading);
     auto ranges = dictionary_.PrefixRanges(codes);
-    // Too many to look through: the dictionary's words are left out.
-    std::size_t keys = 0;
-    for (const auto& [first, end] : ranges) keys += end - first;
-    if (keys > kMaxKeys) ranges.clear();
+    if (!ranges.empty()) {
+        // Keep core range (ranges[0]) up to kMaxCoreKeys; include added packs
+        // only while the cumulative added key count stays within kMaxAddedKeys.
+        const auto coreSize = ranges[0].second - ranges[0].first;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> kept;
+        if (coreSize <= kMaxCoreKeys) kept.push_back(ranges[0]);
+        std::size_t addedKeys = 0;
+        for (std::size_t r = 1; r < ranges.size(); ++r) {
+            const std::size_t count = ranges[r].second - ranges[r].first;
+            if (addedKeys + count <= kMaxAddedKeys) {
+                kept.push_back(ranges[r]);
+                addedKeys += count;
+            }
+        }
+        ranges = std::move(kept);
+    }
 
     struct Found {
         std::int64_t cost;
@@ -2185,13 +2291,27 @@ std::vector<Prediction> JapaneseConverter::Predict(std::wstring_view reading, st
     std::vector<Found> found;
     for (const auto& [first, end] : ranges) {
         for (std::uint32_t record = first; record < end; ++record) {
+            // Rank by standalone cost (BOS -> word -> EOS) across the top few
+            // words of each record so complete standalone words (よろしく,
+            // データ, 楽しい) naturally outrank bound stems (よろしゅう,
+            // よろしから, でーし, 楽し) whose raw word cost happens to be low.
+            bool hasBest = false;
+            std::int64_t bestCost = 0;
+            DictionaryWord bestWord{};
+            std::size_t seenWords = 0;
             dictionary_.ForEachStoredWord(record, [&](const DictionaryWord& word) {
-                // The cheapest word of each longer reading, never a spelling
-                // correction.
                 if (word.spellingCorrection) return true;
-                found.push_back({word.cost, record, word});
-                return false;
+                const std::int64_t standalone = static_cast<std::int64_t>(word.cost) +
+                                                static_cast<std::int64_t>(matrix_.Cost(0, word.left)) +
+                                                static_cast<std::int64_t>(matrix_.Cost(word.right, 0));
+                if (!hasBest || standalone < bestCost) {
+                    hasBest = true;
+                    bestCost = standalone;
+                    bestWord = word;
+                }
+                return ++seenWords < kWordsPerRecord;
             });
+            if (hasBest) found.push_back({bestCost, record, bestWord});
         }
     }
     // Sort by cost incrementally before decoding strings so we only materialize
@@ -2214,7 +2334,7 @@ std::vector<Prediction> JapaneseConverter::Predict(std::wstring_view reading, st
         for (std::size_t idx = cursor; idx < nextEnd; ++idx) {
             const auto& item = found[idx];
             std::wstring key = dictionary_.KeyText(item.record);
-            if (key.size() <= reading.size()) continue;
+            if (includeExact ? key.size() < reading.size() : key.size() <= reading.size()) continue;
             std::wstring text = dictionary_.Surface(item.word, key);
             if (incompleteEnding(text)) continue;
             if (user && user->Suppresses(key, text)) continue;
@@ -2353,7 +2473,7 @@ std::optional<std::vector<std::pair<std::size_t, std::size_t>>> JapaneseConverte
     return std::nullopt;
 }
 
-std::optional<ReadingGuess> JapaneseConverter::ReadingOf(std::wstring_view text) const {
+std::optional<ReadingGuess> JapaneseConverter::ReadingOf(std::wstring_view text, bool endOfSentence) const {
     const std::size_t n = text.size();
     if (n == 0 || n > 256) return std::nullopt;
     struct Word {
@@ -2443,7 +2563,7 @@ std::optional<ReadingGuess> JapaneseConverter::ReadingOf(std::wstring_view text)
     std::uint16_t right = 0;
     std::int64_t total = std::numeric_limits<std::int64_t>::max();
     for (const auto& [id, state] : best[n]) {
-        const std::int64_t cost = state.cost + matrix_.Cost(id, 0);
+        const std::int64_t cost = endOfSentence ? (state.cost + matrix_.Cost(id, 0)) : state.cost;
         if (cost < total) {
             total = cost;
             right = id;
