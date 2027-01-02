@@ -376,7 +376,13 @@ function App() {
   const japaneseKeyboard = Boolean(runtime.japaneseKeyboard);
   const ctx = {
     t, settings, setSetting, runAction, setConfirm, showKeys: setKeys, open, on, japaneseInstalled,
-    windowsInput: { ctrlShift: runtime.ctrlShiftSwitches !== false, tekitoDefault: Boolean(runtime.tekitoDefault), defaultSaved: Boolean(runtime.defaultSaved) },
+    windowsInput: {
+      ctrlShift: runtime.ctrlShiftSwitches !== false,
+      tekitoDefault: Boolean(runtime.tekitoDefault),
+      defaultSaved: Boolean(runtime.defaultSaved),
+      canTurnOffDefault: runtime.canTurnOffDefault !== false,
+      englishProfileEnabled: Boolean(runtime.englishProfileEnabled),
+    },
     japaneseKeyboard, aiModels, postalCodes, keyboardLayout, openRomaji: () => open("romaji"),
     openKeymap: () => open("keymap"), openKeyboardLayout: () => open("keyboardlayout"),
     japaneseInstalling: Boolean(runtime.japaneseInstalling), japaneseDataBytes: runtime.japaneseDataBytes || 0,

@@ -462,11 +462,19 @@ export function catalog(ctx) {
       id: "defaultIme", page: "system", group: "systemApps", keys: [], title: g.defaultIme.title, about: g.defaultIme.description,
       render: () => (
         <Row icon="stars" title={g.defaultIme.title} description={g.defaultIme.description}>
-          {ctx.windowsInput.defaultSaved && (
-            <Button variant="quiet" onClick={() => ctx.runAction("windows.default.restore", {}, g.defaultIme.putBackDone)}>{g.defaultIme.putBack}</Button>
-          )}
-          <Button disabled={ctx.windowsInput.tekitoDefault} onClick={() => ctx.runAction("windows.default.set", {}, g.defaultIme.made)}>
-            {ctx.windowsInput.tekitoDefault ? g.defaultIme.isDefault : g.defaultIme.make}
+          <Toggle label={g.defaultIme.title} checked={ctx.windowsInput.tekitoDefault}
+            disabled={ctx.windowsInput.tekitoDefault && !ctx.windowsInput.canTurnOffDefault}
+            onChange={(on) => ctx.runAction(on ? "windows.default.set" : "windows.default.restore", {}, on ? g.defaultIme.made : g.defaultIme.putBackDone)} />
+        </Row>
+      ),
+    },
+    {
+      id: "englishProfile", page: "system", group: "systemApps", keys: [], title: g.englishProfile.title, about: g.englishProfile.description,
+      show: ctx.japaneseInstalled && ctx.windowsInput.englishProfileEnabled,
+      render: () => (
+        <Row icon="delete" title={g.englishProfile.title} description={g.englishProfile.description}>
+          <Button variant="quiet" onClick={() => ctx.runAction("windows.englishProfile.remove", {}, g.englishProfile.removed)}>
+            {g.englishProfile.remove}
           </Button>
         </Row>
       ),

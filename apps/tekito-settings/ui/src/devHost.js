@@ -230,7 +230,8 @@ function initialState() {
     mode: japaneseInstalled ? "japanese" : "auto",
     runtime: { tsf: "Loaded", dataPacks: "12 / 13", japaneseData: japaneseInstalled ? "6 / 6" : "0 / 6", japanese: japaneseInstalled,
       // "?keyboard=us": Windows reports a US keyboard.
-      japaneseKeyboard: detectedJapaneseKeyboard, japaneseDataBytes: japaneseInstalled ? 0 : 92000000 },
+      japaneseKeyboard: detectedJapaneseKeyboard, japaneseDataBytes: japaneseInstalled ? 0 : 92000000,
+      ctrlShiftSwitches: true, tekitoDefault: false, defaultSaved: false, canTurnOffDefault: true, englishProfileEnabled: false },
     appearance: { accent: "#0078d4", systemLanguage: navigator.language.startsWith("ja") ? "ja" : "en" },
     learning: { enabled: true, count: 128 },
     learned: [
@@ -423,6 +424,12 @@ export function installMockHost() {
         return;
       } else if (type === "encryption.disable") {
         state.encryption = { wanted: false, encrypted: state.encryption.encrypted };
+      } else if (type === "windows.default.set") {
+        state.runtime = { ...state.runtime, tekitoDefault: true, defaultSaved: true, canTurnOffDefault: true };
+      } else if (type === "windows.default.restore") {
+        state.runtime = { ...state.runtime, tekitoDefault: false, defaultSaved: false };
+      } else if (type === "windows.englishProfile.remove") {
+        state.runtime = { ...state.runtime, englishProfileEnabled: false };
       } else if (type === "aiRuntime.windowsMl") {
         state.aiModels = { ...state.aiModels, runtime: { ...state.aiModels.runtime, windowsMlDownloading: true } };
         window.setTimeout(() => {

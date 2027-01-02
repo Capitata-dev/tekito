@@ -285,8 +285,15 @@ bool SettingsApp::HandleSettingsRequest(const std::wstring& type, const std::wst
         Reply(requestId, done, done ? L"" : Text(L"Windows' setting could not be changed.", L"Windows の設定を変更できませんでした。"));
         PostState();
     } else if (type == L"windows.default.set" || type == L"windows.default.restore") {
-        const bool done = type == L"windows.default.set" ? MakeTekitoDefault() : PutBackDefault();
+        const bool done = type == L"windows.default.set" ? MakeTekitoDefault(japaneseAvailable_) : PutBackDefault();
         Reply(requestId, done, done ? L"" : Text(L"Windows' setting could not be changed.", L"Windows の設定を変更できませんでした。"));
+        PostState();
+    } else if (type == L"windows.englishProfile.remove") {
+        const bool done = RemoveEnglishProfile(japaneseAvailable_);
+        Reply(requestId, done,
+              done ? L""
+                   : Text(L"TEKITO English could not be removed from Windows.",
+                          L"Windows から TEKITO English を削除できませんでした。"));
         PostState();
     } else if (type == L"uninstall.open") {
         // TEKITO's uninstaller (what Installed apps runs), which offers

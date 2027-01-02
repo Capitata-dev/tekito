@@ -93,7 +93,12 @@ const en = {
     ctrlShift: { title: "Ctrl + Shift switches input methods", description: "Off: Ctrl + Shift no longer switches to another input method by accident (a Windows setting)." },
     defaultIme: {
       title: "Windows' default input method", description: "TEKITO is used first after you sign in and in apps you open.",
-      make: "Use TEKITO", isDefault: "TEKITO is the default", putBack: "Put back", made: "TEKITO is the default input method now.", putBackDone: "Put back as it was.",
+      make: "Use TEKITO", isDefault: "TEKITO is the default", putBack: "Put back", made: "TEKITO is the default input method now.", putBackDone: "Turned off.",
+    },
+    englishProfile: {
+      title: "Remove redundant TEKITO English keyboard",
+      description: "TEKITO for Japanese already includes English modes (Auto and Direct). Remove the separate English keyboard entry from Windows.",
+      remove: "Remove", removed: "TEKITO English was removed.",
     },
     order: { title: "Switch order", moveUp: (name) => `Move ${name} up`, moveDown: (name) => `Move ${name} down` },
     indicator: { title: "Show the mode", description: "Briefly shows the mode where you type after switching.", onFocus: "Also when moving to another field or app" },
@@ -639,7 +644,12 @@ const ja = {
     ctrlShift: { title: "Ctrl + Shift で入力方式を切り替え", description: "オフにすると、Ctrl + Shift で別の入力方式へ誤って切り替わらなくなります（Windows の設定）" },
     defaultIme: {
       title: "Windows の既定の入力方式", description: "サインイン時や新しく開いたアプリで、最初から TEKITO を使います",
-      make: "TEKITO にする", isDefault: "TEKITO になっています", putBack: "元に戻す", made: "既定の入力方式を TEKITO にしました。", putBackDone: "元の設定に戻しました。",
+      make: "TEKITO にする", isDefault: "TEKITO になっています", putBack: "元に戻す", made: "既定の入力方式を TEKITO にしました。", putBackDone: "オフにしました。",
+    },
+    englishProfile: {
+      title: "不要な TEKITO English キーボードを削除",
+      description: "日本語版 TEKITO に英語モード（英語 / ダイレクト）が含まれているため、別枠の TEKITO English を Windows から削除できます",
+      remove: "削除", removed: "TEKITO English を削除しました。",
     },
     order: { title: "切り替え順", moveUp: (name) => `${name} を上へ`, moveDown: (name) => `${name} を下へ` },
     indicator: { title: "モードの表示", description: "切り替え時に、入力位置の近くへ現在のモードを一瞬表示します", onFocus: "入力欄やアプリを移ったときも表示" },

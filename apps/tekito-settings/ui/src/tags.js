@@ -33,6 +33,7 @@ export const settingTags = {
   altSwitches: [...ALL, "switching", "keys"],
   ctrlShift: [...ALL, "switching", "keys"],
   defaultIme: [...ALL, "switching", "apps"],
+  englishProfile: [...ALL, "switching", "apps"],
   startMode: [...ALL, "switching"],
   modePerApp: [...ALL, "switching", "apps"],
   // 一般: display

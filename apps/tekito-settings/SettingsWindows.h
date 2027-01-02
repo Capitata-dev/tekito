@@ -4,6 +4,7 @@
 // keyboard, Ctrl+Shift, the registry, the clipboard and folders.
 
 #include "apps/tekito-settings/SettingsShared.h"
+#include <msctf.h>
 
 namespace tekito::settings {
 
@@ -84,6 +85,9 @@ inline std::filesystem::path WebViewUserDataDirectory() {
 // language settings do, with what they were before kept to put back.
 constexpr wchar_t kTekitoWindowsKey[] = L"Software\\TEKITO\\Windows";
 constexpr wchar_t kTekitoClsid[] = L"{6F67E5C8-A873-4B69-8EC3-26DF00F642F1}";
+constexpr wchar_t kEnglishProfileGuid[] = L"{8D99240A-5C9C-4ED8-8DE4-85F21DF23763}";
+constexpr wchar_t kInputMethodOverrideKey[] = L"Control Panel\\International\\User Profile";
+constexpr wchar_t kInputMethodOverrideValue[] = L"InputMethodOverride";
 
 inline std::optional<std::wstring> ReadUserString(const wchar_t* key, const wchar_t* name) {
     wchar_t value[512]{};
@@ -142,6 +146,57 @@ inline bool IsTekito(const std::wstring& keyboard) {
     return upper.find(kTekitoClsid) != std::wstring::npos;
 }
 
+inline bool HasKeyboardTip(const wchar_t* tip) {
+    if (!tip || !*tip) return false;
+    for (const auto& keyboard : EnabledKeyboards()) {
+        if (_wcsicmp(keyboard.id, tip) == 0) return true;
+    }
+    return false;
+}
+
+inline bool HasOtherKeyboard() {
+    for (const auto& keyboard : EnabledKeyboards()) {
+        if (keyboard.id[0] != L'\0' && !IsTekito(keyboard.id)) return true;
+    }
+    return false;
+}
+
+inline bool HasTekitoInputMethodOverride() {
+    const auto value = ReadUserString(kInputMethodOverrideKey, kInputMethodOverrideValue);
+    return value && IsTekito(*value);
+}
+
+inline bool ClearTekitoInputMethodOverride(const wchar_t* onlyTip = nullptr) {
+    const auto value = ReadUserString(kInputMethodOverrideKey, kInputMethodOverrideValue);
+    if (!value) return false;
+    const bool match = onlyTip ? (_wcsicmp(value->c_str(), onlyTip) == 0) : IsTekito(*value);
+    if (!match) return false;
+    DeleteUserValue(kInputMethodOverrideKey, kInputMethodOverrideValue);
+    DWORD_PTR ignored = 0;
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                        reinterpret_cast<LPARAM>(L"International"), SMTO_ABORTIFHUNG, 500, &ignored);
+    return true;
+}
+
+inline bool DisableTsfLanguageProfile(LANGID langId, const wchar_t* profileGuidText) {
+    CLSID tekitoClsid{};
+    GUID profileGuid{};
+    if (FAILED(CLSIDFromString(kTekitoClsid, &tekitoClsid)) ||
+        FAILED(CLSIDFromString(profileGuidText, &profileGuid))) {
+        return false;
+    }
+    constexpr CLSID kTfProfilesClsid = {
+        0x33c53a50, 0xf456, 0x4884, {0xb0, 0x49, 0x85, 0xfd, 0x64, 0x3e, 0xcf, 0xed}};
+    ITfInputProcessorProfiles* profiles = nullptr;
+    HRESULT hr = CoCreateInstance(kTfProfilesClsid, nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(ITfInputProcessorProfiles),
+                                  reinterpret_cast<void**>(&profiles));
+    if (FAILED(hr) || !profiles) return false;
+    hr = profiles->EnableLanguageProfile(tekitoClsid, langId, profileGuid, FALSE);
+    profiles->Release();
+    return SUCCEEDED(hr);
+}
+
 inline bool SetDefaultKeyboard(const std::wstring& keyboard) {
     using SetDefaultFunction = BOOL(WINAPI*)(LPCWSTR, DWORD);
     const HMODULE input = LoadLibraryExW(L"input.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -152,23 +207,70 @@ inline bool SetDefaultKeyboard(const std::wstring& keyboard) {
     return set;
 }
 
-// TEKITO as Windows' default input method: the Japanese one when it is in
-// the list, else the English one. The default before is kept.
-inline bool MakeTekitoDefault() {
+// TEKITO as Windows' default input method: the Japanese one when it is
+// installed (never silently falling back to TEKITO English when Japanese is
+// present), else the English one. The default before is kept.
+inline bool MakeTekitoDefault(bool japaneseInstalled) {
     const auto before = DefaultKeyboard();
     std::wstring tekito = kEnglishTip;
-    for (const auto& keyboard : EnabledKeyboards()) {
-        if (_wcsicmp(keyboard.id, kJapaneseTip) == 0) tekito = kJapaneseTip;
+    if (HasKeyboardTip(kJapaneseTip)) {
+        tekito = kJapaneseTip;
+    } else if (japaneseInstalled) {
+        (void)ChangeKeyboard(kJapaneseTip, false);
+        tekito = kJapaneseTip;
     }
     if (!before.empty() && !IsTekito(before)) WriteUserString(kTekitoWindowsKey, L"PreviousDefault", before);
     return SetDefaultKeyboard(tekito);
 }
 
 inline bool PutBackDefault() {
-    const auto before = ReadUserString(kTekitoWindowsKey, L"PreviousDefault");
-    if (!before || !SetDefaultKeyboard(*before)) return false;
-    DeleteUserValue(kTekitoWindowsKey, L"PreviousDefault");
-    return true;
+    const bool clearedOverride = ClearTekitoInputMethodOverride();
+    if (const auto before = ReadUserString(kTekitoWindowsKey, L"PreviousDefault")) {
+        if (!IsTekito(*before) && HasKeyboardTip(before->c_str()) && SetDefaultKeyboard(*before)) {
+            DeleteUserValue(kTekitoWindowsKey, L"PreviousDefault");
+            return true;
+        }
+        DeleteUserValue(kTekitoWindowsKey, L"PreviousDefault");
+    }
+    // Fallback when PreviousDefault is missing, stale, or removed: pick the
+    // first non-TEKITO keyboard in the user's list (preferring en-US / ja-JP).
+    std::wstring preferred;
+    std::wstring fallback;
+    for (const auto& keyboard : EnabledKeyboards()) {
+        if (keyboard.id[0] == L'\0' || IsTekito(keyboard.id)) continue;
+        if (fallback.empty()) fallback = keyboard.id;
+        if (preferred.empty() &&
+            (_wcsnicmp(keyboard.id, L"0409:", 5) == 0 || _wcsnicmp(keyboard.id, L"0411:", 5) == 0)) {
+            preferred = keyboard.id;
+        }
+    }
+    const std::wstring target = !preferred.empty() ? preferred : fallback;
+    if (!target.empty() && SetDefaultKeyboard(target)) return true;
+    return clearedOverride && !IsTekito(DefaultKeyboard());
+}
+
+// Removes the redundant "TEKITO English" profile when Japanese is installed.
+// Moves the default input method away first so Windows does not refuse removal.
+inline bool RemoveEnglishProfile(bool japaneseInstalled) {
+    if (!HasKeyboardTip(kEnglishTip)) {
+        (void)ClearTekitoInputMethodOverride(kEnglishTip);
+        (void)DisableTsfLanguageProfile(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), kEnglishProfileGuid);
+        return true;
+    }
+    (void)ClearTekitoInputMethodOverride(kEnglishTip);
+    if (_wcsicmp(DefaultKeyboard().c_str(), kEnglishTip) == 0) {
+        if (HasKeyboardTip(kJapaneseTip)) {
+            (void)SetDefaultKeyboard(kJapaneseTip);
+        } else if (HasOtherKeyboard()) {
+            (void)PutBackDefault();
+        } else if (japaneseInstalled) {
+            (void)ChangeKeyboard(kJapaneseTip, false);
+            (void)SetDefaultKeyboard(kJapaneseTip);
+        }
+    }
+    (void)ChangeKeyboard(kEnglishTip, /*remove=*/true);
+    (void)DisableTsfLanguageProfile(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), kEnglishProfileGuid);
+    return !HasKeyboardTip(kEnglishTip);
 }
 
 // Ctrl+Shift switching keyboards (Windows' "Switch keyboard layout" hotkey,
