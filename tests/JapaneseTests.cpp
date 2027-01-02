@@ -5356,6 +5356,7 @@ void TestSpanRerankerCascade(const RomajiTable& table, const MiniPack& pack) {
                                                            std::wstring_view context) const override {
             ++calls;
             lastContext.assign(context);
+            lastCandidates.assign(candidates.begin(), candidates.end());
             tekito::japanese::SpanRerankOutput out;
             out.scores.assign(candidates.size(), 0.0);
             if (candidates.size() >= 2) {
@@ -5368,6 +5369,7 @@ void TestSpanRerankerCascade(const RomajiTable& table, const MiniPack& pack) {
         mutable int calls{0};
         mutable std::wstring lastContext;
         mutable std::wstring picked;
+        mutable std::vector<std::wstring> lastCandidates;
 
     private:
         float weight_;
@@ -5418,6 +5420,31 @@ void TestSpanRerankerCascade(const RomajiTable& table, const MiniPack& pack) {
     const auto midGuess = converter.ReadingOf(L"私の", false);
     Require(midGuess.has_value() && midGuess->reading == L"わたしの",
             "ReadingOf(endOfSentence=false) reads mid-sentence prefixes cleanly");
+
+    // 6. With preceding context (>= 4 chars) and a confident Tier-0 margin,
+    //    contextual homophone escalation still checks two-sided kanji pairs
+    //    while skipping pure kana<->kanji notation toggles.
+    {
+        MockSpanReranker ctxGate(1.0f, -10.0f);
+        composer.SetSpanReranker(&ctxGate);
+        composer.SetRecentText(L"新しい製品を");
+        composer.Clear();
+        for (wchar_t c : std::wstring_view(L"kikai")) composer.Insert(c);
+        composer.Convert();
+        if (ctxGate.calls > 0) {
+            const auto hasKanji = [](std::wstring_view s) {
+                return std::any_of(s.begin(), s.end(), [](wchar_t ch) {
+                    return (ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF) || ch == 0x3005;
+                });
+            };
+            Require(ctxGate.lastCandidates.size() >= 2,
+                    "contextual homophone gate passes at least 2 candidates");
+            for (const auto& cand : ctxGate.lastCandidates) {
+                Require(hasKanji(cand),
+                        "contextual homophone gate excludes pure kana notation toggles");
+            }
+        }
+    }
 }
 
 void TestDisplayCurationAndJourneys(const RomajiTable& table, const MiniPack& pack) {

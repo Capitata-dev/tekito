@@ -105,6 +105,27 @@ bool HasRedundantSuruSelfObject(std::wstring_view text) noexcept {
     return false;
 }
 
+// True when `a` and `b` differ in a span where BOTH sides contain at least
+// one kanji character (a genuine kanji homophone choice such as 病院/病因,
+// 資料/試料, 開けて/空けて, rather than a kana<->kanji notation toggle like
+// こと/事, 丁寧に/ていねいに, or a prefix/suffix truncation).
+bool HasTwoSidedKanjiDiff(std::wstring_view a, std::wstring_view b) noexcept {
+    const auto isKanji = [](wchar_t c) noexcept {
+        return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005;
+    };
+    std::size_t pre = 0;
+    const std::size_t minLen = std::min(a.size(), b.size());
+    while (pre < minLen && a[pre] == b[pre]) ++pre;
+    std::size_t suf = 0;
+    while (suf < minLen - pre && a[a.size() - 1 - suf] == b[b.size() - 1 - suf]) ++suf;
+    const std::wstring_view da = a.substr(pre, a.size() - pre - suf);
+    const std::wstring_view db = b.substr(pre, b.size() - pre - suf);
+    if (da.empty() || db.empty()) return false;
+    const bool ka = std::any_of(da.begin(), da.end(), isKanji);
+    const bool kb = std::any_of(db.begin(), db.end(), isKanji);
+    return ka && kb;
+}
+
 }  // namespace
 
 // A text as the sentence model reads it: its numbers in kanji, as its text
@@ -1148,8 +1169,8 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                 std::stable_sort(order.begin(), order.end(),
                                  [&](std::size_t a, std::size_t b) { return tier0Scores[a] > tier0Scores[b]; });
                 const double bestTier0 = tier0Scores[order[0]];
-                bool escalate = (top1 - top2) < static_cast<double>(spanReranker_->EscalateMargin());
-                if (!escalate) {
+                bool baseEscalate = (top1 - top2) < static_cast<double>(spanReranker_->EscalateMargin());
+                if (!baseEscalate) {
                     const bool noCtx = RerankerContext().empty();
                     const float topLm = features[order[0]][kFeatureModel];
                     const float lmFloor = noCtx ? (topLm + 1.2f) : (topLm - 0.4f);
@@ -1168,12 +1189,24 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                         if (bestTier0 - tier0Scores[candIdx] > spanScoreCap) break;
                         if (features[candIdx][kFeatureModel] >= lmFloor) {
                             if (noCtx && extractKanji(lastCheckedSentences_.shown[candIdx]) == topKanji) continue;
-                            escalate = true;
+                            baseEscalate = true;
                             break;
                         }
                     }
                 }
-                if (escalate) {
+                bool ctxHomophoneEscalate = false;
+                if (!baseEscalate && RerankerContext().size() >= 4 && (top1 - top2) < 5.0) {
+                    for (std::size_t i = 1; i < order.size() && i < maxSpanCands + 2; ++i) {
+                        const std::size_t candIdx = order[i];
+                        if (bestTier0 - tier0Scores[candIdx] > spanScoreCap) break;
+                        if (HasTwoSidedKanjiDiff(lastCheckedSentences_.shown[order[0]],
+                                                 lastCheckedSentences_.shown[candIdx])) {
+                            ctxHomophoneEscalate = true;
+                            break;
+                        }
+                    }
+                }
+                if (baseEscalate || ctxHomophoneEscalate) {
                 std::vector<std::size_t> selected;
                 selected.reserve(std::min(features.size(), maxSpanCands));
                 selected.push_back(order[0]);
@@ -1183,6 +1216,11 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                 const std::wstring& topRead = lastCheckedSentences_.read[order[0]];
                 for (std::size_t i = 1; i < order.size() && selected.size() < maxSpanCands; ++i) {
                     const std::size_t candIdx = order[i];
+                    if (!baseEscalate &&
+                        !HasTwoSidedKanjiDiff(lastCheckedSentences_.shown[order[0]],
+                                              lastCheckedSentences_.shown[candIdx])) {
+                        continue;
+                    }
                     if (!topHasMixedDate && HasMixedNumeralDateStyle(lastCheckedSentences_.shown[candIdx])) {
                         continue;
                     }
@@ -1209,7 +1247,12 @@ std::vector<std::size_t> JapaneseComposer::ReadBest(const std::vector<std::vecto
                     if (span.ran && span.scores.size() == selected.size()) {
                         const double sw = static_cast<double>(spanReranker_->BlendWeight());
                         for (std::size_t j = 0; j < selected.size(); ++j) {
-                            tier0Scores[selected[j]] += sw * span.scores[j];
+                            if (!baseEscalate && j > 0) {
+                                if (span.scores[j] <= 0.0) continue;
+                                tier0Scores[selected[j]] += sw * span.scores[j] - 1.5;
+                            } else {
+                                tier0Scores[selected[j]] += sw * span.scores[j];
+                            }
                         }
                         double spanBest = tier0Scores[0] + w.margin;
                         chosen = 0;
